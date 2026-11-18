@@ -231,15 +231,36 @@ public interface CelBuilder {
   /**
    * Set the {@code typeProvider} for use with type-checking expressions.
    *
-   * @deprecated Use {@link #setTypeProvider(CelTypeProvider)} instead.
+   * @deprecated Use {@link #addTypeProvider(CelTypeProvider)} instead.
    */
   @CanIgnoreReturnValue
   @Deprecated
   CelBuilder setTypeProvider(TypeProvider typeProvider);
 
-  /** Set the {@code celTypeProvider} for use with type-checking expressions. */
+  /**
+   * Sets the {@code celTypeProvider} for use with type-checking and evaluating expressions,
+   * replacing any previously configured type providers.
+   *
+   * <p>Note that runtime type resolution is only supported for the planner-based runtime.
+   *
+   * @deprecated Use {@link #addTypeProvider(CelTypeProvider)} instead.
+   */
   @CanIgnoreReturnValue
+  @Deprecated
   CelBuilder setTypeProvider(CelTypeProvider celTypeProvider);
+
+  /**
+   * Adds a {@link CelTypeProvider} for use with type-checking and evaluating expressions,
+   * preserving any previously configured type providers.
+   *
+   * <p>When multiple type providers are configured, types are resolved in the following precedence
+   * order: built-in and descriptor-backed proto types, user-configured providers in registration
+   * order, and then library-registered providers in registration order.
+   *
+   * <p>Note that runtime type resolution is only supported for the planner-based runtime.
+   */
+  @CanIgnoreReturnValue
+  CelBuilder addTypeProvider(CelTypeProvider celTypeProvider);
 
   /**
    * Add message {@link Descriptor}s to the use for type-checking and object creation at
