@@ -66,10 +66,18 @@ public interface CelLiteRuntimeBuilder {
 
   /**
    * Sets the {@link CelTypeProvider} for resolving CEL types during evaluation, such as a fully
-   * qualified type name to a struct or an enum value.
+   * qualified type name to a struct or an enum value, replacing any previously configured type
+   * providers.
    */
   @CanIgnoreReturnValue
   CelLiteRuntimeBuilder setTypeProvider(CelTypeProvider celTypeProvider);
+
+  /**
+   * Adds a {@link CelTypeProvider} for resolving CEL types during evaluation, preserving any
+   * previously configured type providers.
+   */
+  @CanIgnoreReturnValue
+  CelLiteRuntimeBuilder addTypeProvider(CelTypeProvider celTypeProvider);
 
   /**
    * Set the {@link CelContainer} to use as the namespace for resolving CEL expression variables and
