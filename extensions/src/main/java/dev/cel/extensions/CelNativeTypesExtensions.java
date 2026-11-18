@@ -143,12 +143,12 @@ public final class CelNativeTypesExtensions implements CelCompilerLibrary, CelRu
   @Override
   public void setRuntimeOptions(CelRuntimeBuilder runtimeBuilder) {
     runtimeBuilder.setValueProvider(registry);
-    runtimeBuilder.setTypeProvider(registry);
+    runtimeBuilder.addTypeProvider(registry);
   }
 
   @Override
   public void setCheckerOptions(CelCheckerBuilder checkerBuilder) {
-    checkerBuilder.setTypeProvider(registry);
+    checkerBuilder.addTypeProvider(registry);
   }
 
   /**

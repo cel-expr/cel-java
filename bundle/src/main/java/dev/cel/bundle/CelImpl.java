@@ -353,10 +353,23 @@ final class CelImpl implements Cel, EnvVisitable {
     }
 
     @Override
+    @Deprecated
+    @SuppressWarnings("deprecation") // Retained for deprecated setTypeProvider delegation.
     public CelBuilder setTypeProvider(CelTypeProvider celTypeProvider) {
-      compilerBuilder.setTypeProvider(celTypeProvider);
+      CelTypeProvider provider = checkNotNull(celTypeProvider);
+      compilerBuilder.setTypeProvider(provider);
       if (runtimeBuilder instanceof CelRuntimeImpl.Builder) {
-        runtimeBuilder.setTypeProvider(celTypeProvider);
+        runtimeBuilder.setTypeProvider(provider);
+      }
+      return this;
+    }
+
+    @Override
+    public CelBuilder addTypeProvider(CelTypeProvider celTypeProvider) {
+      CelTypeProvider provider = checkNotNull(celTypeProvider);
+      compilerBuilder.addTypeProvider(provider);
+      if (runtimeBuilder instanceof CelRuntimeImpl.Builder) {
+        runtimeBuilder.addTypeProvider(provider);
       }
       return this;
     }

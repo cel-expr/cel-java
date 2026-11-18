@@ -81,15 +81,19 @@ import dev.cel.common.types.CelKind;
 import dev.cel.common.types.CelProtoMessageTypes;
 import dev.cel.common.types.CelProtoTypes;
 import dev.cel.common.types.CelType;
+import dev.cel.common.types.CelTypeProvider;
 import dev.cel.common.types.EnumType;
 import dev.cel.common.types.ListType;
 import dev.cel.common.types.MapType;
+import dev.cel.common.types.OpaqueType;
 import dev.cel.common.types.OptionalType;
 import dev.cel.common.types.ProtoMessageTypeProvider;
 import dev.cel.common.types.SimpleType;
 import dev.cel.common.types.StructTypeReference;
+import dev.cel.common.types.TypeType;
 import dev.cel.common.values.CelByteString;
 import dev.cel.common.values.NullValue;
+import dev.cel.common.values.OpaqueValue;
 import dev.cel.compiler.CelCompiler;
 import dev.cel.compiler.CelCompilerFactory;
 import dev.cel.compiler.CelCompilerImpl;
@@ -321,8 +325,7 @@ public final class CelImplTest {
             .setTypeProvider(customTypeProvider)
             .addMessageTypes(com.google.type.Expr.getDescriptor())
             .setTypeFactory(
-                (typeName) ->
-                    typeName.equals("Condition") ? com.google.type.Expr.newBuilder() : null)
+                typeName -> typeName.equals("Condition") ? com.google.type.Expr.newBuilder() : null)
             .setResultType(StructTypeReference.create("google.type.Expr"))
             .build();
     CelValidationResult result = cel.compile("Condition{expression: \"'hello'\"}");
@@ -353,8 +356,7 @@ public final class CelImplTest {
         legacyCelBuilderWithMacros()
             .setTypeProvider(customTypeProvider)
             .setTypeFactory(
-                (typeName) ->
-                    typeName.equals("Condition") ? com.google.type.Expr.newBuilder() : null)
+                typeName -> typeName.equals("Condition") ? com.google.type.Expr.newBuilder() : null)
             .setResultType(StructTypeReference.create("google.type.Expr"))
             .build();
     CelValidationResult result = cel.compile("Condition{expression: \"'hello'\"}");
@@ -377,9 +379,8 @@ public final class CelImplTest {
     CelRuntime celRuntime =
         CelRuntimeFactory.legacyCelRuntimeBuilder()
             // CEL-Internal-2
-            .setTypeFactory(
-                (typeName) ->
-                    typeName.equals("google.type.Expr") ? com.google.type.Expr.newBuilder() : null)
+            .setTypeFactory(typeName ->
+                typeName.equals("google.type.Expr") ? com.google.type.Expr.newBuilder() : null)
             .build();
     CelRuntime.Program program = celRuntime.createProgram(ast);
     Message exprMessage = com.google.type.Expr.newBuilder().setExpression("test").build();
@@ -407,9 +408,8 @@ public final class CelImplTest {
     CelRuntime celRuntime =
         CelRuntimeFactory.legacyCelRuntimeBuilder()
             // CEL-Internal-2
-            .setTypeFactory(
-                (typeName) ->
-                    typeName.equals("google.type.Expr") ? com.google.type.Expr.newBuilder() : null)
+            .setTypeFactory(typeName ->
+                typeName.equals("google.type.Expr") ? com.google.type.Expr.newBuilder() : null)
             .build();
     CelRuntime.Program program = celRuntime.createProgram(ast);
     Message exprMessage = com.google.type.Expr.newBuilder().setExpression("test").build();
@@ -505,10 +505,7 @@ public final class CelImplTest {
   public void compile_withOptionalTypes() throws Exception {
     Cel cel =
         CelFactory.plannerCelBuilder()
-            .setOptions(
-                CelOptions.current()
-                    .enableOptionalSyntax(true)
-                    .build())
+            .setOptions(CelOptions.current().enableOptionalSyntax(true).build())
             .addVar("a", OptionalType.create(SimpleType.STRING))
             .build();
 
@@ -564,7 +561,6 @@ public final class CelImplTest {
     CelRuntime.Program program = cel.createProgram(cel.compile("variable == 'hello'").getAst());
     assertThat(program.eval(ImmutableMap.of("variable", "hello"))).isEqualTo(true);
   }
-
 
   @Test
   public void program_withProtoVars() throws Exception {
@@ -695,7 +691,7 @@ public final class CelImplTest {
                                         .addParams(CelProtoTypes.BOOL)
                                         .setResultType(CelProtoTypes.BOOL)))
                         .build()))
-            .addFunctionBindings(CelFunctionBinding.from("any_bool", Boolean.class, (arg) -> arg))
+            .addFunctionBindings(CelFunctionBinding.from("any_bool", Boolean.class, arg -> arg))
             .addFunctionBindings(
                 ImmutableList.of(
                     CelFunctionBinding.from(
@@ -706,7 +702,7 @@ public final class CelImplTest {
                     CelFunctionBinding.from(
                         "any_bool_bool_bool",
                         ImmutableList.of(Boolean.class, Boolean.class, Boolean.class),
-                        (args) -> (boolean) args[0] || (boolean) args[1] || (boolean) args[2])))
+                        args -> (boolean) args[0] || (boolean) args[1] || (boolean) args[2])))
             .setResultType(SimpleType.BOOL)
             .build();
     CelRuntime.Program program =
@@ -733,7 +729,7 @@ public final class CelImplTest {
                 CelFunctionBinding.from(
                     "throws",
                     ImmutableList.of(),
-                    (unused) -> {
+                    unused -> {
                       throw new CelEvaluationException("this method always throws");
                     }))
             .setResultType(SimpleType.BOOL)
@@ -761,7 +757,7 @@ public final class CelImplTest {
                 CelFunctionBinding.from(
                     "throws",
                     ImmutableList.of(),
-                    (unused) -> {
+                    unused -> {
                       throw CelEvaluationExceptionBuilder.newBuilder("this method always throws")
                           .setCause(new RuntimeException("reason"))
                           .build();
@@ -1016,10 +1012,9 @@ public final class CelImplTest {
             .build();
     CelRuntime.Program program = cel.createProgram(cel.compile("variable == 'hello'").getAst());
     assertThat(
-            program.eval(
-                (name) -> name.equals("variable") ? Optional.of("hello") : Optional.empty()))
+            program.eval(name -> name.equals("variable") ? Optional.of("hello") : Optional.empty()))
         .isEqualTo(true);
-    assertThat(program.eval((unused) -> Optional.of(""))).isEqualTo(false);
+    assertThat(program.eval(unused -> Optional.of(""))).isEqualTo(false);
   }
 
   @Test
@@ -1079,10 +1074,7 @@ public final class CelImplTest {
 
     cel =
         plannerCelBuilderWithMacros()
-            .setOptions(
-                CelOptions.current()
-                    .retainRepeatedUnaryOperators(true)
-                    .build())
+            .setOptions(CelOptions.current().retainRepeatedUnaryOperators(true).build())
             .build();
     result = cel.parse("!!!true");
     assertThat(result.hasError()).isFalse();
@@ -1298,7 +1290,6 @@ public final class CelImplTest {
                     ImmutableList.of(CelAttributePattern.fromQualifiedIdentifier("com.google.a")))))
         .isEqualTo(CelUnknownSet.create(CelAttribute.fromQualifiedIdentifier("com.google.a")));
   }
-
 
   @Test
   public void programAdvanceEvaluation_argumentMergeErrorPriority() throws Exception {
@@ -1849,10 +1840,7 @@ public final class CelImplTest {
   public void program_comprehensionDisabled_throws() throws Exception {
     Cel cel =
         plannerCelBuilderWithMacros()
-            .setOptions(
-                CelOptions.current()
-                    .enableComprehension(false)
-                    .build())
+            .setOptions(CelOptions.current().enableComprehension(false).build())
             .build();
     CelAbstractSyntaxTree ast = cel.compile("['foo', 'bar'].map(x, x)").getAst();
 
@@ -1866,10 +1854,7 @@ public final class CelImplTest {
   public void program_regexProgramSizeUnderLimit_success() throws Exception {
     Cel cel =
         plannerCelBuilderWithMacros()
-            .setOptions(
-                CelOptions.current()
-                    .maxRegexProgramSize(7)
-                    .build())
+            .setOptions(CelOptions.current().maxRegexProgramSize(7).build())
             .build();
     // See
     // https://github.com/google/re2j/blob/84237cbbd0fbd637c6eb6856717c1e248daae729/javatests/com/google/re2j/PatternTest.java#L175 for program size
@@ -1882,10 +1867,7 @@ public final class CelImplTest {
   public void program_regexProgramSizeExceedsLimit_throws() throws Exception {
     Cel cel =
         plannerCelBuilderWithMacros()
-            .setOptions(
-                CelOptions.current()
-                    .maxRegexProgramSize(6)
-                    .build())
+            .setOptions(CelOptions.current().maxRegexProgramSize(6).build())
             .build();
     // See
     // https://github.com/google/re2j/blob/84237cbbd0fbd637c6eb6856717c1e248daae729/javatests/com/google/re2j/PatternTest.java#L175 for program size
@@ -2115,18 +2097,12 @@ public final class CelImplTest {
         CelCompilerFactory.standardCelCompilerBuilder()
             .addVar("file", StructTypeReference.create(SingleFile.getDescriptor().getFullName()))
             .addMessageTypes(SingleFile.getDescriptor())
-            .setOptions(
-                CelOptions.current()
-                    .enableJsonFieldNames(true)
-                    .build())
+            .setOptions(CelOptions.current().enableJsonFieldNames(true).build())
             .build();
     CelRuntime celRuntime =
         CelRuntimeFactory.plannerRuntimeBuilder()
             .addMessageTypes(SingleFile.getDescriptor())
-            .setOptions(
-                CelOptions.current()
-                    .enableJsonFieldNames(false)
-                    .build())
+            .setOptions(CelOptions.current().enableJsonFieldNames(false).build())
             .build();
     CelAbstractSyntaxTree ast = celCompiler.compile("file.int64CamelCaseJsonName").getAst();
 
@@ -2144,10 +2120,7 @@ public final class CelImplTest {
         plannerCelBuilderWithMacros()
             .addVar("file", StructTypeReference.create(SingleFile.getDescriptor().getFullName()))
             .addMessageTypes(SingleFile.getDescriptor())
-            .setOptions(
-                CelOptions.current()
-                    .enableJsonFieldNames(true)
-                    .build())
+            .setOptions(CelOptions.current().enableJsonFieldNames(true).build())
             .build();
     CelAbstractSyntaxTree ast = cel.compile("file.int64CamelCaseJsonName").getAst();
 
@@ -2163,10 +2136,7 @@ public final class CelImplTest {
         plannerCelBuilderWithMacros()
             .addVar("file", StructTypeReference.create(SingleFile.getDescriptor().getFullName()))
             .addMessageTypes(SingleFile.getDescriptor())
-            .setOptions(
-                CelOptions.current()
-                    .enableJsonFieldNames(true)
-                    .build())
+            .setOptions(CelOptions.current().enableJsonFieldNames(true).build())
             .build();
 
     CelValidationException e =
@@ -2197,6 +2167,89 @@ public final class CelImplTest {
     CelValidationException validationException =
         assertThrows(CelValidationException.class, () -> cel.compile("1 - 1").getAst());
     assertThat(validationException).hasMessageThat().contains("undeclared reference to '_-_'");
+  }
+
+  @Test
+  @SuppressWarnings("deprecation") // Testing deprecated setTypeProvider behavior.
+  public void setTypeProvider_replacesPreviouslyConfiguredProviders() throws Exception {
+    OpaqueType typeA = OpaqueType.create("custom.A", SimpleType.DYN);
+    OpaqueType typeB = OpaqueType.create("custom.B", SimpleType.DYN);
+    Cel cel =
+        CelFactory.plannerCelBuilder()
+            .addVar("x", SimpleType.DYN)
+            .addTypeProvider(typeProvider(typeA))
+            .setTypeProvider(typeProvider(typeB))
+            .build();
+    CelAbstractSyntaxTree typeAst = cel.compile("type(x)").getAst();
+    CelAbstractSyntaxTree matchesTypeBAst = cel.compile("type(x) == custom.B").getAst();
+
+    Object resolvedA =
+        cel.createProgram(typeAst).eval(ImmutableMap.of("x", opaqueValue("custom.A")));
+    Object matchesB =
+        cel.createProgram(matchesTypeBAst).eval(ImmutableMap.of("x", opaqueValue("custom.B")));
+
+    assertThat(cel.compile("type(x) == custom.A").hasError()).isTrue();
+    assertThat(resolvedA).isEqualTo(TypeType.create(OpaqueType.create("custom.A")));
+    assertThat(matchesB).isEqualTo(true);
+  }
+
+  @Test
+  public void addTypeProvider_mergesProvidersWithRegistrationPrecedence() throws Exception {
+    OpaqueType firstShared = OpaqueType.create("custom.Shared", SimpleType.INT);
+    OpaqueType secondShared = OpaqueType.create("custom.Shared", SimpleType.STRING);
+    OpaqueType typeB = OpaqueType.create("custom.B", SimpleType.DYN);
+    OpaqueType typeC = OpaqueType.create("custom.C", SimpleType.DYN);
+    Cel cel =
+        CelFactory.plannerCelBuilder()
+            .addVar("x", SimpleType.DYN)
+            .addTypeProvider(typeProvider(typeB, firstShared))
+            .addTypeProvider(typeProvider(typeC, secondShared))
+            .build();
+    CelAbstractSyntaxTree typeAst = cel.compile("type(x)").getAst();
+    CelAbstractSyntaxTree matchesBAst = cel.compile("type(x) == custom.B").getAst();
+    CelAbstractSyntaxTree matchesCAst = cel.compile("type(x) == custom.C").getAst();
+
+    Object matchesB =
+        cel.createProgram(matchesBAst).eval(ImmutableMap.of("x", opaqueValue("custom.B")));
+    Object matchesC =
+        cel.createProgram(matchesCAst).eval(ImmutableMap.of("x", opaqueValue("custom.C")));
+    Object resolvedShared =
+        cel.createProgram(typeAst).eval(ImmutableMap.of("x", opaqueValue("custom.Shared")));
+
+    assertThat(cel.getTypeProvider().findType("custom.Shared")).hasValue(firstShared);
+    assertThat(matchesB).isEqualTo(true);
+    assertThat(matchesC).isEqualTo(true);
+    assertThat(resolvedShared).isEqualTo(TypeType.create(firstShared));
+  }
+
+  private static OpaqueValue opaqueValue(String typeName) {
+    OpaqueType opaqueType = OpaqueType.create(typeName);
+    return new OpaqueValue() {
+      @Override
+      public Object value() {
+        return this;
+      }
+
+      @Override
+      public OpaqueType celType() {
+        return opaqueType;
+      }
+    };
+  }
+
+  private static CelTypeProvider typeProvider(CelType... celTypes) {
+    ImmutableList<CelType> types = ImmutableList.copyOf(celTypes);
+    return new CelTypeProvider() {
+      @Override
+      public ImmutableList<CelType> types() {
+        return types;
+      }
+
+      @Override
+      public Optional<CelType> findType(String typeName) {
+        return types.stream().filter(t -> t.name().equals(typeName)).findFirst();
+      }
+    };
   }
 
   private static CelBuilder plannerCelBuilderWithMacros() {

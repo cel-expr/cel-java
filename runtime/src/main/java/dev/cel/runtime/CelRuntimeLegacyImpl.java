@@ -204,9 +204,16 @@ public final class CelRuntimeLegacyImpl implements CelRuntime {
     }
 
     @Override
+    @Deprecated
     public CelRuntimeBuilder setTypeProvider(CelTypeProvider celTypeProvider) {
       throw new UnsupportedOperationException(
           "setTypeProvider is not supported for legacy runtime");
+    }
+
+    @Override
+    public CelRuntimeBuilder addTypeProvider(CelTypeProvider celTypeProvider) {
+      throw new UnsupportedOperationException(
+          "addTypeProvider is not supported for legacy runtime");
     }
 
     @Override
@@ -388,28 +395,26 @@ public final class CelRuntimeLegacyImpl implements CelRuntime {
       if (standardEnvironmentEnabled) {
         celStandardFunctions =
             CelStandardFunctions.newBuilder()
-                .filterFunctions(
-                    (standardFunction, standardOverload) -> {
-                      switch (standardFunction) {
-                        case INT:
-                          if (standardOverload.equals(IntOverload.INT64_TO_INT64)) {
-                            // Note that we require UnsignedLong flag here to avoid ambiguous
-                            // overloads against "uint64_to_int64", because they both use the same
-                            // Java Long class. We skip adding this identity function if the flag is
-                            // disabled.
-                            return options.enableUnsignedLongs();
-                          }
-                          break;
-                        default:
-                          if (!options.enableUnsignedLongs()) {
-                            return !CelStandardFunctions.isHeterogeneousComparison(
-                                standardOverload);
-                          }
-                          break;
+                .filterFunctions((standardFunction, standardOverload) -> {
+                  switch (standardFunction) {
+                    case INT:
+                      if (standardOverload.equals(IntOverload.INT64_TO_INT64)) {
+                        // Note that we require UnsignedLong flag here to avoid ambiguous
+                        // overloads against "uint64_to_int64", because they both use the same
+                        // Java Long class. We skip adding this identity function if the flag is
+                        // disabled.
+                        return options.enableUnsignedLongs();
                       }
+                      break;
+                    default:
+                      if (!options.enableUnsignedLongs()) {
+                        return !CelStandardFunctions.isHeterogeneousComparison(standardOverload);
+                      }
+                      break;
+                  }
 
-                      return true;
-                    })
+                  return true;
+                })
                 .build();
       } else if (overriddenStandardFunctions != null) {
         celStandardFunctions = overriddenStandardFunctions;
