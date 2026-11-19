@@ -192,12 +192,12 @@ final class CelLiteRuntimeImpl implements CelLiteRuntime {
       assertAllowedCelOptions(celOptions);
       ImmutableList<CelFunctionBinding> userFunctionBindings =
           ImmutableList.copyOf(customFunctionBindings.values());
-      RuntimeHelpers runtimeHelpers = RuntimeHelpers.create();
       // MessageLite.equals compares unknown fields by wire order, unlike full Message.equals, so
       // version-skewed messages with reordered unknown fields would otherwise compare unequal.
       RuntimeEquality runtimeEquality =
-          RuntimeEquality.create(
-              runtimeHelpers, celOptions.toBuilder().enableProtoDifferencerEquality(true).build());
+          ProtoLiteRuntimeEquality.create(
+              celOptions.toBuilder().enableProtoDifferencerEquality(true).build(),
+              celValueProvider);
       ImmutableSet<CelLiteRuntimeLibrary> runtimeLibs = runtimeLibrariesBuilder.build();
       for (CelLiteRuntimeLibrary lib : runtimeLibs) {
         if (lib instanceof CelInternalLiteRuntimeLibrary) {
