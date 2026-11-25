@@ -43,6 +43,7 @@ import dev.cel.common.internal.DynamicProto;
 import dev.cel.common.internal.ProtoMessageFactory;
 import dev.cel.common.types.CelTypeProvider;
 import dev.cel.common.types.CelTypes;
+import dev.cel.common.types.DefaultTypeProvider;
 import dev.cel.common.values.CelValueConverter;
 import dev.cel.common.values.CelValueProvider;
 import dev.cel.runtime.standard.IntFunction.IntOverload;
@@ -85,6 +86,7 @@ public final class CelRuntimeLegacyImpl implements CelRuntime {
   private final ImmutableSet<CelRuntimeLibrary> celRuntimeLibraries;
 
   private final ImmutableList<CelFunctionBinding> celFunctionBindings;
+  private final @Nullable CelTypeProvider celTypeProvider;
   private final CelAsyncEvaluationOptions asyncEvaluationOptions;
   private final @Nullable ListeningExecutorService asyncExecutor;
 
@@ -106,6 +108,10 @@ public final class CelRuntimeLegacyImpl implements CelRuntime {
             .addLibraries(celRuntimeLibraries)
             .addFunctionBindings(celFunctionBindings)
             .setAsyncEvaluationOptions(asyncEvaluationOptions);
+
+    if (celTypeProvider != null) {
+      builder.setTypeProvider(celTypeProvider);
+    }
 
     if (customTypeFactory != null) {
       builder.setTypeFactory(customTypeFactory);
@@ -138,6 +144,8 @@ public final class CelRuntimeLegacyImpl implements CelRuntime {
     @VisibleForTesting final ImmutableSet.Builder<CelRuntimeLibrary> celRuntimeLibraries;
 
     @VisibleForTesting Function<String, Message.Builder> customTypeFactory;
+    @VisibleForTesting @Nullable CelTypeProvider celTypeProvider;
+    private ImmutableList.@Nullable Builder<CelTypeProvider> collectingLibraryTypeProviders;
     @VisibleForTesting CelStandardFunctions overriddenStandardFunctions;
     @VisibleForTesting CelAsyncEvaluationOptions asyncEvaluationOptions;
     @VisibleForTesting @Nullable ListeningExecutorService asyncExecutor;
@@ -206,8 +214,13 @@ public final class CelRuntimeLegacyImpl implements CelRuntime {
 
     @Override
     public CelRuntimeBuilder setTypeProvider(CelTypeProvider celTypeProvider) {
-      throw new UnsupportedOperationException(
-          "setTypeProvider is not supported for legacy runtime");
+      CelTypeProvider provider = checkNotNull(celTypeProvider);
+      if (collectingLibraryTypeProviders != null) {
+        collectingLibraryTypeProviders.add(provider);
+        return this;
+      }
+      this.celTypeProvider = provider;
+      return this;
     }
 
     @Override
@@ -313,16 +326,32 @@ public final class CelRuntimeLegacyImpl implements CelRuntime {
       DynamicProto dynamicProto = DynamicProto.create(runtimeTypeFactory);
       RuntimeEquality runtimeEquality = ProtoMessageRuntimeEquality.create(dynamicProto, options);
 
+      ImmutableList.Builder<CelTypeProvider> libraryTypeProviders = ImmutableList.builder();
       ImmutableSet<CelRuntimeLibrary> runtimeLibraries = celRuntimeLibraries.build();
       // Add libraries, such as extensions
-      for (CelRuntimeLibrary celLibrary : runtimeLibraries) {
-        if (celLibrary instanceof CelInternalRuntimeLibrary) {
-          ((CelInternalRuntimeLibrary) celLibrary)
-              .setRuntimeOptions(this, runtimeEquality, options);
-        } else {
-          celLibrary.setRuntimeOptions(this);
+      collectingLibraryTypeProviders = libraryTypeProviders;
+      try {
+        for (CelRuntimeLibrary celLibrary : runtimeLibraries) {
+          if (celLibrary instanceof CelInternalRuntimeLibrary) {
+            ((CelInternalRuntimeLibrary) celLibrary)
+                .setRuntimeOptions(this, runtimeEquality, options);
+          } else {
+            celLibrary.setRuntimeOptions(this);
+          }
         }
+      } finally {
+        collectingLibraryTypeProviders = null;
       }
+
+      ImmutableList.Builder<CelTypeProvider> typeProviders =
+          ImmutableList.<CelTypeProvider>builder()
+              .add(DefaultTypeProvider.getInstance())
+              .addAll(libraryTypeProviders.build());
+      if (celTypeProvider != null) {
+        typeProviders.add(celTypeProvider);
+      }
+      CelTypeProvider combinedTypeProvider =
+          new CelTypeProvider.CombinedCelTypeProvider(typeProviders.build());
 
       DefaultDispatcher.Builder dispatcherBuilder = DefaultDispatcher.newBuilder();
       for (CelFunctionBinding standardFunctionBinding :
@@ -362,9 +391,10 @@ public final class CelRuntimeLegacyImpl implements CelRuntime {
         runtimeTypeProvider = new DescriptorMessageProvider(runtimeTypeFactory, options);
       }
 
+      @SuppressWarnings("deprecation") // DescriptorTypeResolver is required by the legacy runtime.
       DefaultInterpreter interpreter =
           new DefaultInterpreter(
-              DescriptorTypeResolver.create(celValueConverter),
+              DescriptorTypeResolver.create(combinedTypeProvider, celValueConverter),
               runtimeTypeProvider,
               dispatcherBuilder.build(),
               options);
@@ -375,6 +405,7 @@ public final class CelRuntimeLegacyImpl implements CelRuntime {
           standardEnvironmentEnabled,
           extensionRegistry,
           customTypeFactory,
+          celTypeProvider,
           overriddenStandardFunctions,
           fileDescriptors,
           runtimeLibraries,
@@ -455,6 +486,7 @@ public final class CelRuntimeLegacyImpl implements CelRuntime {
       this.celRuntimeLibraries = ImmutableSet.builder();
       this.extensionRegistry = ExtensionRegistry.getEmptyRegistry();
       this.customTypeFactory = null;
+      this.celTypeProvider = null;
       this.asyncEvaluationOptions = CelAsyncEvaluationOptions.defaultOptions();
       this.asyncExecutor = null;
     }
@@ -466,6 +498,7 @@ public final class CelRuntimeLegacyImpl implements CelRuntime {
       boolean standardEnvironmentEnabled,
       ExtensionRegistry extensionRegistry,
       @Nullable Function<String, Message.Builder> customTypeFactory,
+      @Nullable CelTypeProvider celTypeProvider,
       @Nullable CelStandardFunctions overriddenStandardFunctions,
       ImmutableSet<FileDescriptor> fileDescriptors,
       ImmutableSet<CelRuntimeLibrary> celRuntimeLibraries,
@@ -477,6 +510,7 @@ public final class CelRuntimeLegacyImpl implements CelRuntime {
     this.standardEnvironmentEnabled = standardEnvironmentEnabled;
     this.extensionRegistry = extensionRegistry;
     this.customTypeFactory = customTypeFactory;
+    this.celTypeProvider = celTypeProvider;
     this.overriddenStandardFunctions = overriddenStandardFunctions;
     this.fileDescriptors = fileDescriptors;
     this.celRuntimeLibraries = celRuntimeLibraries;

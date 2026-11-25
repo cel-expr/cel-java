@@ -40,6 +40,7 @@ import dev.cel.common.types.CelTypeProvider;
 import dev.cel.common.types.EnumType;
 import dev.cel.common.types.ListType;
 import dev.cel.common.types.MapType;
+import dev.cel.common.types.OpaqueType;
 import dev.cel.common.types.SimpleType;
 import dev.cel.common.types.StructType;
 import dev.cel.common.types.StructTypeReference;
@@ -492,5 +493,204 @@ public class CelCheckerLegacyImplTest {
     CelAbstractSyntaxTree ast = celCompiler.compile(testCase.expr).getAst();
 
     assertThat(ast.getResultType()).isEqualTo(testCase.expectedType);
+  }
+
+  @Test
+  public void setTypeProvider_null_throwsNullPointerException() {
+    CelCheckerBuilder checkerBuilder = CelCompilerFactory.standardCelCheckerBuilder();
+
+    assertThrows(
+        NullPointerException.class, () -> checkerBuilder.setTypeProvider((CelTypeProvider) null));
+  }
+
+  @Test
+  public void build_multipleLibrariesAndUserTypeProvider_userProviderBeforeLibraries_mergesAll() {
+    OpaqueType libTypeA = OpaqueType.create("custom.LibTypeA");
+    OpaqueType libTypeB = OpaqueType.create("custom.LibTypeB");
+    OpaqueType userType = OpaqueType.create("custom.UserType");
+    CelTypeProvider libProviderA = singleTypeProvider(libTypeA);
+    CelTypeProvider libProviderB = singleTypeProvider(libTypeB);
+    CelTypeProvider userProvider = singleTypeProvider(userType);
+    CelCheckerLibrary libA = checkerLibraryWithTypeProviders(libProviderA);
+    CelCheckerLibrary libWithoutProvider = new CelCheckerLibrary() {};
+    CelCheckerLibrary libB = checkerLibraryWithTypeProviders(libProviderB);
+    CelCheckerBuilder checkerBuilder =
+        CelCompilerFactory.standardCelCheckerBuilder()
+            .setTypeProvider(userProvider)
+            .addLibraries(libA, libWithoutProvider, libB);
+
+    CelCheckerLegacyImpl celChecker = (CelCheckerLegacyImpl) checkerBuilder.build();
+
+    assertThat(celChecker.getTypeProvider().findType("custom.LibTypeA")).hasValue(libTypeA);
+    assertThat(celChecker.getTypeProvider().findType("custom.LibTypeB")).hasValue(libTypeB);
+    assertThat(celChecker.getTypeProvider().findType("custom.UserType")).hasValue(userType);
+    assertThat(((CelCheckerLegacyImpl.Builder) checkerBuilder).celTypeProvider())
+        .isSameInstanceAs(userProvider);
+  }
+
+  @Test
+  public void build_multipleLibrariesAndUserTypeProvider_librariesBeforeUserProvider_mergesAll() {
+    OpaqueType libTypeA = OpaqueType.create("custom.LibTypeA");
+    OpaqueType libTypeB = OpaqueType.create("custom.LibTypeB");
+    OpaqueType userType = OpaqueType.create("custom.UserType");
+    CelTypeProvider libProviderA = singleTypeProvider(libTypeA);
+    CelTypeProvider libProviderB = singleTypeProvider(libTypeB);
+    CelTypeProvider userProvider = singleTypeProvider(userType);
+    CelCheckerLibrary libA = checkerLibraryWithTypeProviders(libProviderA);
+    CelCheckerLibrary libWithoutProvider = new CelCheckerLibrary() {};
+    CelCheckerLibrary libB = checkerLibraryWithTypeProviders(libProviderB);
+    CelCheckerBuilder checkerBuilder =
+        CelCompilerFactory.standardCelCheckerBuilder()
+            .addLibraries(libA, libWithoutProvider, libB)
+            .setTypeProvider(userProvider);
+
+    CelCheckerLegacyImpl celChecker = (CelCheckerLegacyImpl) checkerBuilder.build();
+
+    assertThat(celChecker.getTypeProvider().findType("custom.LibTypeA")).hasValue(libTypeA);
+    assertThat(celChecker.getTypeProvider().findType("custom.LibTypeB")).hasValue(libTypeB);
+    assertThat(celChecker.getTypeProvider().findType("custom.UserType")).hasValue(userType);
+    assertThat(((CelCheckerLegacyImpl.Builder) checkerBuilder).celTypeProvider())
+        .isSameInstanceAs(userProvider);
+  }
+
+  @Test
+  public void build_compositeLibraryRegistersMultipleTypeProviders_resolvesAll() {
+    OpaqueType libTypeA = OpaqueType.create("custom.LibTypeA");
+    OpaqueType libTypeB = OpaqueType.create("custom.LibTypeB");
+    CelCheckerLibrary compositeLib =
+        checkerLibraryWithTypeProviders(singleTypeProvider(libTypeA), singleTypeProvider(libTypeB));
+
+    CelCheckerLegacyImpl celChecker =
+        (CelCheckerLegacyImpl)
+            CelCompilerFactory.standardCelCheckerBuilder().addLibraries(compositeLib).build();
+
+    assertThat(celChecker.getTypeProvider().findType("custom.LibTypeA")).hasValue(libTypeA);
+    assertThat(celChecker.getTypeProvider().findType("custom.LibTypeB")).hasValue(libTypeB);
+  }
+
+  @Test
+  public void build_libraryThrows_clearsCollectorAndAllowsSubsequentSetTypeProvider() {
+    OpaqueType libType = OpaqueType.create("custom.LibType");
+    OpaqueType userType = OpaqueType.create("custom.UserType");
+    OpaqueType otherUserType = OpaqueType.create("custom.OtherUserType");
+    CelTypeProvider userProvider = singleTypeProvider(userType);
+    CelTypeProvider otherUserProvider = singleTypeProvider(otherUserType);
+    CelCheckerLibrary throwingLib =
+        new CelCheckerLibrary() {
+          @Override
+          public void setCheckerOptions(CelCheckerBuilder builder) {
+            builder.setTypeProvider(singleTypeProvider(libType));
+            throw new IllegalStateException("library failure");
+          }
+        };
+    CelCheckerBuilder checkerBuilder =
+        CelCompilerFactory.standardCelCheckerBuilder()
+            .setTypeProvider(userProvider)
+            .addLibraries(throwingLib);
+
+    assertThrows(IllegalStateException.class, checkerBuilder::build);
+    assertThat(((CelCheckerLegacyImpl.Builder) checkerBuilder).celTypeProvider())
+        .isSameInstanceAs(userProvider);
+
+    checkerBuilder.setTypeProvider(otherUserProvider);
+
+    assertThat(((CelCheckerLegacyImpl.Builder) checkerBuilder).celTypeProvider())
+        .isSameInstanceAs(otherUserProvider);
+  }
+
+  @Test
+  public void build_typeProviderPrecedence_firstLibraryWinsOverLaterLibraryAndUser() {
+    OpaqueType firstLibType = OpaqueType.create("custom.Conflict", SimpleType.INT);
+    OpaqueType secondLibType = OpaqueType.create("custom.Conflict", SimpleType.STRING);
+    OpaqueType userType = OpaqueType.create("custom.Conflict", SimpleType.BOOL);
+    CelCheckerLibrary firstLib = checkerLibraryWithTypeProviders(singleTypeProvider(firstLibType));
+    CelCheckerLibrary secondLib =
+        checkerLibraryWithTypeProviders(singleTypeProvider(secondLibType));
+
+    CelCheckerLegacyImpl celChecker =
+        (CelCheckerLegacyImpl)
+            CelCompilerFactory.standardCelCheckerBuilder()
+                .setTypeProvider(singleTypeProvider(userType))
+                .addLibraries(firstLib, secondLib)
+                .build();
+
+    assertThat(celChecker.getTypeProvider().findType("custom.Conflict")).hasValue(firstLibType);
+  }
+
+  @Test
+  public void toCheckerBuilder_libraryTypeProviderNotLeaked_userTypeProviderPreserved() {
+    OpaqueType libType = OpaqueType.create("custom.LibType");
+    OpaqueType userType = OpaqueType.create("custom.UserType");
+    CelTypeProvider libProvider = singleTypeProvider(libType);
+    CelTypeProvider userProvider = singleTypeProvider(userType);
+    CelCheckerLibrary lib = checkerLibraryWithTypeProviders(libProvider);
+    CelCheckerLegacyImpl checkerWithLibraryOnly =
+        (CelCheckerLegacyImpl)
+            CelCompilerFactory.standardCelCheckerBuilder().addLibraries(lib).build();
+    CelCheckerLegacyImpl checkerWithLibraryAndUser =
+        (CelCheckerLegacyImpl)
+            CelCompilerFactory.standardCelCheckerBuilder()
+                .addLibraries(lib)
+                .setTypeProvider(userProvider)
+                .build();
+
+    CelCheckerLegacyImpl.Builder rebuiltLibraryOnly =
+        (CelCheckerLegacyImpl.Builder) checkerWithLibraryOnly.toCheckerBuilder();
+    CelCheckerLegacyImpl.Builder rebuiltWithUser =
+        (CelCheckerLegacyImpl.Builder) checkerWithLibraryAndUser.toCheckerBuilder();
+
+    assertThat(rebuiltLibraryOnly.celTypeProvider()).isNull();
+    assertThat(rebuiltWithUser.celTypeProvider()).isSameInstanceAs(userProvider);
+  }
+
+  @Test
+  public void toCheckerBuilder_replaceUserTypeProvider_preservesLibraryAndReplacesUserProvider() {
+    OpaqueType libType = OpaqueType.create("custom.LibType");
+    OpaqueType originalUserType = OpaqueType.create("custom.OriginalUserType");
+    OpaqueType replacementUserType = OpaqueType.create("custom.ReplacementUserType");
+    CelCheckerLibrary lib = checkerLibraryWithTypeProviders(singleTypeProvider(libType));
+    CelCheckerLegacyImpl originalChecker =
+        (CelCheckerLegacyImpl)
+            CelCompilerFactory.standardCelCheckerBuilder()
+                .addLibraries(lib)
+                .setTypeProvider(singleTypeProvider(originalUserType))
+                .build();
+
+    CelCheckerLegacyImpl rebuiltChecker =
+        (CelCheckerLegacyImpl)
+            originalChecker
+                .toCheckerBuilder()
+                .setTypeProvider(singleTypeProvider(replacementUserType))
+                .build();
+
+    assertThat(rebuiltChecker.getTypeProvider().findType("custom.LibType")).hasValue(libType);
+    assertThat(rebuiltChecker.getTypeProvider().findType("custom.ReplacementUserType"))
+        .hasValue(replacementUserType);
+    assertThat(rebuiltChecker.getTypeProvider().findType("custom.OriginalUserType")).isEmpty();
+  }
+
+  private static CelCheckerLibrary checkerLibraryWithTypeProviders(CelTypeProvider... providers) {
+    return new CelCheckerLibrary() {
+      @Override
+      public void setCheckerOptions(CelCheckerBuilder builder) {
+        for (CelTypeProvider provider : providers) {
+          builder.setTypeProvider(provider);
+        }
+      }
+    };
+  }
+
+  private static CelTypeProvider singleTypeProvider(CelType celType) {
+    return new CelTypeProvider() {
+      @Override
+      public ImmutableList<CelType> types() {
+        return ImmutableList.of(celType);
+      }
+
+      @Override
+      public Optional<CelType> findType(String typeName) {
+        return celType.name().equals(typeName) ? Optional.of(celType) : Optional.empty();
+      }
+    };
   }
 }

@@ -40,6 +40,9 @@ import com.google.testing.junit.testparameterinjector.TestParameters;
 import dev.cel.common.CelAbstractSyntaxTree;
 import dev.cel.common.CelOptions;
 import dev.cel.common.internal.ProtoTimeUtils;
+import dev.cel.common.types.CelType;
+import dev.cel.common.types.CelTypeProvider;
+import dev.cel.common.types.OpaqueType;
 import dev.cel.common.values.CelByteString;
 import dev.cel.common.values.CelValueProvider;
 import dev.cel.common.values.ProtoMessageLiteValueProvider;
@@ -62,6 +65,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 
@@ -159,6 +163,52 @@ public class CelLiteRuntimeAndroidTest {
         .inOrder();
     assertThat(newRuntimeBuilder.customFunctionBindings).hasSize(1);
     assertThat(newRuntimeBuilder.customFunctionBindings).containsKey("string_isEmpty");
+  }
+
+  @Test
+  public void toRuntimeBuilder_libraryTypeProviderNotLeaked_userTypeProviderPreserved() {
+    OpaqueType libType = OpaqueType.create("custom.LibType");
+    OpaqueType userType = OpaqueType.create("custom.UserType");
+    CelTypeProvider libProvider =
+        new CelTypeProvider() {
+          @Override
+          public ImmutableList<CelType> types() {
+            return ImmutableList.of(libType);
+          }
+
+          @Override
+          public Optional<CelType> findType(String typeName) {
+            return libType.name().equals(typeName) ? Optional.of(libType) : Optional.empty();
+          }
+        };
+    CelTypeProvider userProvider =
+        new CelTypeProvider() {
+          @Override
+          public ImmutableList<CelType> types() {
+            return ImmutableList.of(userType);
+          }
+
+          @Override
+          public Optional<CelType> findType(String typeName) {
+            return userType.name().equals(typeName) ? Optional.of(userType) : Optional.empty();
+          }
+        };
+    CelLiteRuntimeLibrary lib = builder -> builder.setTypeProvider(libProvider);
+    CelLiteRuntime runtimeWithLibraryOnly =
+        CelLiteRuntimeFactory.newLiteRuntimeBuilder().addLibraries(lib).build();
+    CelLiteRuntime runtimeWithLibraryAndUser =
+        CelLiteRuntimeFactory.newLiteRuntimeBuilder()
+            .addLibraries(lib)
+            .setTypeProvider(userProvider)
+            .build();
+
+    CelLiteRuntimeImpl.Builder rebuiltLibraryOnly =
+        (CelLiteRuntimeImpl.Builder) runtimeWithLibraryOnly.toRuntimeBuilder();
+    CelLiteRuntimeImpl.Builder rebuiltWithUser =
+        (CelLiteRuntimeImpl.Builder) runtimeWithLibraryAndUser.toRuntimeBuilder();
+
+    assertThat(rebuiltLibraryOnly.celTypeProvider).isNull();
+    assertThat(rebuiltWithUser.celTypeProvider).isSameInstanceAs(userProvider);
   }
 
   @Test
