@@ -260,14 +260,15 @@ final class CelVerifierZ3Impl implements CelVerifier {
           /* isCounterexample= */ true,
           /* candidate= */ "a divergence",
           /* exactMatchMessage= */ "Equivalence violation detected.",
-          runtimeCheck(results -> !results.get(0).equals(results.get(1)), astA, astB));
+          runtimeCheck(
+              ImmutableMap.of(), results -> !results.get(0).equals(results.get(1)), astA, astB));
     }
   }
 
   CelVerificationResult verifyImplication(
       CelAbstractSyntaxTree assumeAst,
       CelAbstractSyntaxTree assertAst,
-      Map<String, CelAbstractSyntaxTree> boundSymbols,
+      ImmutableMap<String, CelAbstractSyntaxTree> boundSymbols,
       String subjectName)
       throws CelVerificationException {
     checkArgument(assumeAst.isChecked(), "assumeAst must be type-checked.");
@@ -313,7 +314,11 @@ final class CelVerifierZ3Impl implements CelVerifier {
           /* isCounterexample= */ true,
           /* candidate= */ "a counterexample",
           /* exactMatchMessage= */ String.format("%s violation detected.", subjectName),
-          /* runtimeCheck= */ RuntimeChecker.UNCHECKED);
+          runtimeCheck(
+              boundSymbols,
+              results -> results.get(0).equals(true) && !results.get(1).equals(true),
+              assumeAst,
+              assertAst));
     }
   }
 
@@ -335,7 +340,7 @@ final class CelVerifierZ3Impl implements CelVerifier {
             /* isCounterexample= */ true,
             /* candidate= */ "a counterexample",
             /* exactMatchMessage= */ "Condition is not always true.",
-            runtimeCheck(results -> !results.get(0).equals(true), ast));
+            runtimeCheck(ImmutableMap.of(), results -> !results.get(0).equals(true), ast));
       }
       BoolExpr isUnmodeledUnknown = ctx.mkAnd(tv.isZ3Unknown(), tv.isApproximate());
       return search(
@@ -347,7 +352,7 @@ final class CelVerifierZ3Impl implements CelVerifier {
           /* isCounterexample= */ false,
           /* candidate= */ "a satisfying input",
           /* exactMatchMessage= */ "Condition is satisfiable.",
-          runtimeCheck(results -> results.get(0).equals(true), ast));
+          runtimeCheck(ImmutableMap.of(), results -> results.get(0).equals(true), ast));
     }
   }
 
@@ -433,8 +438,6 @@ final class CelVerifierZ3Impl implements CelVerifier {
   }
 
   private interface RuntimeChecker {
-    RuntimeChecker UNCHECKED = (witness, countInternalErrors) -> RuntimeCheck.UNCHECKED;
-
     RuntimeCheck check(CelWitness witness, boolean countInternalErrors);
   }
 
@@ -462,9 +465,11 @@ final class CelVerifierZ3Impl implements CelVerifier {
   // Checks the witness's inputs with the runtime, if refinement is on and they're exact. Unknowns
   // aren't inputs the runtime can take.
   private RuntimeChecker runtimeCheck(
-      Predicate<List<Object>> isMatch, CelAbstractSyntaxTree... asts) {
+      ImmutableMap<String, CelAbstractSyntaxTree> boundSymbols,
+      Predicate<List<Object>> isMatch,
+      CelAbstractSyntaxTree... asts) {
     if (!enableCegar || !unknownIdentifiers.isEmpty()) {
-      return RuntimeChecker.UNCHECKED;
+      return (witness, countInternalErrors) -> RuntimeCheck.UNCHECKED;
     }
     return (witness, countInternalErrors) -> {
       Optional<ImmutableMap<String, Object>> inputs = RuntimeOracle.exactInputs(witness);
@@ -473,7 +478,9 @@ final class CelVerifierZ3Impl implements CelVerifier {
       }
       try {
         return RuntimeCheck.of(
-            isMatch.test(RuntimeOracle.evaluate(cel, inputs.get(), countInternalErrors, asts)));
+            isMatch.test(
+                RuntimeOracle.evaluate(
+                    cel, inputs.get(), boundSymbols, countInternalErrors, asts)));
       } catch (CelEvaluationException e) {
         return RuntimeCheck.failed(e.getMessage());
       }

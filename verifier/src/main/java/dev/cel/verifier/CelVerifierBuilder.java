@@ -92,9 +92,9 @@ public interface CelVerifierBuilder {
    *
    * <p>Inputs are checked only when all their values are exact and no unknown identifiers are
    * registered. When the runtime can't evaluate them, e.g. a function has no binding, the message
-   * says why. Policy invariants aren't checked yet. The runtime must follow the CEL spec (e.g.
-   * {@code CelOptions.DEFAULT}, which has no iteration limit), and a function with bindings must
-   * have one for each overload, which is synchronous, deterministic and doesn't throw.
+   * says why. The runtime must follow the CEL spec (e.g. {@code CelOptions.DEFAULT}, which has no
+   * iteration limit), and a function with bindings must have one for each overload, which is
+   * synchronous, deterministic and doesn't throw.
    */
   @CanIgnoreReturnValue
   CelVerifierBuilder enableCegar(boolean value);
