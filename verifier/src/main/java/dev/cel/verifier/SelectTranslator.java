@@ -14,11 +14,14 @@
 
 package dev.cel.verifier;
 
+import static com.google.common.collect.ImmutableList.toImmutableList;
+
 import com.google.common.collect.ImmutableList;
 import com.microsoft.z3.ArrayExpr;
 import com.microsoft.z3.BoolExpr;
 import com.microsoft.z3.Context;
 import com.microsoft.z3.Expr;
+import com.microsoft.z3.Sort;
 import dev.cel.common.CelAbstractSyntaxTree;
 import dev.cel.common.ast.CelExpr;
 import dev.cel.common.ast.CelExpr.ExprKind;
@@ -30,6 +33,7 @@ import dev.cel.common.types.OptionalType;
 import dev.cel.common.types.SimpleType;
 import dev.cel.common.types.StructType;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Optional;
 import java.util.function.BiFunction;
@@ -51,6 +55,18 @@ final class SelectTranslator {
     FieldAccess(BoolExpr presence, Expr<?> value) {
       this.presence = presence;
       this.value = value;
+    }
+  }
+
+  private static final class DynamicMessageRead {
+    private final Expr<?> value;
+    private final BoolExpr isUndeclared;
+    private final BoolExpr unmodeledMessage;
+
+    private DynamicMessageRead(Expr<?> value, BoolExpr isUndeclared, BoolExpr unmodeledMessage) {
+      this.value = value;
+      this.isUndeclared = isUndeclared;
+      this.unmodeledMessage = unmodeledMessage;
     }
   }
 
@@ -85,6 +101,7 @@ final class SelectTranslator {
     boolean testOnly = !isOptional && celExpr.select().testOnly();
     long exprId = celExpr.id();
     TranslatedValue operandTv = translateExpr(operandExpr, ast);
+    BoolExpr operandVerified = CelZ3Exprs.mkNotFlattened(ctx, operandTv.mayHaveUnverifiedEntry());
     Expr<?> operand = operandTv.z3Expr();
     CelType operandType = extractAstTypeOrDefault(ast, operandExpr.id());
     // Performance only: an operand of a known type other than optional isn't one.
@@ -114,13 +131,30 @@ final class SelectTranslator {
     } else if (operandType.kind() == CelKind.STRUCT) {
       FieldAccess msgAcc = getContainerAccess(/* isMap= */ false, operand, field, shouldEvaluate);
       presenceResult = msgAcc.presence;
-      valueResult =
-          (testOnly || isOptional)
-              ? msgAcc.value
-              : ctx.mkITE(
-                  msgAcc.presence,
-                  msgAcc.value,
-                  defaultValues.getDefaultValueForType(extractAstTypeOrDefault(ast, exprId)));
+      if (operandTv.mayHaveUnverifiedEntry().isFalse()) {
+        valueResult =
+            (testOnly || isOptional)
+                ? msgAcc.value
+                : ctx.mkITE(
+                    msgAcc.presence,
+                    msgAcc.value,
+                    defaultValues.getDefaultValueForType(extractAstTypeOrDefault(ast, exprId)));
+      } else {
+        BoolExpr isMessage = typeSystem.isMessage(operand);
+        DynamicMessageRead msgRead =
+            translateDynamicMessageRead(
+                operand,
+                msgAcc,
+                field,
+                testOnly,
+                /* constrainFieldTypes= */ false,
+                shouldEvaluate,
+                isMessage,
+                operandVerified);
+        presenceError = ctx.mkOr(ctx.mkNot(isMessage), msgRead.isUndeclared);
+        unmodeledMessage = msgRead.unmodeledMessage;
+        valueResult = ctx.mkITE(isMessage, msgRead.value, typeSystem.mkError());
+      }
     } else {
       BoolExpr isMap = typeSystem.isMap(operand);
       BoolExpr isMessage = typeSystem.isMessage(operand);
@@ -137,56 +171,24 @@ final class SelectTranslator {
               .addCase(isMap, mapAcc.presence)
               .build(ctx.mkFalse());
 
-      // Well-known types are never messages at runtime.
-      Expr<?> typeName = typeSystem.getMsgTypeName(typeSystem.getMessageRef(operand));
-      CelZ3Exprs.SwitchBuilder msgRead = CelZ3Exprs.SwitchBuilder.newBuilder(ctx);
-      List<BoolExpr> isModeledType = new ArrayList<>();
-      List<BoolExpr> isUndeclared = new ArrayList<>();
-      for (CelType type : context.typeProvider().types()) {
-        if (!(type instanceof StructType) || CelTypes.isWellKnownType(type.name())) {
-          continue;
-        }
-        BoolExpr isType = ctx.mkEq(typeName, ctx.mkString(type.name()));
-        isModeledType.add(isType);
-        Optional<StructType.Field> declared = ((StructType) type).findField(field);
-        if (!declared.isPresent()) {
-          isUndeclared.add(isType);
-          msgRead.addCase(isType, typeSystem.mkError());
-          continue;
-        }
-        if (testOnly) {
-          continue;
-        }
-        CelType fieldType = declared.get().type();
-        context.addConstraint(
-            ctx.mkImplies(
-                ctx.mkAnd(shouldEvaluate, isMessage, isType, msgAcc.presence),
-                typeConstraintGenerator.createTypeConstraintForType(msgAcc.value, fieldType)));
-        msgRead.addCase(
-            isType,
-            ctx.mkITE(
-                msgAcc.presence, msgAcc.value, defaultValues.getDefaultValueForType(fieldType)));
-      }
-      // Messages of other types aren't modeled.
-      unmodeledMessage =
-          context.recordApproximation(
-              "messages of types the type provider doesn't declare",
-              ctx.mkAnd(
-                  shouldEvaluate,
-                  isMessage,
-                  ctx.mkNot(CelZ3Exprs.mkOrFlattened(ctx, isModeledType))));
+      DynamicMessageRead msgRead =
+          translateDynamicMessageRead(
+              operand,
+              msgAcc,
+              field,
+              testOnly,
+              /* constrainFieldTypes= */ true,
+              shouldEvaluate,
+              isMessage,
+              operandVerified);
+      unmodeledMessage = msgRead.unmodeledMessage;
       Expr<?> mapRead = ctx.mkITE(mapAcc.presence, mapAcc.value, typeSystem.mkError());
       // Testing an undeclared field, or a field of something other than a map or message, errors.
-      presenceError =
-          ctx.mkOr(
-              ctx.mkAnd(isMessage, CelZ3Exprs.mkOrFlattened(ctx, isUndeclared)),
-              ctx.mkNot(ctx.mkOr(isMap, isMessage)));
+      presenceError = ctx.mkOr(msgRead.isUndeclared, ctx.mkNot(ctx.mkOr(isMap, isMessage)));
 
       valueResult =
           CelZ3Exprs.SwitchBuilder.newBuilder(ctx)
-              .addCase(
-                  isMessage,
-                  msgRead.build(ctx.mkITE(msgAcc.presence, msgAcc.value, typeSystem.mkUnknown())))
+              .addCase(isMessage, msgRead.value)
               .addCase(isMap, mapRead)
               .build(typeSystem.mkError());
     }
@@ -212,17 +214,104 @@ final class SelectTranslator {
       fieldAccess = ctx.mkITE(isOptionalOperand, ctx.mkITE(hasValue, chained, empty), fieldAccess);
     }
 
-    context.addConstraint(typeConstraintGenerator.createTypeConstraint(fieldAccess, exprId, ast));
+    context.addConstraint(
+        CelZ3Exprs.mkOrFlattened(
+            ctx,
+            operandTv.mayHaveUnverifiedEntry(),
+            typeConstraintGenerator.createTypeConstraint(fieldAccess, exprId, ast)));
 
     TranslatedValue result =
         TranslatedValue.propagateStrict(
             ctx, typeSystem, fieldAccess, celExpr, ImmutableList.of(operandTv));
     // Map presence is only linked to the keys up to the unroll limit.
     return operandType.kind() == CelKind.STRUCT
-        ? result
+        ? result.withApproximation(unmodeledMessage)
         : result.withApproximation(
             CelZ3Exprs.mkOrFlattened(
                 ctx, ctx.mkAnd(shouldEvaluate, context.isTruncatedMap(operand)), unmodeledMessage));
+  }
+
+  private DynamicMessageRead translateDynamicMessageRead(
+      Expr<?> operand,
+      FieldAccess msgAcc,
+      String field,
+      boolean testOnly,
+      boolean constrainFieldTypes,
+      BoolExpr shouldEvaluate,
+      BoolExpr isMessage,
+      BoolExpr operandVerified) {
+    // Well-known types are never messages at runtime.
+    Expr<?> typeName = typeSystem.getMsgTypeName(typeSystem.getMessageRef(operand));
+    CelZ3Exprs.SwitchBuilder msgRead = CelZ3Exprs.SwitchBuilder.newBuilder(ctx);
+    List<BoolExpr> isModeledType = new ArrayList<>();
+    List<BoolExpr> isUndeclared = new ArrayList<>();
+    ImmutableList<StructType> structTypes =
+        context.typeProvider().types().stream()
+            .filter(t -> t instanceof StructType && !CelTypes.isWellKnownType(t.name()))
+            .map(StructType.class::cast)
+            .sorted(Comparator.comparing(CelType::name))
+            .collect(toImmutableList());
+    for (StructType type : structTypes) {
+      BoolExpr isType = ctx.mkEq(typeName, ctx.mkString(type.name()));
+      isModeledType.add(isType);
+      Optional<CelType> fieldType = CelZ3StructTranslator.findDeclaredFieldType(type, field);
+      if (!fieldType.isPresent()) {
+        isUndeclared.add(isType);
+        msgRead.addCase(isType, typeSystem.mkError());
+        continue;
+      }
+      if (testOnly) {
+        continue;
+      }
+      if (constrainFieldTypes) {
+        BoolExpr guard =
+            CelZ3Exprs.mkAndFlattened(
+                ctx, shouldEvaluate, isMessage, isType, msgAcc.presence, operandVerified);
+        context.addConstraint(
+            ctx.mkImplies(
+                guard,
+                typeConstraintGenerator.createTypeConstraintForType(
+                    msgAcc.value, fieldType.get(), guard)));
+      }
+      msgRead.addCase(
+          isType,
+          ctx.mkITE(
+              msgAcc.presence,
+              msgAcc.value,
+              defaultValues.getDefaultValueForType(fieldType.get())));
+    }
+    BoolExpr isUnmodeledMessage =
+        ctx.mkAnd(
+            shouldEvaluate, isMessage, ctx.mkNot(CelZ3Exprs.mkOrFlattened(ctx, isModeledType)));
+    // Messages of other types aren't modeled.
+    BoolExpr unmodeledMessage =
+        context.recordApproximation(
+            "messages of types the type provider doesn't declare", isUnmodeledMessage);
+    Sort[] stringPair = {ctx.getStringSort(), ctx.getStringSort()};
+    Expr<?> fieldExpr = ctx.mkString(field);
+    BoolExpr isUnmodeledUndeclared =
+        ctx.mkAnd(
+            isUnmodeledMessage,
+            (BoolExpr)
+                ctx.mkApp(
+                    typeSystem.internFuncDecl("!undeclared_field", stringPair, ctx.getBoolSort()),
+                    typeName,
+                    fieldExpr));
+    isUndeclared.add(isUnmodeledUndeclared);
+    Expr<?> unmodeledDefault =
+        ctx.mkApp(
+            typeSystem.internFuncDecl(
+                "!unmodeled_field_default", stringPair, typeSystem.celValueSort()),
+            typeName,
+            fieldExpr);
+    context.constrainValidValue(
+        ctx.mkAnd(isUnmodeledMessage, ctx.mkNot(isUnmodeledUndeclared), ctx.mkNot(msgAcc.presence)),
+        unmodeledDefault);
+    msgRead.addCase(isUnmodeledUndeclared, typeSystem.mkError());
+    return new DynamicMessageRead(
+        msgRead.build(ctx.mkITE(msgAcc.presence, msgAcc.value, unmodeledDefault)),
+        ctx.mkAnd(isMessage, CelZ3Exprs.mkOrFlattened(ctx, isUndeclared)),
+        unmodeledMessage);
   }
 
   private static CelType extractAstTypeOrDefault(CelAbstractSyntaxTree ast, long id) {

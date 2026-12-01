@@ -43,9 +43,18 @@ interface StructModel {
     BoolExpr finish();
   }
 
-  /** Null-handling rules for a field, map key or element. */
+  /** Null-handling and container entry validation rules for a field, map key or element. */
   interface FieldRules {
     FieldRules NONE = new FieldRules() {};
+
+    /** JSON conversion rules shared by {@code Struct}, {@code Value}, and {@code ListValue}. */
+    FieldRules JSON =
+        new FieldRules() {
+          @Override
+          public boolean convertsToJson() {
+            return true;
+          }
+        };
 
     default boolean acceptsNullAsUnset(CelType fieldType) {
       return false;
@@ -53,6 +62,34 @@ interface StructModel {
 
     default boolean approximatesNullField(CelType fieldType) {
       return false;
+    }
+
+    /** Whether protobuf null-pruning applies to repeated and map entries of this field. */
+    default boolean prunesNullElements() {
+      return false;
+    }
+
+    /** Whether {@code dyn} and {@code any} entries follow protobuf JSON conversion rules. */
+    default boolean convertsToJson() {
+      return false;
+    }
+
+    /** Rules for validating keys of a map stored in this field. */
+    default FieldRules mapKey() {
+      return this;
+    }
+
+    /** Rules for validating values of a map stored in this field. */
+    default FieldRules mapValue() {
+      return this;
+    }
+
+    /**
+     * Condition under which a rejected container entry may succeed at runtime. Presence depends
+     * only on the field, not on {@code val}.
+     */
+    default Optional<BoolExpr> unverifiedContainerEntry(Expr<?> val) {
+      return Optional.empty();
     }
   }
 }
