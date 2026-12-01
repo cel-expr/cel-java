@@ -15,7 +15,6 @@
 package dev.cel.verifier;
 
 import com.google.errorprone.annotations.CanIgnoreReturnValue;
-import dev.cel.common.types.CelTypeProvider;
 import java.time.Duration;
 
 /** Interface for building an instance of CelVerifier. */
@@ -40,16 +39,6 @@ public interface CelVerifierBuilder {
    */
   @CanIgnoreReturnValue
   CelVerifierBuilder addUnknownIdentifier(String identifier);
-
-  /**
-   * Sets the type provider for looking up {@code CelType} definitions by name.
-   *
-   * <p>The verifier uses this to resolve structural type definitions (such as protocol buffer
-   * messages) during verification. If not set, the verifier will fall back to type information
-   * present in the AST, which may lose details such as wrapper types.
-   */
-  @CanIgnoreReturnValue
-  CelVerifierBuilder setTypeProvider(CelTypeProvider typeProvider);
 
   /**
    * Sets the unroll limit for comprehensions (such as {@code map}, {@code filter}, {@code all},

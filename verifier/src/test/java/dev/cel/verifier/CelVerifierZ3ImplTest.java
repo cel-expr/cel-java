@@ -857,10 +857,7 @@ public final class CelVerifierZ3ImplTest {
     CelAbstractSyntaxTree ast = CEL.compile(expr).getAst();
 
     CelVerifier customVerifier =
-        CelVerifierFactory.newVerifier(CEL)
-            .setComprehensionUnrollLimit(3)
-            .setTypeProvider(TYPE_PROVIDER)
-            .build();
+        CelVerifierFactory.newVerifier(CEL).setComprehensionUnrollLimit(3).build();
 
     CelVerificationResult result = customVerifier.isSatisfiable(ast);
 
@@ -1012,7 +1009,8 @@ public final class CelVerifierZ3ImplTest {
 
   @Test
   public void isSatisfiable_timeout_throwsException() throws Exception {
-    CelVerifier verifier = CelVerifierZ3Impl.newBuilder().setTimeout(Duration.ofMillis(1)).build();
+    CelVerifier verifier =
+        CelVerifierZ3Impl.newBuilder(CEL).setTimeout(Duration.ofMillis(1)).build();
     String expr = "int_list.all(x, int_list.all(y, int_list.all(z, x + y + z > 0)))";
     CelAbstractSyntaxTree ast = CEL.compile(expr).getAst();
 
@@ -3815,7 +3813,7 @@ public final class CelVerifierZ3ImplTest {
                             typeSystem.wrap(typeSystem.intCons(), ctx.mkInt(42)), ctx.mkFalse())))
             .build();
     CelVerifier verifier =
-        CelVerifierZ3Impl.newBuilder().addFunctionAxioms(ImmutableList.of(dummyAxiom)).build();
+        CelVerifierZ3Impl.newBuilder(CEL).addFunctionAxioms(ImmutableList.of(dummyAxiom)).build();
     CelAbstractSyntaxTree ast = celCompiler.compile("dummy() == 42").getAst();
     CelVerificationResult result = verifier.isAlwaysTrue(ast);
 
@@ -3835,7 +3833,7 @@ public final class CelVerifierZ3ImplTest {
                 (ctx, typeSystem, constraintSink, arg) -> Optional.of(typeSystem.mkInt(42)))
             .build();
     CelVerifier verifier =
-        CelVerifierZ3Impl.newBuilder().addFunctionAxioms(ImmutableList.of(dummyAxiom)).build();
+        CelVerifierZ3Impl.newBuilder(CEL).addFunctionAxioms(ImmutableList.of(dummyAxiom)).build();
     CelCompiler celCompiler =
         CEL.toCompilerBuilder()
             .setContainer(CelContainer.ofName("cel.expr.conformance.proto3"))
@@ -3867,9 +3865,9 @@ public final class CelVerifierZ3ImplTest {
                 "dummy_add_overload",
                 (ctx, typeSystem, constraintSink, arg1, arg2) -> Optional.empty())
             .build();
-    CelVerifier verifier =
-        CelVerifierZ3Impl.newBuilder().addFunctionAxioms(ImmutableList.of(dummyAxiom)).build();
     Cel cel = CelFactory.plannerCelBuilder().addFunctionDeclarations(dummyAddDecl).build();
+    CelVerifier verifier =
+        CelVerifierZ3Impl.newBuilder(cel).addFunctionAxioms(ImmutableList.of(dummyAxiom)).build();
 
     CelAbstractSyntaxTree ast = cel.compile("dummy_add(1, 1) == 2").getAst();
     CelVerificationResult result = verifier.isAlwaysTrue(ast);
@@ -3913,8 +3911,6 @@ public final class CelVerifierZ3ImplTest {
                             (IntExpr)
                                 ctx.mkAdd(ts.getInt(arg1), ts.getInt(arg2), ts.getInt(arg3)))))
             .build();
-    CelVerifier verifier =
-        CelVerifierZ3Impl.newBuilder().addFunctionAxioms(ImmutableList.of(dummyAxiom)).build();
 
     CelFunctionDecl uninterpretedIntDecl =
         CelFunctionDecl.newFunctionDeclaration(
@@ -3925,6 +3921,8 @@ public final class CelVerifierZ3ImplTest {
             .addFunctionDeclarations(dummyDecl)
             .addFunctionDeclarations(uninterpretedIntDecl)
             .build();
+    CelVerifier verifier =
+        CelVerifierZ3Impl.newBuilder(cel).addFunctionAxioms(ImmutableList.of(dummyAxiom)).build();
 
     CelAbstractSyntaxTree ast = cel.compile(testCase.expr).getAst();
     CelVerificationResult result = verifier.isAlwaysTrue(ast);
@@ -3956,13 +3954,13 @@ public final class CelVerifierZ3ImplTest {
                 (ctx, typeSystem, constraintSink, arg1, arg2) ->
                     Optional.of(typeSystem.wrap(typeSystem.intCons(), ctx.mkInt(2))))
             .build();
-    CelVerifier verifier =
-        CelVerifierZ3Impl.newBuilder().addFunctionAxioms(ImmutableList.of(dummyAxiom)).build();
     Cel cel =
         CelFactory.plannerCelBuilder()
             .addVar("int_var", SimpleType.INT)
             .addFunctionDeclarations(dummyDecl)
             .build();
+    CelVerifier verifier =
+        CelVerifierZ3Impl.newBuilder(cel).addFunctionAxioms(ImmutableList.of(dummyAxiom)).build();
     // The call dummy_func(int_var, [1]) should match dummy_func_int, returning 2.
     // If index 0 type check is skipped, it will match dummy_func_list, returning 1.
     CelAbstractSyntaxTree ast =
@@ -4003,7 +4001,7 @@ public final class CelVerifierZ3ImplTest {
             .build();
 
     CelVerifierZ3Impl.Builder builder =
-        CelVerifierZ3Impl.newBuilder()
+        CelVerifierZ3Impl.newBuilder(CEL)
             .addFunctionAxioms(ImmutableList.of(dummyAxiom1, dummyAxiom2));
 
     IllegalArgumentException exception =
@@ -4035,8 +4033,6 @@ public final class CelVerifierZ3ImplTest {
                         CelZ3OverloadResult.create(
                             typeSystem.wrap(typeSystem.boolCons(), ctx.mkTrue()), ctx.mkFalse())))
             .build();
-    CelVerifier verifier =
-        CelVerifierZ3Impl.newBuilder().addFunctionAxioms(ImmutableList.of(dummyAxiom)).build();
     Cel cel =
         CelFactory.plannerCelBuilder()
             .addVar("uint_var", SimpleType.UINT)
@@ -4047,6 +4043,8 @@ public final class CelVerifierZ3ImplTest {
             .addVar("msg_var", StructTypeReference.create("test.Message"))
             .addFunctionDeclarations(dummyDecl)
             .build();
+    CelVerifier verifier =
+        CelVerifierZ3Impl.newBuilder(cel).addFunctionAxioms(ImmutableList.of(dummyAxiom)).build();
     CelAbstractSyntaxTree ast =
         cel.compile(
                 "dummy_all_types(uint_var, double_var, bool_var, string_var, bytes_var, msg_var) =="
@@ -4436,9 +4434,9 @@ public final class CelVerifierZ3ImplTest {
             .addOverloadTranslator("spy_func_int", new SpyTranslator("spy_func_int"))
             .addOverloadTranslator("spy_func_string", new SpyTranslator("spy_func_string"))
             .build();
-    CelVerifier verifier = CelVerifierZ3Impl.newBuilder().addFunctionAxioms(spyAxiom).build();
 
     Cel cel = CelFactory.plannerCelBuilder().addFunctionDeclarations(spyFuncDecl).build();
+    CelVerifier verifier = CelVerifierZ3Impl.newBuilder(cel).addFunctionAxioms(spyAxiom).build();
 
     CelAbstractSyntaxTree ast = cel.compile("spy_func(42) == true").getAst();
 
@@ -4457,7 +4455,7 @@ public final class CelVerifierZ3ImplTest {
               /* comprehensionUnrollLimit= */ 3,
               /* unknownIdentifiers= */ ImmutableSet.of(),
               /* functionRegistry= */ CelZ3FunctionRegistry.create(ImmutableList.of()),
-              /* typeProvider= */ CelVerifierZ3Impl.EMPTY_TYPE_PROVIDER,
+              /* typeProvider= */ CEL.getTypeProvider(),
               /* parameterizeUnknowns= */ false);
 
       Expr<?> result = translator.translate(ast).z3Expr();
@@ -4479,7 +4477,7 @@ public final class CelVerifierZ3ImplTest {
               /* comprehensionUnrollLimit= */ 3,
               /* unknownIdentifiers= */ ImmutableSet.of(),
               /* functionRegistry= */ CelZ3FunctionRegistry.create(ImmutableList.of()),
-              /* typeProvider= */ CelVerifierZ3Impl.EMPTY_TYPE_PROVIDER,
+              /* typeProvider= */ CEL.getTypeProvider(),
               /* parameterizeUnknowns= */ false);
 
       Expr<?> result = translator.translate(ast).z3Expr();

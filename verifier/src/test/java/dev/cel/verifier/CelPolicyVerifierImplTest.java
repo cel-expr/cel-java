@@ -373,7 +373,8 @@ public final class CelPolicyVerifierImplTest {
             .build();
     CelPolicyVerifier verifier =
         CelPolicyVerifierFactory.newVerifier(
-                CelPolicyCompilerFactory.newPolicyCompiler(extendedCel).build(), AST_VERIFIER)
+                CelPolicyCompilerFactory.newPolicyCompiler(extendedCel).build(),
+                CelVerifierFactory.newVerifier(extendedCel).build())
             .build();
 
     CelPolicy policy =
@@ -448,7 +449,8 @@ public final class CelPolicyVerifierImplTest {
             .build();
     CelPolicyVerifier verifier =
         CelPolicyVerifierFactory.newVerifier(
-                CelPolicyCompilerFactory.newPolicyCompiler(extendedCel).build(), AST_VERIFIER)
+                CelPolicyCompilerFactory.newPolicyCompiler(extendedCel).build(),
+                CelVerifierFactory.newVerifier(extendedCel).build())
             .build();
 
     CelPolicy policy =
@@ -667,7 +669,8 @@ public final class CelPolicyVerifierImplTest {
             .build();
     CelPolicyVerifier verifier =
         CelPolicyVerifierFactory.newVerifier(
-                CelPolicyCompilerFactory.newPolicyCompiler(extendedCel).build(), AST_VERIFIER)
+                CelPolicyCompilerFactory.newPolicyCompiler(extendedCel).build(),
+                CelVerifierFactory.newVerifier(extendedCel).build())
             .build();
 
     CelPolicy policy =
@@ -703,7 +706,8 @@ public final class CelPolicyVerifierImplTest {
             .build();
     CelPolicyVerifier verifier =
         CelPolicyVerifierFactory.newVerifier(
-                CelPolicyCompilerFactory.newPolicyCompiler(extendedCel).build(), AST_VERIFIER)
+                CelPolicyCompilerFactory.newPolicyCompiler(extendedCel).build(),
+                CelVerifierFactory.newVerifier(extendedCel).build())
             .build();
 
     CelPolicy policy =
