@@ -240,9 +240,7 @@ public final class ProgramPlanner {
    */
   private static boolean isCheckedAs(CelType literalType, CelType checkedTypeParam) {
     if (literalType instanceof TypeType) {
-      // TODO: cel-java checks the `type` literal as type(dyn), while cel-go and
-      // cel-cpp check it as type(type).
-      return checkedTypeParam instanceof TypeType || checkedTypeParam.equals(SimpleType.DYN);
+      return checkedTypeParam instanceof TypeType;
     }
     // Serialized checked expressions erase enum types to int.
     return checkedTypeParam.name().equals(literalType.name())

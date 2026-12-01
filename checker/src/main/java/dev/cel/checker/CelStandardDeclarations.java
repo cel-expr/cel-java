@@ -1532,7 +1532,7 @@ public final class CelStandardDeclarations {
     DURATION(newStandardIdentDecl(SimpleType.DURATION)),
     TIMESTAMP(newStandardIdentDecl(SimpleType.TIMESTAMP)),
     DYN(newStandardIdentDecl(SimpleType.DYN)),
-    TYPE(newStandardIdentDecl("type", SimpleType.DYN)),
+    TYPE(newStandardIdentDecl("type", TypeType.create(SimpleType.DYN))),
     NULL_TYPE(newStandardIdentDecl("null_type", SimpleType.NULL_TYPE)),
     LIST(newStandardIdentDecl("list", ListType.create(SimpleType.DYN))),
     MAP(newStandardIdentDecl("map", MapType.create(SimpleType.DYN, SimpleType.DYN))),

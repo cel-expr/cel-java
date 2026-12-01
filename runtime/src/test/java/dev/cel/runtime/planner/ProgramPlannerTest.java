@@ -2361,7 +2361,6 @@ public final class ProgramPlannerTest {
     DURATION("google.protobuf.Duration", SimpleType.DURATION),
     TIMESTAMP("google.protobuf.Timestamp", SimpleType.TIMESTAMP),
     OPTIONAL("optional_type", OptionalType.create(SimpleType.DYN)),
-    // TODO: Align the `type` literal's runtime value with type(type).
     TYPE("type", SimpleType.DYN),
     PROTO_MESSAGE_TYPE(
         "cel.expr.conformance.proto3.TestAllTypes",

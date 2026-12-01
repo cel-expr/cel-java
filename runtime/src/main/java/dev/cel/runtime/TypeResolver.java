@@ -114,6 +114,8 @@ public class TypeResolver {
         switch (typeOfType.kind()) {
           case STRUCT:
             return TypeType.create(adaptStructType((StructType) typeOfType));
+          case TYPE:
+            return RUNTIME_TYPE_TYPE;
           default:
             return (TypeType) typeCheckedType;
         }

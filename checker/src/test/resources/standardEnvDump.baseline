@@ -289,7 +289,7 @@ declare timestamp {
   function int64_to_timestamp (int) -> google.protobuf.Timestamp
 }
 declare type {
-  value type(dyn)
+  value type(type(dyn))
 }
 declare type {
   function type (A) -> type(A)
