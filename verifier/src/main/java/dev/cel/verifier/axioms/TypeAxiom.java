@@ -22,6 +22,7 @@ import dev.cel.common.types.ListType;
 import dev.cel.common.types.MapType;
 import dev.cel.common.types.OptionalType;
 import dev.cel.common.types.SimpleType;
+import dev.cel.common.types.TypeType;
 import dev.cel.verifier.CelZ3Exprs;
 import dev.cel.verifier.CelZ3TypeSystem;
 import java.util.Optional;
@@ -31,6 +32,7 @@ final class TypeAxiom {
 
   private static final String TYPE_NAME_LIST = ListType.create().name();
   private static final String TYPE_NAME_MAP = MapType.create(SimpleType.DYN, SimpleType.DYN).name();
+  private static final String TYPE_NAME_TYPE = TypeType.create(SimpleType.DYN).name();
 
   static final CelZ3FunctionAxiom INSTANCE =
       CelZ3FunctionAxiom.newBuilder(StandardFunction.TYPE.functionDecl())
@@ -52,19 +54,20 @@ final class TypeAxiom {
     return CelZ3Exprs.SwitchBuilder.newBuilder(ctx)
         .addCase(
             typeSystem.isStruct(val),
-            typeSystem.wrapString(typeSystem.getMsgTypeName(typeSystem.getMessageRef(val))))
-        .addCase(typeSystem.isOptional(val), typeSystem.mkString(OptionalType.NAME))
-        .addCase(typeSystem.isNull(val), typeSystem.mkString(SimpleType.NULL_TYPE.name()))
-        .addCase(typeSystem.isTimestamp(val), typeSystem.mkString(SimpleType.TIMESTAMP.name()))
-        .addCase(typeSystem.isDuration(val), typeSystem.mkString(SimpleType.DURATION.name()))
-        .addCase(typeSystem.isMap(val), typeSystem.mkString(TYPE_NAME_MAP))
-        .addCase(typeSystem.isList(val), typeSystem.mkString(TYPE_NAME_LIST))
-        .addCase(typeSystem.isBytes(val), typeSystem.mkString(SimpleType.BYTES.name()))
-        .addCase(typeSystem.isString(val), typeSystem.mkString(SimpleType.STRING.name()))
-        .addCase(typeSystem.isDouble(val), typeSystem.mkString(SimpleType.DOUBLE.name()))
-        .addCase(typeSystem.isUint(val), typeSystem.mkString(SimpleType.UINT.name()))
-        .addCase(typeSystem.isInt(val), typeSystem.mkString(SimpleType.INT.name()))
-        .addCase(typeSystem.isBool(val), typeSystem.mkString(SimpleType.BOOL.name()))
+            typeSystem.wrapType(typeSystem.getMsgTypeName(typeSystem.getMessageRef(val))))
+        .addCase(typeSystem.isOptional(val), typeSystem.mkType(OptionalType.NAME))
+        .addCase(typeSystem.isNull(val), typeSystem.mkType(SimpleType.NULL_TYPE.name()))
+        .addCase(typeSystem.isTimestamp(val), typeSystem.mkType(SimpleType.TIMESTAMP.name()))
+        .addCase(typeSystem.isDuration(val), typeSystem.mkType(SimpleType.DURATION.name()))
+        .addCase(typeSystem.isMap(val), typeSystem.mkType(TYPE_NAME_MAP))
+        .addCase(typeSystem.isList(val), typeSystem.mkType(TYPE_NAME_LIST))
+        .addCase(typeSystem.isBytes(val), typeSystem.mkType(SimpleType.BYTES.name()))
+        .addCase(typeSystem.isString(val), typeSystem.mkType(SimpleType.STRING.name()))
+        .addCase(typeSystem.isDouble(val), typeSystem.mkType(SimpleType.DOUBLE.name()))
+        .addCase(typeSystem.isUint(val), typeSystem.mkType(SimpleType.UINT.name()))
+        .addCase(typeSystem.isInt(val), typeSystem.mkType(SimpleType.INT.name()))
+        .addCase(typeSystem.isBool(val), typeSystem.mkType(SimpleType.BOOL.name()))
+        .addCase(typeSystem.isType(val), typeSystem.mkType(TYPE_NAME_TYPE))
         .build(typeSystem.mkError());
   }
 

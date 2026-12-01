@@ -80,6 +80,7 @@ java_library(
         "//common:options",
         "//common:source_location",
         "//common/annotations",
+        "//common/internal:cel_descriptor_pools",
         "//common/internal:env_visitor",
         "//common/internal:errors",
         "//common/types",

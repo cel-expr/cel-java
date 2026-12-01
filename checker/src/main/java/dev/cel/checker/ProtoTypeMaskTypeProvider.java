@@ -22,6 +22,8 @@ import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.ImmutableSet;
 import com.google.errorprone.annotations.Immutable;
 import dev.cel.common.CelVarDecl;
+import dev.cel.common.annotations.Internal;
+import dev.cel.common.internal.CelDescriptorPool;
 import dev.cel.common.types.CelKind;
 import dev.cel.common.types.CelType;
 import dev.cel.common.types.CelTypeProvider;
@@ -32,6 +34,7 @@ import java.util.HashSet;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import org.jspecify.annotations.Nullable;
 
 /**
  * The {@code ProtoTypeMaskTypeProvider} binds a set of {@code ProtoTypeMask} instances to type
@@ -39,18 +42,27 @@ import java.util.Set;
  * ProtoTypeMask} values is exposed within the CEL type system.
  */
 @Immutable
-public final class ProtoTypeMaskTypeProvider implements CelTypeProvider {
+public final class ProtoTypeMaskTypeProvider
+    implements CelTypeProvider, CelDescriptorPool.Provider {
 
   // The set of visible fields by type is not exposed after it is configured.
   @SuppressWarnings("Immutable")
   private final ImmutableMap<String, CelType> allTypes;
 
   private final ImmutableSet<ProtoTypeMask> protoTypeMasks;
+  private final @Nullable CelDescriptorPool descriptorPool;
 
   ProtoTypeMaskTypeProvider(
       CelTypeProvider delegateProvider, ImmutableSet<ProtoTypeMask> protoTypeMasks) {
     this.protoTypeMasks = protoTypeMasks;
     this.allTypes = computeVisibleFieldsMap(delegateProvider, protoTypeMasks);
+    this.descriptorPool = CelCheckerLegacyImpl.resolveDescriptorPool(delegateProvider);
+  }
+
+  @Internal
+  @Override
+  public Optional<CelDescriptorPool> getDescriptorPool() {
+    return Optional.ofNullable(descriptorPool);
   }
 
   @Override

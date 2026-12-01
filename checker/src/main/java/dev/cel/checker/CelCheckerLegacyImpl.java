@@ -42,6 +42,8 @@ import dev.cel.common.CelSourceLocation;
 import dev.cel.common.CelValidationResult;
 import dev.cel.common.CelVarDecl;
 import dev.cel.common.annotations.Internal;
+import dev.cel.common.internal.CelDescriptorPool;
+import dev.cel.common.internal.CombinedDescriptorPool;
 import dev.cel.common.internal.EnvVisitable;
 import dev.cel.common.internal.EnvVisitor;
 import dev.cel.common.internal.Errors;
@@ -65,7 +67,8 @@ import org.jspecify.annotations.Nullable;
  */
 @Immutable
 @Internal
-public final class CelCheckerLegacyImpl implements CelChecker, EnvVisitable {
+public final class CelCheckerLegacyImpl
+    implements CelChecker, EnvVisitable, CelDescriptorPool.Provider {
 
   private final CelOptions celOptions;
   private final CelContainer container;
@@ -87,6 +90,7 @@ public final class CelCheckerLegacyImpl implements CelChecker, EnvVisitable {
 
   private final ImmutableSet<FileDescriptor> fileDescriptors;
   private final ImmutableSet<ProtoTypeMask> protoTypeMasks;
+  private final @Nullable CelDescriptorPool descriptorPool;
 
   @Override
   public CelValidationResult check(CelAbstractSyntaxTree ast) {
@@ -108,6 +112,11 @@ public final class CelCheckerLegacyImpl implements CelChecker, EnvVisitable {
   @Override
   public CelTypeProvider getTypeProvider() {
     return this.celTypeProvider;
+  }
+
+  @Override
+  public java.util.Optional<CelDescriptorPool> getDescriptorPool() {
+    return java.util.Optional.ofNullable(descriptorPool);
   }
 
   @Override
@@ -177,6 +186,25 @@ public final class CelCheckerLegacyImpl implements CelChecker, EnvVisitable {
     identDeclarations.forEach(env::add);
     functionDeclarations.forEach(env::add);
     return env;
+  }
+
+  static @Nullable CelDescriptorPool resolveDescriptorPool(CelTypeProvider provider) {
+    ImmutableList.Builder<CelDescriptorPool> pools = ImmutableList.builder();
+    collectDescriptorPools(provider, pools);
+    ImmutableList<CelDescriptorPool> list = pools.build();
+    return list.isEmpty() ? null : CombinedDescriptorPool.create(list);
+  }
+
+  private static void collectDescriptorPools(
+      CelTypeProvider provider, ImmutableList.Builder<CelDescriptorPool> pools) {
+    if (provider instanceof CelDescriptorPool.Provider) {
+      ((CelDescriptorPool.Provider) provider).getDescriptorPool().ifPresent(pools::add);
+    } else if (provider instanceof CelTypeProvider.CombinedCelTypeProvider) {
+      for (CelTypeProvider child :
+          ((CelTypeProvider.CombinedCelTypeProvider) provider).typeProviders()) {
+        collectDescriptorPools(child, pools);
+      }
+    }
   }
 
   /** Create a new builder to construct a {@code CelChecker} instance. */
@@ -439,7 +467,6 @@ public final class CelCheckerLegacyImpl implements CelChecker, EnvVisitable {
               .setAllowJsonFieldNames(celOptions.enableJsonFieldNames())
               .addFileDescriptors(fileTypeSet)
               .build();
-
       if (celTypeProvider != null && fileTypeSet.isEmpty()) {
         messageTypeProvider = celTypeProvider;
       } else if (celTypeProvider != null) {
@@ -522,6 +549,7 @@ public final class CelCheckerLegacyImpl implements CelChecker, EnvVisitable {
     this.checkerLibraries = checkerLibraries;
     this.fileDescriptors = fileDescriptors;
     this.protoTypeMasks = protoTypeMasks;
+    this.descriptorPool = resolveDescriptorPool(celTypeProvider);
   }
 
   private static ImmutableList<CelIssue> errorsToIssues(Errors errors) {

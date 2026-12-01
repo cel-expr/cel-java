@@ -46,4 +46,9 @@ public interface CelDescriptorPool {
    * Any messages containing Proto2 extension messages.
    */
   ExtensionRegistry getExtensionRegistry();
+
+  /** Provides a {@link CelDescriptorPool} for internal CEL components. */
+  interface Provider {
+    Optional<CelDescriptorPool> getDescriptorPool();
+  }
 }
