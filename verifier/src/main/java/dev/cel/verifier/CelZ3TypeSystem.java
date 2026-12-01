@@ -17,12 +17,15 @@ package dev.cel.verifier;
 import static com.google.common.collect.ImmutableList.toImmutableList;
 
 import com.google.auto.value.AutoValue;
+import com.google.common.annotations.VisibleForTesting;
 import com.google.common.collect.ImmutableList;
+import com.google.common.collect.ImmutableSet;
 import com.google.common.collect.ObjectArrays;
 import com.google.common.math.DoubleMath;
 import com.google.common.primitives.UnsignedLongs;
 import com.microsoft.z3.ArithExpr;
 import com.microsoft.z3.ArrayExpr;
+import com.microsoft.z3.BitVecExpr;
 import com.microsoft.z3.BitVecNum;
 import com.microsoft.z3.BoolExpr;
 import com.microsoft.z3.BoolSort;
@@ -70,6 +73,8 @@ public final class CelZ3TypeSystem {
   /** Number of nanoseconds per second. */
   public static final long NANOS_PER_SECOND = 1_000_000_000L;
 
+  private static final long TWO_TO_53 = 1L << 53;
+
   private static final String MIN_TIMESTAMP_NANOS =
       totalNanosString(ProtoTimeUtils.TIMESTAMP_SECONDS_MIN, 0);
   private static final String MAX_TIMESTAMP_NANOS =
@@ -99,6 +104,10 @@ public final class CelZ3TypeSystem {
   private static final String CONS_STRING = "String";
   private static final String IS_STRING = "isString";
   private static final String GET_STRING = "getString";
+
+  private static final String CONS_TYPE = "CelType";
+  private static final String IS_TYPE = "isType";
+  private static final String GET_TYPE = "getType";
 
   private static final String CONS_BYTES = "Bytes";
   private static final String IS_BYTES = "isBytes";
@@ -157,6 +166,8 @@ public final class CelZ3TypeSystem {
   private static final String FUNC_HAS_TRUNCATED_TYPE_CONSTRAINT = "!has_truncated_type_constraint";
   private static final String FUNC_TRUNCATE_DOUBLE = "!truncate_double";
   private static final String FUNC_HAS_FRACTION = "!has_fraction";
+  private static final String FUNC_ROUND_MIN_GE = "!round_min_ge";
+  private static final String FUNC_ROUND_MAX_LE = "!round_max_le";
 
   private final Context ctx;
   private final Map<FuncDeclKey, FuncDecl<?>> funcDeclCache;
@@ -168,6 +179,7 @@ public final class CelZ3TypeSystem {
   private final Constructor doubleCons;
   private final Constructor stringCons;
   private final Constructor bytesCons;
+  private final Constructor typeCons;
   private final Constructor timestampCons;
   private final Constructor durationCons;
   private final Constructor errorCons;
@@ -198,8 +210,16 @@ public final class CelZ3TypeSystem {
   private final FuncDecl<?> hasTruncatedTypeConstraintFunc;
   private final FuncDecl<IntSort> truncateDoubleFunc;
   private final FuncDecl<BoolSort> hasFractionFunc;
+  private final FuncDecl<IntSort> roundMinGeFunc;
+  private final FuncDecl<IntSort> roundMaxLeFunc;
   // Doubles whose truncation and fraction are still uninterpreted, in order of first use.
   private final Set<FPExpr> undefinedDoubles;
+  private final Set<FPExpr> undefinedRoundingDoubles;
+  private final Set<FPExpr> boundedRoundingDoubles;
+  // The names of the runtime types the environment declares.
+  private final ImmutableSet<String> typeNames;
+  // Valid values that preferKnownTypeNamesOver may still steer away from unknown type names.
+  private final Set<Expr<?>> unrestrictedTypeValues;
 
   private final boolean parameterizeUnknowns;
 
@@ -262,6 +282,10 @@ public final class CelZ3TypeSystem {
 
   Constructor bytesCons() {
     return bytesCons;
+  }
+
+  Constructor typeCons() {
+    return typeCons;
   }
 
   Constructor timestampCons() {
@@ -433,6 +457,21 @@ public final class CelZ3TypeSystem {
   /** Creates a CelValue containing a string. */
   public Expr<?> mkString(String val) {
     return ctx.mkApp(stringCons.ConstructorDecl(), ctx.mkString(val));
+  }
+
+  /** Creates a CelValue for the type named {@code name}. */
+  public Expr<?> mkType(String name) {
+    return wrapType(ctx.mkString(name));
+  }
+
+  /** Wraps a Z3 string type name into a CelValue type. */
+  public Expr<?> wrapType(Expr<?> name) {
+    return ctx.mkApp(typeCons.ConstructorDecl(), name);
+  }
+
+  /** Checks if the given CelValue is a type. */
+  public BoolExpr isType(Expr<?> val) {
+    return (BoolExpr) ctx.mkApp(typeCons.getTesterDecl(), val);
   }
 
   /** Creates a CelValue containing bytes. */
@@ -822,6 +861,7 @@ public final class CelZ3TypeSystem {
    * <p>Values of other kinds always qualify.
    */
   BoolExpr isValidScalar(Expr<?> val) {
+    unrestrictedTypeValues.add(val);
     FPExpr d = getDouble(val);
     return CelZ3Exprs.mkAndFlattened(
         ctx,
@@ -907,43 +947,35 @@ public final class CelZ3TypeSystem {
         ctx.mkGt(result, ctx.mkInt(CelNumericBounds.MAX_UINT64)), ctx.mkLt(result, ctx.mkInt(0)));
   }
 
-  // Int/double comparisons are exact for |n| < 2^64. A double's truncation and fraction stay
-  // uninterpreted until defineDoublesContradictedBy refutes a model that gets them wrong.
-
   /** Returns whether the integer {@code n} equals the double {@code d}. */
   BoolExpr intEqDouble(IntExpr n, FPExpr d) {
-    return ctx.mkAnd(isIntegral(d), ctx.mkEq(n, truncateDouble(d)));
+    Optional<FPExpr> rounded = asRoundedDouble(n);
+    if (rounded.isPresent()) {
+      return ctx.mkFPEq(rounded.get(), d);
+    }
+    return ctx.mkAnd(isInRoundingRange(d), ctx.mkGe(n, roundMinGe(d)), ctx.mkLe(n, roundMaxLe(d)));
   }
 
   /** Returns whether the integer {@code n} is less than the double {@code d}. */
   public BoolExpr intLtDouble(IntExpr n, FPExpr d) {
-    Optional<FPExpr> exact = asExactDouble(n);
-    if (exact.isPresent()) {
-      return ctx.mkFPLt(exact.get(), d);
+    Optional<FPExpr> rounded = asRoundedDouble(n);
+    if (rounded.isPresent()) {
+      return ctx.mkFPLt(rounded.get(), d);
     }
-    IntExpr t = truncateDouble(d);
     return ctx.mkOr(
-        ctx.mkFPGEq(d, mkFpDouble(CelNumericBounds.TWO_TO_64)),
-        ctx.mkAnd(
-            isBelowTwoTo64(d),
-            ctx.mkOr(
-                ctx.mkLt(n, t),
-                ctx.mkAnd(ctx.mkEq(n, t), hasFraction(d), ctx.mkNot(ctx.mkFPIsNegative(d))))));
+        ctx.mkFPGt(d, mkFpDouble(CelNumericBounds.TWO_TO_64)),
+        ctx.mkAnd(isInRoundingRange(d), ctx.mkLt(n, roundMinGe(d))));
   }
 
   /** Returns whether the double {@code d} is less than the integer {@code n}. */
   public BoolExpr doubleLtInt(FPExpr d, IntExpr n) {
-    Optional<FPExpr> exact = asExactDouble(n);
-    if (exact.isPresent()) {
-      return ctx.mkFPLt(d, exact.get());
+    Optional<FPExpr> rounded = asRoundedDouble(n);
+    if (rounded.isPresent()) {
+      return ctx.mkFPLt(d, rounded.get());
     }
-    IntExpr t = truncateDouble(d);
     return ctx.mkOr(
-        ctx.mkFPLEq(d, ctx.mkFPNeg(mkFpDouble(CelNumericBounds.TWO_TO_64))),
-        ctx.mkAnd(
-            isBelowTwoTo64(d),
-            ctx.mkOr(
-                ctx.mkLt(t, n), ctx.mkAnd(ctx.mkEq(n, t), hasFraction(d), ctx.mkFPIsNegative(d)))));
+        ctx.mkFPLt(d, ctx.mkFPNeg(mkFpDouble(CelNumericBounds.TWO_TO_63))),
+        ctx.mkAnd(isInRoundingRange(d), ctx.mkLt(roundMaxLe(d), n)));
   }
 
   /** Returns whether the integer {@code n} is at most the double {@code d}. */
@@ -956,19 +988,13 @@ public final class CelZ3TypeSystem {
     return ctx.mkAnd(ctx.mkNot(ctx.mkFPIsNaN(d)), ctx.mkNot(intLtDouble(n, d)));
   }
 
-  // Performance only: a constant that a double holds exactly compares as that double, without the
-  // uninterpreted truncation.
-  private Optional<FPExpr> asExactDouble(IntExpr n) {
+  // Performance only: a constant integer rounds to a known double via IEEE-754 RNE.
+  private Optional<FPExpr> asRoundedDouble(IntExpr n) {
     Expr<?> simplified = n.simplify();
     if (!(simplified instanceof IntNum)) {
       return Optional.empty();
     }
-    BigInteger value = ((IntNum) simplified).getBigInteger();
-    double d = value.doubleValue();
-    return Double.isFinite(d)
-            && DoubleMath.roundToBigInteger(d, RoundingMode.UNNECESSARY).equals(value)
-        ? Optional.of(mkFpDouble(d))
-        : Optional.empty();
+    return Optional.of(mkFpDouble(((IntNum) simplified).getBigInteger().doubleValue()));
   }
 
   /** Returns whether {@code d} is an integer of magnitude below 2^64. */
@@ -978,23 +1004,37 @@ public final class CelZ3TypeSystem {
 
   /** Returns {@code d} truncated toward zero, if its magnitude is below 2^64. */
   IntExpr truncateDouble(FPExpr d) {
-    return (IntExpr)
-        ctx.mkITE(ctx.mkFPIsZero(d), ctx.mkInt(0), applyUndefined(truncateDoubleFunc, d));
+    return nonZeroOrApp(truncateDoubleFunc, undefinedDoubles, d);
   }
 
-  /** Returns exact definitions for the tracked doubles whose values {@code model} gets wrong. */
+  @VisibleForTesting
+  IntExpr roundMinGe(FPExpr d) {
+    return nonZeroOrApp(roundMinGeFunc, undefinedRoundingDoubles, d);
+  }
+
+  @VisibleForTesting
+  IntExpr roundMaxLe(FPExpr d) {
+    return nonZeroOrApp(roundMaxLeFunc, undefinedRoundingDoubles, d);
+  }
+
+  private IntExpr nonZeroOrApp(FuncDecl<IntSort> func, Set<FPExpr> tracked, FPExpr d) {
+    return (IntExpr) ctx.mkITE(ctx.mkFPIsZero(d), ctx.mkInt(0), applyUndefined(func, tracked, d));
+  }
+
+  /**
+   * Returns bounds or exact definitions for the tracked doubles whose values {@code model} gets
+   * wrong.
+   */
   ImmutableList<BoolExpr> defineDoublesContradictedBy(Model model) {
     ImmutableList.Builder<BoolExpr> definitions = ImmutableList.builder();
     for (Iterator<FPExpr> it = undefinedDoubles.iterator(); it.hasNext(); ) {
       FPExpr d = it.next();
       double value = toJavaDouble((FPNum) model.evaluate(d, /* completion= */ true));
-      // The comparisons don't read the functions at NaN, zero, infinities, or beyond 2^64.
+      // Map lookups don't read the functions at NaN, zero, infinities, or beyond 2^64.
       if (Double.isNaN(value) || value == 0 || Math.abs(value) >= CelNumericBounds.TWO_TO_64) {
         continue;
       }
-      BigInteger truncated =
-          ((IntNum) model.evaluate(ctx.mkApp(truncateDoubleFunc, d), /* completion= */ true))
-              .getBigInteger();
+      BigInteger truncated = evalIntApp(model, truncateDoubleFunc, d);
       boolean hasFraction =
           model.evaluate(ctx.mkApp(hasFractionFunc, d), /* completion= */ true).isTrue();
       if (!truncated.equals(DoubleMath.roundToBigInteger(value, RoundingMode.DOWN))
@@ -1003,7 +1043,65 @@ public final class CelZ3TypeSystem {
         definitions.add(defineDouble(d));
       }
     }
+    for (Iterator<FPExpr> it = undefinedRoundingDoubles.iterator(); it.hasNext(); ) {
+      FPExpr d = it.next();
+      double value = toJavaDouble((FPNum) model.evaluate(d, /* completion= */ true));
+      // Rounding comparisons only read the functions on [-2^64, 2^64] \ {0}.
+      if (Double.isNaN(value) || value == 0 || Math.abs(value) > CelNumericBounds.TWO_TO_64) {
+        continue;
+      }
+      BigInteger minGe = evalIntApp(model, roundMinGeFunc, d);
+      BigInteger maxLe = evalIntApp(model, roundMaxLeFunc, d);
+      if (!minGe.equals(exactRoundBound(value, /* isUpper= */ false))
+          || !maxLe.equals(exactRoundBound(value, /* isUpper= */ true))) {
+        if (boundedRoundingDoubles.add(d)) {
+          definitions.add(roundingBoundConstraint(d));
+        } else {
+          it.remove();
+          definitions.add(defineRoundingDouble(d));
+        }
+      }
+    }
     return definitions.build();
+  }
+
+  private BigInteger evalIntApp(Model model, FuncDecl<IntSort> func, FPExpr d) {
+    return ((IntNum) model.evaluate(ctx.mkApp(func, d), /* completion= */ true)).getBigInteger();
+  }
+
+  private static BigInteger exactRoundBound(double value, boolean isUpper) {
+    BigInteger bound =
+        DoubleMath.roundToBigInteger(value, isUpper ? RoundingMode.FLOOR : RoundingMode.CEILING);
+    double step = isUpper ? Math.nextUp(value) - value : value - Math.nextDown(value);
+    if (step <= 1.0) {
+      return bound;
+    }
+    long delta = ((long) step >>> 1) - (Double.doubleToRawLongBits(value) & 1L);
+    return bound.add(BigInteger.valueOf(isUpper ? delta : -delta));
+  }
+
+  /**
+   * Returns assumptions that the valid values {@code model} makes types of unknown names (bogus in
+   * a witness) have known names instead. They only pick a better model: constraining every value
+   * eagerly slows the solver down a lot, and an unknown name may still be real.
+   */
+  ImmutableList<BoolExpr> preferKnownTypeNamesOver(Model model) {
+    ImmutableList.Builder<BoolExpr> constraints = ImmutableList.builder();
+    for (Iterator<Expr<?>> it = unrestrictedTypeValues.iterator(); it.hasNext(); ) {
+      Expr<?> val = it.next();
+      Expr<?> value = model.evaluate(val, /* completion= */ true);
+      if (value.getFuncDecl().equals(typeCons.ConstructorDecl())
+          && !typeNames.contains(value.getArgs()[0].getString())) {
+        it.remove();
+        Expr<?> name = ctx.mkApp(typeCons.getAccessorDecls()[0], val);
+        constraints.add(
+            ctx.mkOr(
+                typeNames.stream()
+                    .map(n -> ctx.mkEq(name, ctx.mkString(n)))
+                    .toArray(BoolExpr[]::new)));
+      }
+    }
+    return constraints.build();
   }
 
   /** Converts a Z3 double to the Java double with the same IEEE 754 bits (or NaN). */
@@ -1016,12 +1114,13 @@ public final class CelZ3TypeSystem {
   }
 
   private BoolExpr hasFraction(FPExpr d) {
-    return ctx.mkAnd(ctx.mkNot(ctx.mkFPIsZero(d)), applyUndefined(hasFractionFunc, d));
+    return ctx.mkAnd(
+        ctx.mkNot(ctx.mkFPIsZero(d)), applyUndefined(hasFractionFunc, undefinedDoubles, d));
   }
 
   // Tracks d so that defineDoublesContradictedBy checks the model's value of func at d.
-  private <R extends Sort> Expr<R> applyUndefined(FuncDecl<R> func, FPExpr d) {
-    undefinedDoubles.add(d);
+  private <R extends Sort> Expr<R> applyUndefined(FuncDecl<R> func, Set<FPExpr> tracked, FPExpr d) {
+    tracked.add(d);
     return ctx.mkApp(func, d);
   }
 
@@ -1039,9 +1138,75 @@ public final class CelZ3TypeSystem {
             ctx.mkEq(ctx.mkApp(hasFractionFunc, d), hasFraction)));
   }
 
+  private BoolExpr defineRoundingDouble(FPExpr d) {
+    IntExpr floorVal =
+        ctx.mkBV2Int(
+            ctx.mkFPToBV(ctx.mkFPRoundTowardNegative(), d, 66, /* signed= */ true),
+            /* signed= */ true);
+    BoolExpr isExactInt = ctx.mkFPEq(d, ctx.mkFPRoundToIntegral(ctx.mkFPRoundTowardNegative(), d));
+    Expr<?> ceilVal = ctx.mkITE(isExactInt, floorVal, ctx.mkAdd(floorVal, ctx.mkInt(1)));
+    BitVecExpr bv = ctx.mkFPToIEEEBV(d);
+    BitVecExpr expBits = ctx.mkExtract(/* high= */ 62, /* low= */ 52, bv);
+    // |d| in [2^53, 2^64] spans 12 IEEE-754 exponents; enumerating them avoids BVSHL + BV2Int.
+    Expr<IntSort> halfUlp = ctx.mkInt(1);
+    Expr<IntSort> lowerHalfUlp = ctx.mkInt(0);
+    for (int shift = 1; shift <= 11; shift++) {
+      BoolExpr isExp = ctx.mkEq(expBits, ctx.mkBV(/* v= */ 1076 + shift, /* size= */ 11));
+      halfUlp = ctx.mkITE(isExp, ctx.mkInt(1L << shift), halfUlp);
+      lowerHalfUlp = ctx.mkITE(isExp, ctx.mkInt(1L << (shift - 1)), lowerHalfUlp);
+    }
+    BoolExpr isEven =
+        ctx.mkEq(
+            ctx.mkExtract(/* high= */ 0, /* low= */ 0, bv), ctx.mkBV(/* v= */ 0, /* size= */ 1));
+    BoolExpr isPowerOfTwo =
+        ctx.mkEq(
+            ctx.mkExtract(/* high= */ 51, /* low= */ 0, bv), ctx.mkBV(/* v= */ 0, /* size= */ 52));
+    Expr<IntSort> incOffset = ctx.mkITE(isEven, halfUlp, ctx.mkSub(halfUlp, ctx.mkInt(1)));
+    Expr<IntSort> decOffset = ctx.mkITE(isPowerOfTwo, lowerHalfUlp, incOffset);
+    BoolExpr isNeg = ctx.mkFPIsNegative(d);
+    BoolExpr isLarge = ctx.mkFPGEq(ctx.mkFPAbs(d), mkFpDouble(TWO_TO_53));
+    Expr<?> minGe =
+        ctx.mkITE(
+            isLarge,
+            ctx.mkSub(floorVal, (ArithExpr) ctx.mkITE(isNeg, incOffset, decOffset)),
+            ceilVal);
+    Expr<?> maxLe =
+        ctx.mkITE(
+            isLarge,
+            ctx.mkAdd(floorVal, (ArithExpr) ctx.mkITE(isNeg, decOffset, incOffset)),
+            floorVal);
+    return ctx.mkImplies(
+        isInRoundingRange(d),
+        ctx.mkAnd(
+            ctx.mkEq(ctx.mkApp(roundMinGeFunc, d), minGe),
+            ctx.mkEq(ctx.mkApp(roundMaxLeFunc, d), maxLe)));
+  }
+
+  private BoolExpr roundingBoundConstraint(FPExpr d) {
+    FPExpr maxExactPos = mkFpDouble(TWO_TO_53);
+    IntExpr minGe = (IntExpr) ctx.mkApp(roundMinGeFunc, d);
+    IntExpr maxLe = (IntExpr) ctx.mkApp(roundMaxLeFunc, d);
+    return ctx.mkImplies(
+        isInRoundingRange(d),
+        ctx.mkAnd(
+            ctx.mkLe(minGe, ctx.mkAdd(maxLe, ctx.mkInt(1))),
+            ctx.mkImplies(ctx.mkFPLt(ctx.mkFPAbs(d), maxExactPos), ctx.mkLe(maxLe, minGe)),
+            ctx.mkImplies(ctx.mkFPGt(d, maxExactPos), ctx.mkGt(minGe, ctx.mkInt(TWO_TO_53))),
+            ctx.mkImplies(
+                ctx.mkFPLt(d, ctx.mkFPNeg(maxExactPos)), ctx.mkLt(maxLe, ctx.mkInt(-TWO_TO_53))),
+            ctx.mkImplies(
+                ctx.mkFPLt(d, ctx.mkFPNeg(mkFpDouble(CelNumericBounds.TWO_TO_63))),
+                ctx.mkLt(maxLe, ctx.mkInt(Long.MIN_VALUE)))));
+  }
+
   // False for NaN and infinities.
   private BoolExpr isBelowTwoTo64(FPExpr d) {
     return ctx.mkFPLt(ctx.mkFPAbs(d), mkFpDouble(CelNumericBounds.TWO_TO_64));
+  }
+
+  // False for NaN and infinities. Single FP comparison keeps Z3's bit-blasting fast.
+  private BoolExpr isInRoundingRange(FPExpr d) {
+    return ctx.mkFPLEq(ctx.mkFPAbs(d), mkFpDouble(CelNumericBounds.TWO_TO_64));
   }
 
   /** Safely concatenates two Z3 sequences. */
@@ -1082,7 +1247,7 @@ public final class CelZ3TypeSystem {
     }
   }
 
-  CelZ3TypeSystem(Context ctx, boolean parameterizeUnknowns) {
+  CelZ3TypeSystem(Context ctx, boolean parameterizeUnknowns, ImmutableSet<String> typeNames) {
     this.ctx = ctx;
     this.funcDeclCache = new HashMap<>();
     this.boolCons =
@@ -1113,6 +1278,9 @@ public final class CelZ3TypeSystem {
     this.bytesCons =
         ctx.mkConstructor(
             CONS_BYTES, IS_BYTES, new String[] {GET_BYTES}, new Sort[] {ctx.getStringSort()}, null);
+    this.typeCons =
+        ctx.mkConstructor(
+            CONS_TYPE, IS_TYPE, new String[] {GET_TYPE}, new Sort[] {ctx.getStringSort()}, null);
     this.timestampCons =
         ctx.mkConstructor(
             CONS_TIMESTAMP,
@@ -1173,6 +1341,7 @@ public final class CelZ3TypeSystem {
               this.doubleCons,
               this.stringCons,
               this.bytesCons,
+              this.typeCons,
               this.timestampCons,
               this.durationCons,
               this.errorCons,
@@ -1230,7 +1399,13 @@ public final class CelZ3TypeSystem {
         ctx.mkFuncDecl(FUNC_TRUNCATE_DOUBLE, ctx.mkFPSortDouble(), ctx.getIntSort());
     this.hasFractionFunc =
         ctx.mkFuncDecl(FUNC_HAS_FRACTION, ctx.mkFPSortDouble(), ctx.getBoolSort());
+    this.roundMinGeFunc = ctx.mkFuncDecl(FUNC_ROUND_MIN_GE, ctx.mkFPSortDouble(), ctx.getIntSort());
+    this.roundMaxLeFunc = ctx.mkFuncDecl(FUNC_ROUND_MAX_LE, ctx.mkFPSortDouble(), ctx.getIntSort());
     this.undefinedDoubles = new LinkedHashSet<>();
+    this.undefinedRoundingDoubles = new LinkedHashSet<>();
+    this.boundedRoundingDoubles = new LinkedHashSet<>();
+    this.typeNames = typeNames;
+    this.unrestrictedTypeValues = new LinkedHashSet<>();
     this.parameterizeUnknowns = parameterizeUnknowns;
   }
 }

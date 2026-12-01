@@ -38,6 +38,7 @@ import dev.cel.common.CelOptions;
 import dev.cel.common.CelSource;
 import dev.cel.common.CelValidationResult;
 import dev.cel.common.CelVarDecl;
+import dev.cel.common.internal.CelDescriptorPool;
 import dev.cel.common.internal.EnvVisitable;
 import dev.cel.common.internal.EnvVisitor;
 import dev.cel.common.internal.FileDescriptorSetConverter;
@@ -58,6 +59,7 @@ import dev.cel.runtime.CelRuntimeImpl;
 import dev.cel.runtime.CelRuntimeLibrary;
 import dev.cel.runtime.CelStandardFunctions;
 import java.util.Arrays;
+import java.util.Optional;
 import java.util.function.Function;
 
 /**
@@ -66,7 +68,7 @@ import java.util.function.Function;
  * <p>Note, the underlying {@link CelCompiler} and {@link CelRuntime} values are constructed lazily.
  */
 @Immutable
-final class CelImpl implements Cel, EnvVisitable {
+final class CelImpl implements Cel, EnvVisitable, CelDescriptorPool.Provider {
 
   // The lazily constructed compiler and runtime values are memoized and guaranteed to be
   // constructed only once without side effects, thus making them effectively immutable.
@@ -107,6 +109,14 @@ final class CelImpl implements Cel, EnvVisitable {
     if (celCompiler instanceof EnvVisitable) {
       ((EnvVisitable) celCompiler).accept(envVisitor);
     }
+  }
+
+  @Override
+  public Optional<CelDescriptorPool> getDescriptorPool() {
+    CelCompiler celCompiler = compiler.get();
+    return celCompiler instanceof CelDescriptorPool.Provider
+        ? ((CelDescriptorPool.Provider) celCompiler).getDescriptorPool()
+        : Optional.empty();
   }
 
   @Override

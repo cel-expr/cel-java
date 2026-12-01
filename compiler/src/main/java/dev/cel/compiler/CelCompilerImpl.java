@@ -36,6 +36,7 @@ import dev.cel.common.CelSource;
 import dev.cel.common.CelValidationResult;
 import dev.cel.common.CelVarDecl;
 import dev.cel.common.annotations.Internal;
+import dev.cel.common.internal.CelDescriptorPool;
 import dev.cel.common.internal.EnvVisitable;
 import dev.cel.common.internal.EnvVisitor;
 import dev.cel.common.types.CelProtoTypes;
@@ -46,6 +47,7 @@ import dev.cel.parser.CelParser;
 import dev.cel.parser.CelParserBuilder;
 import dev.cel.parser.CelStandardMacro;
 import java.util.Arrays;
+import java.util.Optional;
 
 /**
  * CelCompiler implementation which uses either the legacy or modernized CEL-Java stack to offer a
@@ -56,7 +58,8 @@ import java.util.Arrays;
  */
 @Immutable
 @Internal
-public final class CelCompilerImpl implements CelCompiler, EnvVisitable {
+public final class CelCompilerImpl
+    implements CelCompiler, EnvVisitable, CelDescriptorPool.Provider {
 
   private final CelParser parser;
   private final CelChecker checker;
@@ -79,6 +82,13 @@ public final class CelCompilerImpl implements CelCompiler, EnvVisitable {
   @Override
   public CelTypeProvider getTypeProvider() {
     return checker.getTypeProvider();
+  }
+
+  @Override
+  public Optional<CelDescriptorPool> getDescriptorPool() {
+    return checker instanceof CelDescriptorPool.Provider
+        ? ((CelDescriptorPool.Provider) checker).getDescriptorPool()
+        : Optional.empty();
   }
 
   @Override

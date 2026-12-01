@@ -16,6 +16,7 @@ package dev.cel.verifier;
 
 import static java.nio.charset.StandardCharsets.UTF_8;
 
+import com.google.common.base.Splitter;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
 import com.google.common.primitives.UnsignedLong;
@@ -30,6 +31,7 @@ import dev.cel.common.internal.MapKeys;
 import dev.cel.common.internal.ProtoTimeUtils;
 import dev.cel.common.values.CelByteString;
 import dev.cel.common.values.NullValue;
+import dev.cel.runtime.CelAttribute;
 import java.math.BigInteger;
 import java.time.Duration;
 import java.time.Instant;
@@ -126,6 +128,12 @@ final class CelZ3CounterexampleGenerator {
       return extractString(args[0], /* isBytes= */ false);
     } else if (decl.equals(typeSystem.bytesCons().ConstructorDecl())) {
       return extractString(args[0], /* isBytes= */ true);
+    } else if (decl.equals(typeSystem.typeCons().ConstructorDecl())) {
+      String name = args[0].getString();
+      return Value.inexact(
+          Splitter.on('.').splitToStream(name).allMatch(CelAttribute.Qualifier::isLegalIdentifier)
+              ? name
+              : "<type " + quote(decodeZ3String(name), /* isBytes= */ false) + ">");
     } else if (decl.equals(typeSystem.timestampCons().ConstructorDecl())) {
       BigInteger nanos = ((IntNum) args[0]).getBigInteger();
       BigInteger nanoAdjustment = nanos.mod(NANOS_PER_SECOND);

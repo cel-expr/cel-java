@@ -19,6 +19,7 @@ import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
 import com.google.errorprone.annotations.CheckReturnValue;
 import com.google.errorprone.annotations.Immutable;
+import dev.cel.common.annotations.Internal;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Objects;
@@ -50,6 +51,11 @@ public interface CelTypeProvider {
 
     private final ImmutableList<CelTypeProvider> typeProviders;
     private final ImmutableMap<String, CelType> allTypes;
+
+    @Internal
+    public ImmutableList<CelTypeProvider> typeProviders() {
+      return typeProviders;
+    }
 
     @Override
     public ImmutableCollection<CelType> types() {

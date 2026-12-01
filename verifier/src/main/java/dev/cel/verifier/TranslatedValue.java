@@ -18,9 +18,12 @@ import com.google.auto.value.AutoValue;
 import com.microsoft.z3.BoolExpr;
 import com.microsoft.z3.Context;
 import com.microsoft.z3.Expr;
+import dev.cel.common.CelAbstractSyntaxTree;
 import dev.cel.common.ast.CelConstant;
 import dev.cel.common.ast.CelExpr;
 import dev.cel.common.ast.CelExpr.ExprKind;
+import dev.cel.common.types.CelType;
+import dev.cel.common.types.SimpleType;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
@@ -41,6 +44,15 @@ abstract class TranslatedValue {
   /** Safely checks if this is a specific literal type */
   boolean isLiteral(ExprKind.Kind kind) {
     return celExpr().map(node -> node.exprKind().getKind() == kind).orElse(false);
+  }
+
+  static boolean isContainerLiteral(CelExpr expr) {
+    return expr.getKind() == ExprKind.Kind.LIST || expr.getKind() == ExprKind.Kind.MAP;
+  }
+
+  /** The checked type of the AST node, or dyn without one. */
+  CelType staticType(CelAbstractSyntaxTree ast) {
+    return celExpr().map(node -> ast.getTypeOrThrow(node.id())).orElse(SimpleType.DYN);
   }
 
   /** Safely extracts a list element AST if it exists */
@@ -128,8 +140,18 @@ abstract class TranslatedValue {
       Expr<?> baseResult,
       CelExpr celExpr,
       Collection<TranslatedValue> args) {
+    return propagateStrict(ctx, ts, baseResult, celExpr, /* baseTaint= */ ctx.mkFalse(), args);
+  }
+
+  static TranslatedValue propagateStrict(
+      Context ctx,
+      CelZ3TypeSystem ts,
+      Expr<?> baseResult,
+      CelExpr celExpr,
+      BoolExpr baseTaint,
+      Collection<TranslatedValue> args) {
     return propagateStrict(
-        ctx, ts, extractOpName(celExpr), baseResult, Optional.of(celExpr), ctx.mkFalse(), args);
+        ctx, ts, extractOpName(celExpr), baseResult, Optional.of(celExpr), baseTaint, args);
   }
 
   static TranslatedValue propagateStrict(

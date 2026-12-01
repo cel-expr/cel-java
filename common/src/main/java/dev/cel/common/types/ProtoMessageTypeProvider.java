@@ -32,6 +32,9 @@ import com.google.protobuf.Descriptors.FieldDescriptor;
 import com.google.protobuf.Descriptors.FileDescriptor;
 import dev.cel.common.CelDescriptorUtil;
 import dev.cel.common.CelDescriptors;
+import dev.cel.common.annotations.Internal;
+import dev.cel.common.internal.CelDescriptorPool;
+import dev.cel.common.internal.DefaultDescriptorPool;
 import dev.cel.common.internal.FileDescriptorSetConverter;
 import java.util.Arrays;
 import java.util.Collection;
@@ -46,7 +49,7 @@ import java.util.function.Function;
  */
 @CheckReturnValue
 @Immutable
-public final class ProtoMessageTypeProvider implements CelTypeProvider {
+public final class ProtoMessageTypeProvider implements CelTypeProvider, CelDescriptorPool.Provider {
 
   private static final ImmutableMap<FieldDescriptor.Type, CelType> PROTO_TYPE_TO_CEL_TYPE =
       ImmutableMap.<FieldDescriptor.Type, CelType>builder()
@@ -69,6 +72,7 @@ public final class ProtoMessageTypeProvider implements CelTypeProvider {
 
   private final ImmutableMap<String, CelType> allTypes;
   private final boolean allowJsonFieldNames;
+  private final CelDescriptorPool descriptorPool;
 
   /** Returns a new builder for {@link ProtoMessageTypeProvider}. */
   public static Builder newBuilder() {
@@ -115,6 +119,7 @@ public final class ProtoMessageTypeProvider implements CelTypeProvider {
 
   private ProtoMessageTypeProvider(CelDescriptors celDescriptors, boolean allowJsonFieldNames) {
     this.allowJsonFieldNames = allowJsonFieldNames;
+    this.descriptorPool = DefaultDescriptorPool.create(celDescriptors);
     this.allTypes =
         ImmutableMap.<String, CelType>builder()
             .putAll(createEnumTypes(celDescriptors.enumDescriptors()))
@@ -122,6 +127,12 @@ public final class ProtoMessageTypeProvider implements CelTypeProvider {
                 createProtoMessageTypes(
                     celDescriptors.messageTypeDescriptors(), celDescriptors.extensionDescriptors()))
             .buildOrThrow();
+  }
+
+  @Internal
+  @Override
+  public Optional<CelDescriptorPool> getDescriptorPool() {
+    return Optional.of(descriptorPool);
   }
 
   @Override
