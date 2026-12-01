@@ -20,6 +20,8 @@ import static org.junit.Assert.assertThrows;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.ImmutableSet;
+import com.google.protobuf.Descriptors.Descriptor;
+import com.google.protobuf.Descriptors.FieldDescriptor;
 import com.google.protobuf.Duration;
 import com.google.protobuf.FieldMask;
 import com.google.protobuf.Timestamp;
@@ -55,6 +57,69 @@ import org.junit.runner.RunWith;
 
 @RunWith(TestParameterInjector.class)
 public class CelCheckerLegacyImplTest {
+
+  @Test
+  public void getDescriptorPool_findsRegisteredMessageType() {
+    CelChecker checker =
+        CelCompilerFactory.standardCelCheckerBuilder()
+            .addMessageTypes(TestAllTypes.getDescriptor())
+            .build();
+
+    Optional<Descriptor> descriptor =
+        checker.getDescriptorPool().findDescriptor(TestAllTypes.getDescriptor().getFullName());
+
+    assertThat(descriptor).hasValue(TestAllTypes.getDescriptor());
+  }
+
+  @Test
+  public void getDescriptorPool_registeredFileType_findsProto2Extension() {
+    CelChecker checker =
+        CelCompilerFactory.standardCelCheckerBuilder()
+            .addFileTypes(TestAllTypesExtensions.getDescriptor())
+            .build();
+    FieldDescriptor expectedExtension = TestAllTypesExtensions.int32Ext.getDescriptor();
+
+    Optional<FieldDescriptor> extension =
+        checker
+            .getDescriptorPool()
+            .findExtensionDescriptor(
+                expectedExtension.getContainingType(), expectedExtension.getFullName());
+
+    assertThat(extension).hasValue(expectedExtension);
+  }
+
+  @Test
+  public void getDescriptorPool_toCheckerBuilder_keepsAndAddsTypes() {
+    CelChecker checker =
+        CelCompilerFactory.standardCelCheckerBuilder()
+            .addMessageTypes(TestAllTypes.getDescriptor())
+            .build()
+            .toCheckerBuilder()
+            .addFileTypes(TestAllTypesExtensions.getDescriptor())
+            .build();
+    Descriptor proto2Message = TestAllTypesExtensions.int32Ext.getDescriptor().getContainingType();
+
+    Optional<Descriptor> proto3Type =
+        checker.getDescriptorPool().findDescriptor(TestAllTypes.getDescriptor().getFullName());
+    Optional<Descriptor> proto2Type =
+        checker.getDescriptorPool().findDescriptor(proto2Message.getFullName());
+
+    assertThat(proto3Type).hasValue(TestAllTypes.getDescriptor());
+    assertThat(proto2Type).hasValue(proto2Message);
+  }
+
+  @Test
+  public void getDescriptorPool_noRegisteredTypes_findsOnlyWellKnownTypes() {
+    CelChecker checker = CelCompilerFactory.standardCelCheckerBuilder().build();
+
+    Optional<Descriptor> wellKnownType =
+        checker.getDescriptorPool().findDescriptor(Timestamp.getDescriptor().getFullName());
+    Optional<Descriptor> unregisteredType =
+        checker.getDescriptorPool().findDescriptor(TestAllTypes.getDescriptor().getFullName());
+
+    assertThat(wellKnownType).hasValue(Timestamp.getDescriptor());
+    assertThat(unregisteredType).isEmpty();
+  }
 
   @Test
   public void toCheckerBuilder_isNewInstance() {

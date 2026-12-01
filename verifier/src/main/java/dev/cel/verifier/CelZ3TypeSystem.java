@@ -18,6 +18,7 @@ import static com.google.common.collect.ImmutableList.toImmutableList;
 
 import com.google.auto.value.AutoValue;
 import com.google.common.collect.ImmutableList;
+import com.google.common.collect.ImmutableSet;
 import com.google.common.collect.ObjectArrays;
 import com.google.common.math.DoubleMath;
 import com.google.common.primitives.UnsignedLongs;
@@ -100,6 +101,10 @@ public final class CelZ3TypeSystem {
   private static final String IS_STRING = "isString";
   private static final String GET_STRING = "getString";
 
+  private static final String CONS_TYPE = "CelType";
+  private static final String IS_TYPE = "isType";
+  private static final String GET_TYPE = "getType";
+
   private static final String CONS_BYTES = "Bytes";
   private static final String IS_BYTES = "isBytes";
   private static final String GET_BYTES = "getBytes";
@@ -168,6 +173,7 @@ public final class CelZ3TypeSystem {
   private final Constructor doubleCons;
   private final Constructor stringCons;
   private final Constructor bytesCons;
+  private final Constructor typeCons;
   private final Constructor timestampCons;
   private final Constructor durationCons;
   private final Constructor errorCons;
@@ -200,6 +206,10 @@ public final class CelZ3TypeSystem {
   private final FuncDecl<BoolSort> hasFractionFunc;
   // Doubles whose truncation and fraction are still uninterpreted, in order of first use.
   private final Set<FPExpr> undefinedDoubles;
+  // The names of the runtime types the environment declares.
+  private final ImmutableSet<String> typeNames;
+  // Valid values that preferKnownTypeNamesOver may still steer away from unknown type names.
+  private final Set<Expr<?>> unrestrictedTypeValues;
 
   private final boolean parameterizeUnknowns;
 
@@ -262,6 +272,10 @@ public final class CelZ3TypeSystem {
 
   Constructor bytesCons() {
     return bytesCons;
+  }
+
+  Constructor typeCons() {
+    return typeCons;
   }
 
   Constructor timestampCons() {
@@ -433,6 +447,21 @@ public final class CelZ3TypeSystem {
   /** Creates a CelValue containing a string. */
   public Expr<?> mkString(String val) {
     return ctx.mkApp(stringCons.ConstructorDecl(), ctx.mkString(val));
+  }
+
+  /** Creates a CelValue for the type named {@code name}. */
+  public Expr<?> mkType(String name) {
+    return wrapType(ctx.mkString(name));
+  }
+
+  /** Wraps a Z3 string type name into a CelValue type. */
+  public Expr<?> wrapType(Expr<?> name) {
+    return ctx.mkApp(typeCons.ConstructorDecl(), name);
+  }
+
+  /** Checks if the given CelValue is a type. */
+  public BoolExpr isType(Expr<?> val) {
+    return (BoolExpr) ctx.mkApp(typeCons.getTesterDecl(), val);
   }
 
   /** Creates a CelValue containing bytes. */
@@ -822,6 +851,7 @@ public final class CelZ3TypeSystem {
    * <p>Values of other kinds always qualify.
    */
   BoolExpr isValidScalar(Expr<?> val) {
+    unrestrictedTypeValues.add(val);
     FPExpr d = getDouble(val);
     return CelZ3Exprs.mkAndFlattened(
         ctx,
@@ -1006,6 +1036,30 @@ public final class CelZ3TypeSystem {
     return definitions.build();
   }
 
+  /**
+   * Returns assumptions that the valid values {@code model} makes types of unknown names (bogus in
+   * a witness) have known names instead. They only pick a better model: constraining every value
+   * eagerly slows the solver down a lot, and an unknown name may still be real.
+   */
+  ImmutableList<BoolExpr> preferKnownTypeNamesOver(Model model) {
+    ImmutableList.Builder<BoolExpr> constraints = ImmutableList.builder();
+    for (Iterator<Expr<?>> it = unrestrictedTypeValues.iterator(); it.hasNext(); ) {
+      Expr<?> val = it.next();
+      Expr<?> value = model.evaluate(val, /* completion= */ true);
+      if (value.getFuncDecl().equals(typeCons.ConstructorDecl())
+          && !typeNames.contains(value.getArgs()[0].getString())) {
+        it.remove();
+        Expr<?> name = ctx.mkApp(typeCons.getAccessorDecls()[0], val);
+        constraints.add(
+            ctx.mkOr(
+                typeNames.stream()
+                    .map(n -> ctx.mkEq(name, ctx.mkString(n)))
+                    .toArray(BoolExpr[]::new)));
+      }
+    }
+    return constraints.build();
+  }
+
   /** Converts a Z3 double to the Java double with the same IEEE 754 bits (or NaN). */
   double toJavaDouble(FPNum fpNum) {
     // Z3 doesn't simplify the bits of NaN to a numeral.
@@ -1082,7 +1136,7 @@ public final class CelZ3TypeSystem {
     }
   }
 
-  CelZ3TypeSystem(Context ctx, boolean parameterizeUnknowns) {
+  CelZ3TypeSystem(Context ctx, boolean parameterizeUnknowns, ImmutableSet<String> typeNames) {
     this.ctx = ctx;
     this.funcDeclCache = new HashMap<>();
     this.boolCons =
@@ -1113,6 +1167,9 @@ public final class CelZ3TypeSystem {
     this.bytesCons =
         ctx.mkConstructor(
             CONS_BYTES, IS_BYTES, new String[] {GET_BYTES}, new Sort[] {ctx.getStringSort()}, null);
+    this.typeCons =
+        ctx.mkConstructor(
+            CONS_TYPE, IS_TYPE, new String[] {GET_TYPE}, new Sort[] {ctx.getStringSort()}, null);
     this.timestampCons =
         ctx.mkConstructor(
             CONS_TIMESTAMP,
@@ -1173,6 +1230,7 @@ public final class CelZ3TypeSystem {
               this.doubleCons,
               this.stringCons,
               this.bytesCons,
+              this.typeCons,
               this.timestampCons,
               this.durationCons,
               this.errorCons,
@@ -1231,6 +1289,8 @@ public final class CelZ3TypeSystem {
     this.hasFractionFunc =
         ctx.mkFuncDecl(FUNC_HAS_FRACTION, ctx.mkFPSortDouble(), ctx.getBoolSort());
     this.undefinedDoubles = new LinkedHashSet<>();
+    this.typeNames = typeNames;
+    this.unrestrictedTypeValues = new LinkedHashSet<>();
     this.parameterizeUnknowns = parameterizeUnknowns;
   }
 }
