@@ -27,6 +27,7 @@ import dev.cel.common.internal.CelDescriptorPool;
 import dev.cel.common.types.CelKind;
 import dev.cel.common.types.CelType;
 import dev.cel.common.types.CelTypeProvider;
+import dev.cel.common.types.CelTypes;
 import dev.cel.common.types.NullableType;
 import dev.cel.common.types.ProtoMessageType;
 import dev.cel.common.types.StructType;
@@ -37,14 +38,6 @@ import org.jspecify.annotations.Nullable;
 
 /** Protobuf message semantics: field presence and oneofs. */
 final class ProtoStructModel implements StructModel {
-  private static final FieldRules PROTO_RULES =
-      new FieldRules() {
-        @Override
-        public boolean acceptsNullAsUnset(CelType fieldType) {
-          return isNullUnsetField(fieldType);
-        }
-      };
-
   private final CelDescriptorPool descriptorPool;
   private final Context ctx;
   private final CelZ3TypeSystem typeSystem;
@@ -91,7 +84,7 @@ final class ProtoStructModel implements StructModel {
 
     @Override
     public FieldRules fieldRules(String fieldKey) {
-      return PROTO_RULES;
+      return new ProtoFieldRules(fieldDescriptor(fieldKey));
     }
 
     @Override
@@ -151,6 +144,74 @@ final class ProtoStructModel implements StructModel {
       this.protoType = protoType;
       this.descriptor = descriptor;
       this.fields = new HashMap<>();
+    }
+  }
+
+  private final class ProtoFieldRules implements FieldRules {
+    private final FieldDescriptor fd;
+
+    @Override
+    public boolean acceptsNullAsUnset(CelType fieldType) {
+      return isNullUnsetField(fieldType);
+    }
+
+    @Override
+    public boolean prunesNullElements() {
+      return true;
+    }
+
+    @Override
+    public boolean convertsToJson() {
+      return true;
+    }
+
+    @Override
+    public FieldRules mapKey() {
+      return fd.isMapField()
+          ? new ProtoFieldRules(fd.getMessageType().findFieldByNumber(1))
+          : FieldRules.JSON;
+    }
+
+    @Override
+    public FieldRules mapValue() {
+      return fd.isMapField()
+          ? new ProtoFieldRules(fd.getMessageType().findFieldByNumber(2))
+          : FieldRules.JSON;
+    }
+
+    @Override
+    public Optional<BoolExpr> unverifiedContainerEntry(Expr<?> val) {
+      if (fd.getType() == FieldDescriptor.Type.MESSAGE) {
+        return CelTypes.isWellKnownType(fd.getMessageType().getFullName())
+            ? Optional.empty()
+            : Optional.of(typeSystem.isMessage(val));
+      }
+      if (!fd.getContainingType().getOptions().getMapEntry()) {
+        return Optional.empty();
+      }
+      switch (fd.getType()) {
+        case STRING:
+        case BOOL:
+          return Optional.of(ctx.mkTrue());
+        case INT64:
+        case SINT64:
+        case SFIXED64:
+        case DOUBLE:
+          // ProtoAdapter's MapEntry path rejects only numbers of the wrong kind.
+          return Optional.of(
+              ctx.mkNot(
+                  CelZ3Exprs.mkOrFlattened(
+                      ctx,
+                      typeSystem.isInt(val),
+                      typeSystem.isUint(val),
+                      typeSystem.isDouble(val))));
+        default:
+          return Optional.empty();
+      }
+    }
+
+    private ProtoFieldRules(FieldDescriptor fd) {
+      this.fd = fd;
     }
   }
 

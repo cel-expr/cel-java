@@ -72,14 +72,14 @@ final class WktTranslator {
     Map<String, IntExpr> fieldOrder = new HashMap<>();
     Map<String, TranslatedValue> invalidFields = new LinkedHashMap<>();
     for (int i = 0; i < entries.size(); i++) {
-      CelExpr.CelStruct.Entry entryAst = entries.get(i);
-      StructEntry entry = structTranslator.translateEntry(entryAst, ast);
+      CelExpr.CelStruct.Entry entryExpr = entries.get(i);
+      StructEntry entry = structTranslator.translateEntry(entryExpr, ast);
       elementsTv.add(entry.valueTv());
 
-      String key = entryAst.fieldKey();
+      String key = entryExpr.fieldKey();
       CelType fieldType = CelZ3StructTranslator.declaredFieldType(wktType, key);
       FieldValidation validation =
-          fieldValidator.validateStructEntry(fieldType, FieldRules.NONE, entryAst, entry);
+          fieldValidator.validateStructEntry(fieldType, FieldRules.JSON, entryExpr, entry);
       structTranslator.recordFieldValidity(invalidFields, key, validation, entry);
 
       Expr<?> unwrappedVal =
@@ -224,11 +224,11 @@ final class WktTranslator {
       CelAbstractSyntaxTree ast,
       List<TranslatedValue> entryTvs) {
     Expr<?> currentVal = defaultValue;
-    for (CelExpr.CelStruct.Entry entryAst : createStruct.entries()) {
-      if (!entryAst.fieldKey().equals(fieldName)) {
+    for (CelExpr.CelStruct.Entry entryExpr : createStruct.entries()) {
+      if (!entryExpr.fieldKey().equals(fieldName)) {
         continue;
       }
-      StructEntry entry = structTranslator.translateEntry(entryAst, ast);
+      StructEntry entry = structTranslator.translateEntry(entryExpr, ast);
       entryTvs.add(entry.valueTv());
       currentVal = ctx.mkITE(entry.hasValue(), entry.value(), defaultValue);
     }
