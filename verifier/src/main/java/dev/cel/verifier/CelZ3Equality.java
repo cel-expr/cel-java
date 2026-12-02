@@ -254,10 +254,13 @@ final class CelZ3Equality {
       return ctx.mkFalse();
     }
     return context.recordUnrollLimitApproximation(
-        CelZ3Exprs.mkOrFlattened(
+        CelZ3Exprs.mkAndFlattened(
             ctx,
-            typeSystem.hasTruncatedTypeConstraint(a.z3Expr()),
-            typeSystem.hasTruncatedTypeConstraint(b.z3Expr())));
+            context.anyTruncatedTypeConstraint(),
+            CelZ3Exprs.mkOrFlattened(
+                ctx,
+                typeSystem.hasTruncatedTypeConstraint(a.z3Expr()),
+                typeSystem.hasTruncatedTypeConstraint(b.z3Expr()))));
   }
 
   /** Whether values of these types are equal exactly when their terms are. */
