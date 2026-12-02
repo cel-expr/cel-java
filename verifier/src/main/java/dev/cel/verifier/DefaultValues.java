@@ -17,7 +17,7 @@ package dev.cel.verifier;
 import com.microsoft.z3.BoolExpr;
 import com.microsoft.z3.Context;
 import com.microsoft.z3.Expr;
-import com.microsoft.z3.SeqExpr;
+import com.microsoft.z3.IntExpr;
 import dev.cel.common.types.CelKind;
 import dev.cel.common.types.CelType;
 import dev.cel.common.types.NullableType;
@@ -93,10 +93,7 @@ final class DefaultValues {
                       ctx.mkEq(
                           typeSystem.getMapValues(ref),
                           ctx.mkConstArray(typeSystem.celValueSort(), typeSystem.mkUnknown())));
-                  context.addConstraint(
-                      ctx.mkEq(
-                          typeSystem.getMapKeys(ref),
-                          ctx.mkEmptySeq(ctx.mkSeqSort(typeSystem.celValueSort()))));
+                  context.addConstraint(ctx.mkEq(typeSystem.getMapLen(ref), ctx.mkInt(0)));
                   return ref;
                 }));
       case STRUCT:
@@ -129,11 +126,11 @@ final class DefaultValues {
       return Optional.of(ctx.mkEq(val, getDefaultValueForType(fieldType)));
     }
     if (fieldType.kind() == CelKind.LIST || fieldType.kind() == CelKind.MAP) {
-      SeqExpr<?> elements =
+      IntExpr len =
           fieldType.kind() == CelKind.LIST
-              ? typeSystem.getSeq(typeSystem.getListRef(val))
-              : typeSystem.getMapKeys(typeSystem.getMapRef(val));
-      return Optional.of(ctx.mkAnd(isValid, ctx.mkEq(ctx.mkLength(elements), ctx.mkInt(0))));
+              ? ctx.mkLength(typeSystem.getSeq(typeSystem.getListRef(val)))
+              : typeSystem.getMapLen(typeSystem.getMapRef(val));
+      return Optional.of(ctx.mkAnd(isValid, ctx.mkEq(len, ctx.mkInt(0))));
     }
     return Optional.empty();
   }
