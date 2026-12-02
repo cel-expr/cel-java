@@ -16,6 +16,7 @@ package dev.cel.verifier;
 
 import static com.google.common.collect.ImmutableList.toImmutableList;
 
+import com.google.auto.value.AutoValue;
 import com.google.common.collect.ImmutableList;
 import com.microsoft.z3.BoolExpr;
 import com.microsoft.z3.Context;
@@ -26,10 +27,12 @@ import dev.cel.common.ast.CelExpr.ExprKind;
 import dev.cel.common.types.CelType;
 import dev.cel.common.types.CelTypeProvider;
 import dev.cel.common.types.SimpleType;
+import dev.cel.common.types.StructType;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -41,6 +44,7 @@ import java.util.function.Supplier;
 
 /** State shared by the translators of a single verification query. */
 final class CelZ3TranslationContext {
+  static final String EMPTY_CONVERSION_REASON = "whether google.protobuf.Empty converts to {}";
 
   private final Context ctx;
   private final CelZ3TypeSystem typeSystem;
@@ -53,6 +57,22 @@ final class CelZ3TranslationContext {
   private final Map<String, List<BoolExpr>> approximationTerms;
   private final Map<String, TranslatedValue> symbolTable;
   private final Map<String, TranslatedValue> localScope;
+  private final BoolExpr anyTruncatedTypeConstraint;
+  private boolean hasObservedTruncatedTypeConstraint;
+  private boolean hasTruncatedFieldRule;
+  private final List<BoolExpr> pendingFieldRulePropagations;
+  private final Map<EmptyContainerKey, BoolExpr> pendingEmptyContainers;
+
+  @AutoValue
+  abstract static class EmptyContainerKey {
+    abstract Expr<?> val();
+
+    abstract CelType type();
+
+    static EmptyContainerKey create(Expr<?> val, CelType type) {
+      return new AutoValue_CelZ3TranslationContext_EmptyContainerKey(val, type);
+    }
+  }
 
   Context ctx() {
     return ctx;
@@ -74,6 +94,85 @@ final class CelZ3TranslationContext {
     return typeProvider;
   }
 
+  Optional<StructType> findStructType(String messageName) {
+    return typeProvider
+        .findType(messageName)
+        .filter(StructType.class::isInstance)
+        .map(StructType.class::cast);
+  }
+
+  BoolExpr anyTruncatedTypeConstraint() {
+    hasObservedTruncatedTypeConstraint = true;
+    return anyTruncatedTypeConstraint;
+  }
+
+  boolean hasObservedTruncatedTypeConstraint() {
+    return hasObservedTruncatedTypeConstraint;
+  }
+
+  BoolExpr recordEmptyApproximation(BoolExpr guard, CelType type, Expr<?> val) {
+    if (!CelZ3TypeConstraintGenerator.mayBeEmptyMessage(type)) {
+      return ctx.mkFalse();
+    }
+    BoolExpr condition;
+    if (CelZ3TypeConstraintGenerator.isEmptyProtoType(type)) {
+      condition = guard;
+    } else {
+      typeSystem.trackEmptyMessageCandidate(val);
+      condition = CelZ3Exprs.mkAndFlattened(ctx, guard, typeSystem.holdsEmptyMessage(val));
+    }
+    return recordApproximation(EMPTY_CONVERSION_REASON, condition);
+  }
+
+  void constrainHoldsEmpty(BoolExpr guard, Expr<?> val, CelType type) {
+    if (CelZ3TypeConstraintGenerator.holdsContainer(type)) {
+      if (CelZ3TypeConstraintGenerator.mayBeEmptyMessage(type)) {
+        pendingEmptyContainers.merge(
+            EmptyContainerKey.create(val, type),
+            guard,
+            (a, b) -> CelZ3Exprs.mkOrFlattened(ctx, a, b));
+      }
+    } else if (CelZ3TypeConstraintGenerator.isEmptyProtoType(type)) {
+      addConstraint(ctx.mkImplies(guard, typeConstraintGenerator.constrainHoldsEmpty(val, type)));
+    }
+  }
+
+  ImmutableList<BoolExpr> linkEmptyContainersContradictedBy(Model model) {
+    ImmutableList.Builder<BoolExpr> definitions = ImmutableList.builder();
+    Set<CelType> triggeredTypes = new LinkedHashSet<>();
+    for (Map.Entry<EmptyContainerKey, BoolExpr> entry : pendingEmptyContainers.entrySet()) {
+      BoolExpr guard = entry.getValue();
+      Expr<?> val = entry.getKey().val();
+      CelType type = entry.getKey().type();
+      if (!holds(model, guard)) {
+        continue;
+      }
+      if (holds(model, typeSystem.holdsEmptyMessage(val))
+          != typeConstraintGenerator.hasEmptyLeafInModel(model, val, type)) {
+        triggeredTypes.add(type);
+      }
+    }
+    if (triggeredTypes.isEmpty()) {
+      return ImmutableList.of();
+    }
+    // Link all sibling containers of the same type at once so nested comprehensions take one
+    // refinement round instead of one solver push/pop per unrolled element.
+    Iterator<Map.Entry<EmptyContainerKey, BoolExpr>> it =
+        pendingEmptyContainers.entrySet().iterator();
+    while (it.hasNext()) {
+      Map.Entry<EmptyContainerKey, BoolExpr> entry = it.next();
+      if (triggeredTypes.contains(entry.getKey().type())) {
+        it.remove();
+        definitions.add(
+            ctx.mkImplies(
+                entry.getValue(),
+                typeConstraintGenerator.constrainHoldsEmpty(
+                    entry.getKey().val(), entry.getKey().type())));
+      }
+    }
+    return definitions.build();
+  }
+
   /** Returns the constraints asserted so far, in insertion order. */
   Set<BoolExpr> constraints() {
     return Collections.unmodifiableSet(constraints);
@@ -85,7 +184,35 @@ final class CelZ3TranslationContext {
 
   /** Constrains {@code value} to be a CEL value whenever {@code guard} holds. */
   void constrainValidValue(BoolExpr guard, Expr<?> value) {
-    addConstraint(ctx.mkImplies(guard, typeSystem.isValidValue(value)));
+    addConstraint(ctx.mkImplies(guard, typeSystem.isValidValue(value, guard)));
+  }
+
+  void recordTruncatedFieldRule(BoolExpr condition, Expr<?> container) {
+    hasTruncatedFieldRule = true;
+    addConstraint(ctx.mkImplies(condition, typeSystem.hasTruncatedFieldRule(container)));
+  }
+
+  ImmutableList<BoolExpr> truncatedFieldRulePropagations() {
+    return hasTruncatedFieldRule
+        ? ImmutableList.copyOf(pendingFieldRulePropagations)
+        : ImmutableList.of();
+  }
+
+  /**
+   * Marks {@code container} as having a truncated type constraint or field rule if any of {@code
+   * elements} does, unless it is an error or unknown: those are shared terms that hold no elements.
+   */
+  void propagateTruncatedTypeConstraint(Expr<?> container, Iterable<Expr<?>> elements) {
+    BoolExpr isErrorOrUnknown = typeSystem.isErrorOrUnknown(container);
+    BoolExpr hasTruncated =
+        ctx.mkOr(isErrorOrUnknown, typeSystem.hasTruncatedTypeConstraint(container));
+    BoolExpr hasTruncatedRule =
+        ctx.mkOr(isErrorOrUnknown, typeSystem.hasTruncatedFieldRule(container));
+    for (Expr<?> element : elements) {
+      addConstraint(ctx.mkImplies(typeSystem.hasTruncatedTypeConstraint(element), hasTruncated));
+      pendingFieldRulePropagations.add(
+          ctx.mkImplies(typeSystem.hasTruncatedFieldRule(element), hasTruncatedRule));
+    }
   }
 
   /** Returns an optional holding {@code value}. */
@@ -128,6 +255,11 @@ final class CelZ3TranslationContext {
             ctx.mkGt(
                 ctx.mkLength(typeSystem.getMapKeys(typeSystem.getMapRef(val))),
                 ctx.mkInt(comprehensionUnrollLimit))));
+  }
+
+  /** Whether {@code map0} and {@code map1} are distinct terms that both exceed the unroll limit. */
+  BoolExpr distinctTruncatedMaps(Expr<?> map0, Expr<?> map1) {
+    return ctx.mkAnd(ctx.mkNot(ctx.mkEq(map0, map1)), isTruncatedMap(map0), isTruncatedMap(map1));
   }
 
   /**
@@ -180,7 +312,7 @@ final class CelZ3TranslationContext {
     return (BoolExpr) expr.substitute(terms.toArray(new BoolExpr[0]), falses);
   }
 
-  private static boolean holds(Model model, BoolExpr condition) {
+  static boolean holds(Model model, BoolExpr condition) {
     return model.evaluate(condition, /* completion= */ true).isTrue();
   }
 
@@ -245,5 +377,8 @@ final class CelZ3TranslationContext {
     this.approximationTerms = new LinkedHashMap<>();
     this.symbolTable = new HashMap<>();
     this.localScope = new HashMap<>();
+    this.anyTruncatedTypeConstraint = ctx.mkBoolConst("!any_truncated_type_constraint");
+    this.pendingFieldRulePropagations = new ArrayList<>();
+    this.pendingEmptyContainers = new LinkedHashMap<>();
   }
 }

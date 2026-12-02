@@ -18,6 +18,7 @@ import static com.google.common.base.Preconditions.checkArgument;
 import static com.google.common.base.Preconditions.checkNotNull;
 
 import com.google.auto.value.AutoValue;
+import com.google.common.base.Stopwatch;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.ImmutableSet;
@@ -25,6 +26,7 @@ import com.google.errorprone.annotations.CanIgnoreReturnValue;
 import com.google.errorprone.annotations.Immutable;
 import com.microsoft.z3.BoolExpr;
 import com.microsoft.z3.Context;
+import com.microsoft.z3.Expr;
 import com.microsoft.z3.Model;
 import com.microsoft.z3.Params;
 import com.microsoft.z3.Solver;
@@ -180,7 +182,15 @@ final class CelVerifierZ3Impl implements CelVerifier {
       TranslatedValue tvA = translator.translate(canonicalA);
       TranslatedValue tvB = translator.translate(canonicalB);
 
-      BoolExpr divergenceCondition = ctx.mkNot(ctx.mkEq(tvA.z3Expr(), tvB.z3Expr()));
+      Expr<?> a = tvA.z3Expr();
+      Expr<?> b = tvB.z3Expr();
+      CelZ3TypeSystem typeSystem = translator.getTypeSystem();
+      BoolExpr divergenceCondition =
+          ctx.mkNot(
+              ctx.mkITE(
+                  ctx.mkAnd(typeSystem.isMap(a), typeSystem.isMap(b)),
+                  typeSystem.mapEntriesEqual(a, b),
+                  ctx.mkEq(a, b)));
       // Parameterized unknowns are keyed on the operation producing them, whereas CEL identifies
       // an unknown only by its attributes (e.g. `a && true` and `a` both yield unknown {a}). Two
       // distinct unknowns may thus still be equivalent.
@@ -189,6 +199,10 @@ final class CelVerifierZ3Impl implements CelVerifier {
               ctx,
               tvA.isApproximate(),
               tvB.isApproximate(),
+              translator.recordApproximation(
+                  "comparisons of results holding maps",
+                  translator.resultsMayDifferInKeyOrders(tvA, canonicalA, tvB, canonicalB)),
+              translator.distinctTruncatedMaps(a, b),
               translator.recordApproximation(
                   "unknown results, which are compared only by their origin",
                   ctx.mkAnd(
@@ -323,29 +337,30 @@ final class CelVerifierZ3Impl implements CelVerifier {
       String exactMatchMessage,
       RuntimeChecker runtimeCheck)
       throws CelVerificationException {
-    Solver solver = newSolver(ctx);
-    solver.add(translator.getTypeConstraints().toArray(new BoolExpr[0]));
+    Stopwatch elapsed = Stopwatch.createUnstarted();
+    List<BoolExpr> learnedDefinitions = new ArrayList<>();
 
     // Pass 1: Search for an exact match.
-    CelZ3TypeSystem typeSystem = translator.getTypeSystem();
-    Status status = checkSat(solver, typeSystem, condition, ctx.mkNot(taint));
-    if (status == Status.SATISFIABLE) {
-      CelWitness witness = extractWitness(ctx, translator, solver.getModel());
+    CheckResult pass1 =
+        checkSat(ctx, translator, learnedDefinitions, elapsed, condition, ctx.mkNot(taint));
+    if (pass1.status == Status.SATISFIABLE) {
+      CelWitness witness = extractWitness(ctx, translator, pass1.solver.getModel());
       RuntimeCheck check = runtimeCheck.check(witness, /* countInternalErrors= */ true);
       if (!check.isMatch().orElse(true)) {
         return CelVerificationResult.inconclusive(
             "Inconclusive: the CEL runtime disagrees with " + candidate + " the verifier found.");
       }
       return match(isCounterexample, exactMatchMessage + check.note(), witness);
-    } else if (status == Status.UNKNOWN) {
+    } else if (pass1.status == Status.UNKNOWN) {
       // Depends on solver internals; not deterministically testable.
-      return solverGaveUp(solver);
+      return solverGaveUp(pass1.solver);
     }
 
-    // Pass 2: Search for an approximate match.
-    status = checkSat(solver, typeSystem, condition);
-    if (status == Status.SATISFIABLE) {
-      Model model = solver.getModel();
+    // Pass 2: Search for an approximate match on a fresh solver (Pass 1's !taint lemmas can
+    // slow SAT search) while keeping any definitions already learned.
+    CheckResult pass2 = checkSat(ctx, translator, learnedDefinitions, elapsed, condition);
+    if (pass2.status == Status.SATISFIABLE) {
+      Model model = pass2.solver.getModel();
       CelWitness witness = extractWitness(ctx, translator, model);
       RuntimeCheck check = runtimeCheck.check(witness, /* countInternalErrors= */ false);
       if (check.isMatch().orElse(false)) {
@@ -360,19 +375,26 @@ final class CelVerifierZ3Impl implements CelVerifier {
       return check.isMatch().isPresent()
           ? CelVerificationResult.inconclusive(reason)
           : CelVerificationResult.inconclusive(reason + check.note(), witness, isCounterexample);
-    } else if (status == Status.UNKNOWN) {
+    } else if (pass2.status == Status.UNKNOWN) {
       // Depends on solver internals; not deterministically testable.
-      return solverGaveUp(solver);
+      return solverGaveUp(pass2.solver);
     }
 
     // Pass 3: Search for an unmodeled result.
-    status = checkSat(solver, typeSystem, unknownCondition, translator.hasUnmodeledResult());
-    if (status == Status.SATISFIABLE) {
+    CheckResult pass3 =
+        checkSat(
+            ctx,
+            translator,
+            learnedDefinitions,
+            elapsed,
+            unknownCondition,
+            translator.hasUnmodeledResult());
+    if (pass3.status == Status.SATISFIABLE) {
       return CelVerificationResult.inconclusive(
-          inconclusiveReason(candidate, translator, solver.getModel(), taint));
-    } else if (status == Status.UNKNOWN) {
+          inconclusiveReason(candidate, translator, pass3.solver.getModel(), taint));
+    } else if (pass3.status == Status.UNKNOWN) {
       // Depends on solver internals; not deterministically testable.
-      return solverGaveUp(solver);
+      return solverGaveUp(pass3.solver);
     }
 
     return isCounterexample
@@ -437,20 +459,47 @@ final class CelVerifierZ3Impl implements CelVerifier {
     };
   }
 
-  // Throws on a timeout. Leaves the assertions in place unless they're unsatisfiable, so the model
-  // or the reason the solver gave up can be read.
-  private static Status checkSat(Solver solver, CelZ3TypeSystem typeSystem, BoolExpr... assertions)
+  private static final class CheckResult {
+    final Status status;
+    final Solver solver;
+
+    private CheckResult(Status status, Solver solver) {
+      this.status = status;
+      this.solver = solver;
+    }
+  }
+
+  // Throws on a timeout. Rebuilds a fresh pushed solver instead of calling pop() or
+  // check(assumptions) (which trigger a Z3 4.14.1 theory_datatype::relevant_eh crash) while
+  // keeping push() so Z3 uses its incremental SMT core.
+  private CheckResult checkSat(
+      Context ctx,
+      CelAstToZ3Translator translator,
+      List<BoolExpr> learnedDefinitions,
+      Stopwatch elapsed,
+      BoolExpr... assertions)
       throws CelVerificationException {
-    solver.push();
-    solver.add(assertions);
-    Status status = solver.check();
+    CelZ3TypeSystem typeSystem = translator.getTypeSystem();
     List<BoolExpr> preferences = new ArrayList<>();
-    // Each round defines at least one more double or prefers one more type value's name, so this
-    // terminates. Each round gets the full timeout; the rounds are bounded by the doubles in
-    // int/double comparisons and the values that may be types.
+    Solver solver =
+        newSolver(ctx, translator.getTypeConstraints(), learnedDefinitions, assertions, preferences);
+    Status status = checkBefore(ctx, solver, elapsed);
+    // Each round defines at least one more double, map invariant, empty message/container link,
+    // or known type name, so this terminates within the single overall deadline.
     while (status == Status.SATISFIABLE) {
       Model model = solver.getModel();
-      ImmutableList<BoolExpr> definitions = typeSystem.defineDoublesContradictedBy(model);
+      ImmutableList<BoolExpr> definitions =
+          ImmutableList.<BoolExpr>builder()
+              .addAll(typeSystem.defineDoublesContradictedBy(model))
+              .addAll(typeSystem.linkEmptyMessagesContradictedBy(model))
+              .addAll(translator.linkEmptyContainersContradictedBy(model))
+              .addAll(typeSystem.defineMalformedMapsContradictedBy(model, comprehensionUnrollLimit))
+              .addAll(translator.defineDeepContainersContradictedBy(model))
+              .build();
+      if (definitions.isEmpty()) {
+        definitions =
+            typeSystem.defineMapExtensionalityContradictedBy(model, comprehensionUnrollLimit);
+      }
       if (definitions.isEmpty()) {
         ImmutableList<BoolExpr> moreKnownNames = typeSystem.preferKnownTypeNamesOver(model);
         if (moreKnownNames.isEmpty()) {
@@ -458,27 +507,49 @@ final class CelVerifierZ3Impl implements CelVerifier {
         }
         preferences.addAll(moreKnownNames);
       } else {
-        solver.pop();
-        solver.add(definitions.toArray(new BoolExpr[0]));
-        solver.push();
-        solver.add(assertions);
+        learnedDefinitions.addAll(definitions);
       }
-      status = solver.check(preferences.toArray(new BoolExpr[0]));
-      if (status != Status.SATISFIABLE && !preferences.isEmpty()) {
+      solver =
+          newSolver(
+              ctx, translator.getTypeConstraints(), learnedDefinitions, assertions, preferences);
+      status = checkBefore(ctx, solver, elapsed);
+      // Performance only: without preferences, the retry would repeat the same query.
+      if (!preferences.isEmpty()
+          && (status == Status.UNSATISFIABLE || (status == Status.UNKNOWN && !isTimeout(solver)))) {
         // No model avoids the unknown names, so they may well be real.
         preferences.clear();
-        status = solver.check();
+        solver =
+            newSolver(
+                ctx, translator.getTypeConstraints(), learnedDefinitions, assertions, preferences);
+        status = checkBefore(ctx, solver, elapsed);
       }
     }
-    if (status == Status.UNSATISFIABLE) {
-      solver.pop();
-    } else if (status == Status.UNKNOWN) {
-      String reason = solver.getReasonUnknown();
-      if (reason.equals("timeout") || reason.equals("canceled")) {
-        throw new CelVerificationException("Verification timed out: " + reason);
-      }
+    if (status == Status.UNKNOWN && isTimeout(solver)) {
+      throw new CelVerificationException("Verification timed out: " + solver.getReasonUnknown());
     }
-    return status;
+    return new CheckResult(status, solver);
+  }
+
+  private static boolean isTimeout(Solver solver) {
+    return isTimeoutReason(solver.getReasonUnknown());
+  }
+
+  static boolean isTimeoutReason(String reason) {
+    return reason.equals("timeout") || reason.equals("canceled");
+  }
+
+  private Status checkBefore(Context ctx, Solver solver, Stopwatch elapsed)
+      throws CelVerificationException {
+    if (!elapsed.isRunning()) {
+      elapsed.start();
+    } else if (elapsed.elapsed().compareTo(timeout) >= 0) {
+      throw new CelVerificationException("Verification timed out: timeout");
+    }
+    Duration remaining = timeout.minus(elapsed.elapsed());
+    Params params = ctx.mkParams();
+    params.add("timeout", (int) Math.min(Math.max(1L, remaining.toMillis()), Integer.MAX_VALUE));
+    solver.setParameters(params);
+    return solver.check();
   }
 
   private static CelVerificationResult solverGaveUp(Solver solver) {
@@ -486,11 +557,18 @@ final class CelVerifierZ3Impl implements CelVerifier {
         "Inconclusive: the solver returned unknown status (" + solver.getReasonUnknown() + ").");
   }
 
-  private Solver newSolver(Context ctx) {
+  private static Solver newSolver(
+      Context ctx,
+      ImmutableSet<BoolExpr> baseConstraints,
+      List<BoolExpr> learnedDefinitions,
+      BoolExpr[] assertions,
+      List<BoolExpr> preferences) {
     Solver solver = ctx.mkSolver();
-    Params params = ctx.mkParams();
-    params.add("timeout", (int) timeout.toMillis());
-    solver.setParameters(params);
+    solver.add(baseConstraints.toArray(new BoolExpr[0]));
+    solver.push();
+    solver.add(learnedDefinitions.toArray(new BoolExpr[0]));
+    solver.add(assertions);
+    solver.add(preferences.toArray(new BoolExpr[0]));
     return solver;
   }
 

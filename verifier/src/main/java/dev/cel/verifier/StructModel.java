@@ -43,9 +43,18 @@ interface StructModel {
     BoolExpr finish();
   }
 
-  /** Null-handling rules for a field, map key or element. */
+  /** Width, float, closed-enum, JSON, null-handling, and container rules for a field or entry. */
   interface FieldRules {
     FieldRules NONE = new FieldRules() {};
+
+    /** JSON conversion rules shared by {@code Struct}, {@code Value}, and {@code ListValue}. */
+    FieldRules JSON =
+        new FieldRules() {
+          @Override
+          public boolean convertsToJson() {
+            return true;
+          }
+        };
 
     default boolean acceptsNullAsUnset(CelType fieldType) {
       return false;
@@ -53,6 +62,54 @@ interface StructModel {
 
     default boolean approximatesNullField(CelType fieldType) {
       return false;
+    }
+
+    /** Whether protobuf null-pruning applies to repeated and map entries of this field. */
+    default boolean prunesNullElements() {
+      return false;
+    }
+
+    /** Whether {@code dyn} and {@code any} entries follow protobuf JSON conversion rules. */
+    default boolean convertsToJson() {
+      return false;
+    }
+
+    /** Rules for validating keys of a map stored in this field. */
+    default FieldRules mapKey() {
+      return NONE;
+    }
+
+    /** Rules for validating values of a map stored in this field. */
+    default FieldRules mapValue() {
+      return convertsToJson() ? JSON : NONE;
+    }
+
+    /** Rules for validating elements of a list stored in this field. */
+    default FieldRules listElement() {
+      return convertsToJson() ? JSON : NONE;
+    }
+
+    /** Whether this field applies a width, float narrowing, or closed-enum rule. */
+    default boolean hasScalarRule() {
+      return false;
+    }
+
+    /** Whether the scalar rule may normalize the stored value (e.g. float, closed enum). */
+    default boolean normalizesScalar() {
+      return false;
+    }
+
+    /** Applies any width, float narrowing, or closed-enum rule when writing {@code val}. */
+    default Optional<FieldValidation> applyScalarRule(Expr<?> val, BoolExpr guard) {
+      return Optional.empty();
+    }
+
+    /**
+     * Condition under which a rejected container entry may succeed at runtime. Presence depends
+     * only on the field, not on {@code val}.
+     */
+    default Optional<BoolExpr> unverifiedContainerEntry(Expr<?> val) {
+      return Optional.empty();
     }
   }
 }
