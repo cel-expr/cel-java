@@ -41,6 +41,7 @@ java_library(
         "//common:container",
         "//common:options",
         "//common/annotations",
+        "//common/internal:cel_descriptor_pools",
         "//common/internal:env_visitor",
         "//common/types:cel_proto_types",
         "//common/types:type_providers",
