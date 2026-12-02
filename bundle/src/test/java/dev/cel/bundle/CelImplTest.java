@@ -198,6 +198,16 @@ public final class CelImplTest {
           .build();
 
   @Test
+  public void getDescriptorPool_findsRegisteredMessageType() {
+    Cel cel = plannerCelBuilderWithMacros().addMessageTypes(TestAllTypes.getDescriptor()).build();
+
+    Optional<Descriptor> descriptor =
+        cel.getDescriptorPool().findDescriptor(TestAllTypes.getDescriptor().getFullName());
+
+    assertThat(descriptor).hasValue(TestAllTypes.getDescriptor());
+  }
+
+  @Test
   public void build_badFileDescriptorSet() {
     IllegalArgumentException e =
         Assert.assertThrows(

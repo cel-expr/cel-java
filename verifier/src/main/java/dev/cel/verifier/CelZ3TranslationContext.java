@@ -21,6 +21,8 @@ import com.microsoft.z3.BoolExpr;
 import com.microsoft.z3.Context;
 import com.microsoft.z3.Expr;
 import com.microsoft.z3.Model;
+import dev.cel.common.CelAbstractSyntaxTree;
+import dev.cel.common.ast.CelExpr.ExprKind;
 import dev.cel.common.types.CelType;
 import dev.cel.common.types.SimpleType;
 import java.util.ArrayList;
@@ -102,6 +104,13 @@ final class CelZ3TranslationContext {
     return inputVariableTypes.getOrDefault(value, SimpleType.DYN);
   }
 
+  /** Returns a constant's type, or an input variable's declared type, or else dyn. */
+  CelType guaranteedType(TranslatedValue val, CelAbstractSyntaxTree ast) {
+    return val.isLiteral(ExprKind.Kind.CONSTANT)
+        ? val.staticType(ast)
+        : guaranteedType(val.z3Expr());
+  }
+
   /**
    * Whether {@code val} is a map with more keys than the unroll limit, beyond which its presence is
    * not linked to its keys.
@@ -120,12 +129,13 @@ final class CelZ3TranslationContext {
    * and returns the term to use for {@code condition}, so that it can be told apart in a taint.
    */
   BoolExpr recordApproximation(String description, BoolExpr condition) {
-    BoolExpr term = condition;
-    if (condition.isTrue()) {
-      // A literal `true` is shared by every other unconditional approximation.
-      term = (BoolExpr) ctx.mkFreshConst("!approx", ctx.getBoolSort());
-      constraints.add(term);
+    if (condition.isFalse()) {
+      return condition;
     }
+    // Bind every condition to a fresh constant so terms never alias subexpressions or
+    // get flipped under negation when checking individual approximation sources.
+    BoolExpr term = (BoolExpr) ctx.mkFreshConst("!approx", ctx.getBoolSort());
+    constraints.add(ctx.mkEq(term, condition));
     approximationTerms.computeIfAbsent(description, k -> new ArrayList<>()).add(term);
     return term;
   }

@@ -36,6 +36,7 @@ import dev.cel.common.CelSource;
 import dev.cel.common.CelValidationResult;
 import dev.cel.common.CelVarDecl;
 import dev.cel.common.annotations.Internal;
+import dev.cel.common.internal.CelDescriptorPool;
 import dev.cel.common.internal.EnvVisitable;
 import dev.cel.common.internal.EnvVisitor;
 import dev.cel.common.types.CelProtoTypes;
@@ -79,6 +80,11 @@ public final class CelCompilerImpl implements CelCompiler, EnvVisitable {
   @Override
   public CelTypeProvider getTypeProvider() {
     return checker.getTypeProvider();
+  }
+
+  @Override
+  public CelDescriptorPool getDescriptorPool() {
+    return checker.getDescriptorPool();
   }
 
   @Override

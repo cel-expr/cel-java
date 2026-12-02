@@ -18,6 +18,7 @@ import static com.google.common.collect.ImmutableList.toImmutableList;
 
 import com.google.auto.value.AutoValue;
 import com.google.common.collect.ImmutableList;
+import com.google.common.collect.ImmutableSet;
 import com.google.common.collect.ObjectArrays;
 import com.google.common.math.DoubleMath;
 import com.google.common.primitives.UnsignedLongs;
@@ -32,6 +33,7 @@ import com.microsoft.z3.DatatypeSort;
 import com.microsoft.z3.Expr;
 import com.microsoft.z3.FPExpr;
 import com.microsoft.z3.FPNum;
+import com.microsoft.z3.FPSort;
 import com.microsoft.z3.FuncDecl;
 import com.microsoft.z3.IntExpr;
 import com.microsoft.z3.IntNum;
@@ -46,6 +48,7 @@ import java.math.RoundingMode;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.Iterator;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -99,6 +102,10 @@ public final class CelZ3TypeSystem {
   private static final String CONS_STRING = "String";
   private static final String IS_STRING = "isString";
   private static final String GET_STRING = "getString";
+
+  private static final String CONS_TYPE = "CelType";
+  private static final String IS_TYPE = "isType";
+  private static final String GET_TYPE = "getType";
 
   private static final String CONS_BYTES = "Bytes";
   private static final String IS_BYTES = "isBytes";
@@ -155,8 +162,10 @@ public final class CelZ3TypeSystem {
   private static final String FUNC_MSG_PRESENCE = "msg_presence";
   private static final String FUNC_MSG_TYPE_NAME = "msg_type_name";
   private static final String FUNC_HAS_TRUNCATED_TYPE_CONSTRAINT = "!has_truncated_type_constraint";
+  private static final String FUNC_HAS_TRUNCATED_FIELD_RULE = "!has_truncated_field_rule";
   private static final String FUNC_TRUNCATE_DOUBLE = "!truncate_double";
   private static final String FUNC_HAS_FRACTION = "!has_fraction";
+  private static final String FUNC_NARROW_FLOAT = "!narrow_float";
 
   private final Context ctx;
   private final Map<FuncDeclKey, FuncDecl<?>> funcDeclCache;
@@ -168,6 +177,7 @@ public final class CelZ3TypeSystem {
   private final Constructor doubleCons;
   private final Constructor stringCons;
   private final Constructor bytesCons;
+  private final Constructor typeCons;
   private final Constructor timestampCons;
   private final Constructor durationCons;
   private final Constructor errorCons;
@@ -196,10 +206,20 @@ public final class CelZ3TypeSystem {
   private final FuncDecl msgPresenceFunc;
   private final FuncDecl msgTypeNameFunc;
   private final FuncDecl<?> hasTruncatedTypeConstraintFunc;
+  private final FuncDecl<?> hasTruncatedFieldRuleFunc;
   private final FuncDecl<IntSort> truncateDoubleFunc;
   private final FuncDecl<BoolSort> hasFractionFunc;
+  private final FuncDecl<FPSort> narrowFloatFunc;
   // Doubles whose truncation and fraction are still uninterpreted, in order of first use.
   private final Set<FPExpr> undefinedDoubles;
+  // Doubles whose float32 narrowing is still uninterpreted, mapped to when they are active.
+  private final Map<FPExpr, BoolExpr> undefinedFloats;
+  // Floats that already received one cheap point lemma before escalating to full fpa2bv.
+  private final Set<FPExpr> pointRefinedFloats;
+  // The names of the runtime types the environment declares.
+  private final ImmutableSet<String> typeNames;
+  // Valid values that preferKnownTypeNamesOver may still steer away from unknown type names.
+  private final Set<Expr<?>> unrestrictedTypeValues;
 
   private final boolean parameterizeUnknowns;
 
@@ -262,6 +282,10 @@ public final class CelZ3TypeSystem {
 
   Constructor bytesCons() {
     return bytesCons;
+  }
+
+  Constructor typeCons() {
+    return typeCons;
   }
 
   Constructor timestampCons() {
@@ -433,6 +457,21 @@ public final class CelZ3TypeSystem {
   /** Creates a CelValue containing a string. */
   public Expr<?> mkString(String val) {
     return ctx.mkApp(stringCons.ConstructorDecl(), ctx.mkString(val));
+  }
+
+  /** Creates a CelValue for the type named {@code name}. */
+  public Expr<?> mkType(String name) {
+    return wrapType(ctx.mkString(name));
+  }
+
+  /** Wraps a Z3 string type name into a CelValue type. */
+  public Expr<?> wrapType(Expr<?> name) {
+    return ctx.mkApp(typeCons.ConstructorDecl(), name);
+  }
+
+  /** Checks if the given CelValue is a type. */
+  public BoolExpr isType(Expr<?> val) {
+    return (BoolExpr) ctx.mkApp(typeCons.getTesterDecl(), val);
   }
 
   /** Creates a CelValue containing bytes. */
@@ -783,6 +822,11 @@ public final class CelZ3TypeSystem {
     return (BoolExpr) ctx.mkApp(hasTruncatedTypeConstraintFunc, val);
   }
 
+  /** Whether {@code val} holds or embeds a selected field whose element rule was truncated. */
+  BoolExpr hasTruncatedFieldRule(Expr<?> val) {
+    return (BoolExpr) ctx.mkApp(hasTruncatedFieldRuleFunc, val);
+  }
+
   /** Checks if the given arithmetic expression overflows a 64-bit integer. */
   public BoolExpr checkIntOverflow(ArithExpr result) {
     return ctx.mkOr(
@@ -822,6 +866,7 @@ public final class CelZ3TypeSystem {
    * <p>Values of other kinds always qualify.
    */
   BoolExpr isValidScalar(Expr<?> val) {
+    unrestrictedTypeValues.add(val);
     FPExpr d = getDouble(val);
     return CelZ3Exprs.mkAndFlattened(
         ctx,
@@ -982,6 +1027,17 @@ public final class CelZ3TypeSystem {
         ctx.mkITE(ctx.mkFPIsZero(d), ctx.mkInt(0), applyUndefined(truncateDoubleFunc, d));
   }
 
+  /** Returns {@code d} narrowed to single precision and widened back to double. */
+  FPExpr narrowToFloat(BoolExpr guard, FPExpr d) {
+    Expr<?> simplified = d.simplify();
+    if (simplified instanceof FPNum) {
+      FPNum fp = (FPNum) simplified;
+      return fp.isNaN() ? ctx.mkFPNaN(ctx.mkFPSortDouble()) : mkFpDouble((float) toJavaDouble(fp));
+    }
+    undefinedFloats.merge(d, guard, (a, b) -> CelZ3Exprs.mkOrFlattened(ctx, a, b));
+    return (FPExpr) ctx.mkApp(narrowFloatFunc, d);
+  }
+
   /** Returns exact definitions for the tracked doubles whose values {@code model} gets wrong. */
   ImmutableList<BoolExpr> defineDoublesContradictedBy(Model model) {
     ImmutableList.Builder<BoolExpr> definitions = ImmutableList.builder();
@@ -1003,7 +1059,53 @@ public final class CelZ3TypeSystem {
         definitions.add(defineDouble(d));
       }
     }
+    for (Iterator<Map.Entry<FPExpr, BoolExpr>> it = undefinedFloats.entrySet().iterator();
+        it.hasNext(); ) {
+      Map.Entry<FPExpr, BoolExpr> entry = it.next();
+      if (!model.evaluate(entry.getValue(), /* completion= */ true).isTrue()) {
+        continue;
+      }
+      FPExpr d = entry.getKey();
+      double value = toJavaDouble((FPNum) model.evaluate(d, /* completion= */ true));
+      double actual =
+          toJavaDouble(
+              (FPNum) model.evaluate(ctx.mkApp(narrowFloatFunc, d), /* completion= */ true));
+      if (Double.doubleToLongBits((float) value) != Double.doubleToLongBits(actual)) {
+        if (pointRefinedFloats.add(d)) {
+          definitions.add(defineFloatAtValue(d, value));
+        } else {
+          it.remove();
+          definitions.add(defineFloatNarrowing(d));
+        }
+        // Define one float at a time so multi-element sequences only bit-blast the active slot.
+        break;
+      }
+    }
     return definitions.build();
+  }
+
+  /**
+   * Returns assumptions that the valid values {@code model} makes types of unknown names (bogus in
+   * a witness) have known names instead. They only pick a better model: constraining every value
+   * eagerly slows the solver down a lot, and an unknown name may still be real.
+   */
+  ImmutableList<BoolExpr> preferKnownTypeNamesOver(Model model) {
+    ImmutableList.Builder<BoolExpr> constraints = ImmutableList.builder();
+    for (Iterator<Expr<?>> it = unrestrictedTypeValues.iterator(); it.hasNext(); ) {
+      Expr<?> val = it.next();
+      Expr<?> value = model.evaluate(val, /* completion= */ true);
+      if (value.getFuncDecl().equals(typeCons.ConstructorDecl())
+          && !typeNames.contains(value.getArgs()[0].getString())) {
+        it.remove();
+        Expr<?> name = ctx.mkApp(typeCons.getAccessorDecls()[0], val);
+        constraints.add(
+            ctx.mkOr(
+                typeNames.stream()
+                    .map(n -> ctx.mkEq(name, ctx.mkString(n)))
+                    .toArray(BoolExpr[]::new)));
+      }
+    }
+    return constraints.build();
   }
 
   /** Converts a Z3 double to the Java double with the same IEEE 754 bits (or NaN). */
@@ -1037,6 +1139,22 @@ public final class CelZ3TypeSystem {
         ctx.mkAnd(
             ctx.mkEq(ctx.mkApp(truncateDoubleFunc, d), truncated),
             ctx.mkEq(ctx.mkApp(hasFractionFunc, d), hasFraction)));
+  }
+
+  private BoolExpr defineFloatAtValue(FPExpr d, double value) {
+    BoolExpr matches = Double.isNaN(value) ? ctx.mkFPIsNaN(d) : ctx.mkEq(d, mkFpDouble(value));
+    FPExpr narrowed =
+        Double.isNaN(value) ? ctx.mkFPNaN(ctx.mkFPSortDouble()) : mkFpDouble((float) value);
+    return ctx.mkImplies(matches, ctx.mkEq(ctx.mkApp(narrowFloatFunc, d), narrowed));
+  }
+
+  private BoolExpr defineFloatNarrowing(FPExpr d) {
+    FPExpr narrowed =
+        ctx.mkFPToFP(
+            ctx.mkFPRoundNearestTiesToEven(),
+            ctx.mkFPToFP(ctx.mkFPRoundNearestTiesToEven(), d, ctx.mkFPSortSingle()),
+            ctx.mkFPSortDouble());
+    return ctx.mkEq(ctx.mkApp(narrowFloatFunc, d), narrowed);
   }
 
   // False for NaN and infinities.
@@ -1082,7 +1200,7 @@ public final class CelZ3TypeSystem {
     }
   }
 
-  CelZ3TypeSystem(Context ctx, boolean parameterizeUnknowns) {
+  CelZ3TypeSystem(Context ctx, boolean parameterizeUnknowns, ImmutableSet<String> typeNames) {
     this.ctx = ctx;
     this.funcDeclCache = new HashMap<>();
     this.boolCons =
@@ -1113,6 +1231,9 @@ public final class CelZ3TypeSystem {
     this.bytesCons =
         ctx.mkConstructor(
             CONS_BYTES, IS_BYTES, new String[] {GET_BYTES}, new Sort[] {ctx.getStringSort()}, null);
+    this.typeCons =
+        ctx.mkConstructor(
+            CONS_TYPE, IS_TYPE, new String[] {GET_TYPE}, new Sort[] {ctx.getStringSort()}, null);
     this.timestampCons =
         ctx.mkConstructor(
             CONS_TIMESTAMP,
@@ -1173,6 +1294,7 @@ public final class CelZ3TypeSystem {
               this.doubleCons,
               this.stringCons,
               this.bytesCons,
+              this.typeCons,
               this.timestampCons,
               this.durationCons,
               this.errorCons,
@@ -1226,11 +1348,20 @@ public final class CelZ3TypeSystem {
     this.hasTruncatedTypeConstraintFunc =
         ctx.mkFuncDecl(
             FUNC_HAS_TRUNCATED_TYPE_CONSTRAINT, new Sort[] {this.celValueSort}, ctx.getBoolSort());
+    this.hasTruncatedFieldRuleFunc =
+        ctx.mkFuncDecl(
+            FUNC_HAS_TRUNCATED_FIELD_RULE, new Sort[] {this.celValueSort}, ctx.getBoolSort());
     this.truncateDoubleFunc =
         ctx.mkFuncDecl(FUNC_TRUNCATE_DOUBLE, ctx.mkFPSortDouble(), ctx.getIntSort());
     this.hasFractionFunc =
         ctx.mkFuncDecl(FUNC_HAS_FRACTION, ctx.mkFPSortDouble(), ctx.getBoolSort());
+    this.narrowFloatFunc =
+        ctx.mkFuncDecl(FUNC_NARROW_FLOAT, ctx.mkFPSortDouble(), ctx.mkFPSortDouble());
     this.undefinedDoubles = new LinkedHashSet<>();
+    this.undefinedFloats = new LinkedHashMap<>();
+    this.pointRefinedFloats = new LinkedHashSet<>();
+    this.typeNames = typeNames;
+    this.unrestrictedTypeValues = new LinkedHashSet<>();
     this.parameterizeUnknowns = parameterizeUnknowns;
   }
 }
