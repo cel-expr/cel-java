@@ -16,12 +16,16 @@ package dev.cel.checker;
 
 import static com.google.common.truth.Truth.assertThat;
 
+import com.google.protobuf.Descriptors.Descriptor;
 import dev.cel.common.CelFunctionDecl;
 import dev.cel.common.CelOverloadDecl;
 import dev.cel.common.types.SimpleType;
+import dev.cel.compiler.CelCompiler;
 import dev.cel.compiler.CelCompilerBuilder;
 import dev.cel.compiler.CelCompilerFactory;
 import dev.cel.compiler.CelCompilerImpl;
+import dev.cel.expr.conformance.proto3.TestAllTypes;
+import java.util.Optional;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.junit.runners.JUnit4;
@@ -41,5 +45,18 @@ public class CelCompilerImplTest {
         (CelCompilerImpl.Builder) celCompiler.toCompilerBuilder();
 
     assertThat(newCompilerBuilder).isNotEqualTo(celCompilerBuilder);
+  }
+
+  @Test
+  public void getDescriptorPool_delegatesToChecker() {
+    CelCompiler celCompiler =
+        CelCompilerFactory.standardCelCompilerBuilder()
+            .addMessageTypes(TestAllTypes.getDescriptor())
+            .build();
+
+    Optional<Descriptor> descriptor =
+        celCompiler.getDescriptorPool().findDescriptor(TestAllTypes.getDescriptor().getFullName());
+
+    assertThat(descriptor).hasValue(TestAllTypes.getDescriptor());
   }
 }

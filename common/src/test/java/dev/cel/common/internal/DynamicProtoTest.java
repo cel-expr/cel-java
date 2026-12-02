@@ -23,6 +23,10 @@ import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableSet;
 import com.google.common.io.Resources;
 import com.google.protobuf.Any;
+import com.google.protobuf.ByteString;
+import com.google.protobuf.DescriptorProtos.DescriptorProto;
+import com.google.protobuf.DescriptorProtos.FieldDescriptorProto;
+import com.google.protobuf.DescriptorProtos.FileDescriptorProto;
 import com.google.protobuf.DescriptorProtos.FileDescriptorSet;
 import com.google.protobuf.Descriptors.Descriptor;
 import com.google.protobuf.Descriptors.FieldDescriptor;
@@ -159,6 +163,48 @@ public final class DynamicProtoTest {
     TextFormat.merge(readFile("value.textproto"), anyValue);
     anyValue.setTypeUrl("google.api.expr.Value");
     assertThrows(InvalidProtocolBufferException.class, () -> dynamicProto.unpack(anyValue.build()));
+  }
+
+  @Test
+  public void unpack_malformedWireBytes_throwsInvalidProtocolBufferException() {
+    DynamicProto dynamicProto = DynamicProto.create(DefaultMessageFactory.INSTANCE);
+    Any malformed =
+        Any.newBuilder()
+            .setTypeUrl("type.googleapis.com/google.protobuf.Struct")
+            .setValue(ByteString.copyFrom(new byte[] {0x08}))
+            .build();
+
+    assertThrows(InvalidProtocolBufferException.class, () -> dynamicProto.unpack(malformed));
+    assertThat(dynamicProto.maybeUnpackAny(malformed)).isEmpty();
+  }
+
+  @Test
+  public void unpack_missingRequiredField_throwsInvalidProtocolBufferException() throws Exception {
+    FileDescriptor file =
+        FileDescriptor.buildFrom(
+            FileDescriptorProto.newBuilder()
+                .setName("req.proto")
+                .setPackage("test")
+                .addMessageType(
+                    DescriptorProto.newBuilder()
+                        .setName("Req")
+                        .addField(
+                            FieldDescriptorProto.newBuilder()
+                                .setName("id")
+                                .setNumber(1)
+                                .setLabel(FieldDescriptorProto.Label.LABEL_REQUIRED)
+                                .setType(FieldDescriptorProto.Type.TYPE_INT32)))
+                .build(),
+            new FileDescriptor[0]);
+    DynamicProto dynamicProto =
+        DynamicProto.create(
+            DefaultMessageFactory.create(
+                DefaultDescriptorPool.create(
+                    CelDescriptorUtil.getAllDescriptorsFromFileDescriptor(file))));
+    Any missingRequired = Any.newBuilder().setTypeUrl("type.googleapis.com/test.Req").build();
+
+    assertThrows(InvalidProtocolBufferException.class, () -> dynamicProto.unpack(missingRequired));
+    assertThat(dynamicProto.maybeUnpackAny(missingRequired)).isEmpty();
   }
 
   @Test

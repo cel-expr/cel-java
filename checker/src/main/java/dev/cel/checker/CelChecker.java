@@ -17,6 +17,7 @@ package dev.cel.checker;
 import com.google.errorprone.annotations.Immutable;
 import dev.cel.common.CelAbstractSyntaxTree;
 import dev.cel.common.CelValidationResult;
+import dev.cel.common.internal.CelDescriptorPool;
 import dev.cel.common.types.CelTypeProvider;
 
 /** Public interface for type-checking parsed CEL expressions. */
@@ -32,6 +33,13 @@ public interface CelChecker {
 
   /** Returns the underlying type provider. */
   CelTypeProvider getTypeProvider();
+
+  /**
+   * Returns the descriptor pool built from the protobuf file and message types registered on this
+   * checker (and the well-known types). Types supplied only through a custom {@link
+   * CelTypeProvider} are not included.
+   */
+  CelDescriptorPool getDescriptorPool();
 
   CelCheckerBuilder toCheckerBuilder();
 }
