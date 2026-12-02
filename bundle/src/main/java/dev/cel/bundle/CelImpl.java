@@ -38,6 +38,7 @@ import dev.cel.common.CelOptions;
 import dev.cel.common.CelSource;
 import dev.cel.common.CelValidationResult;
 import dev.cel.common.CelVarDecl;
+import dev.cel.common.internal.CelDescriptorPool;
 import dev.cel.common.internal.EnvVisitable;
 import dev.cel.common.internal.EnvVisitor;
 import dev.cel.common.internal.FileDescriptorSetConverter;
@@ -94,6 +95,11 @@ final class CelImpl implements Cel, EnvVisitable {
   @Override
   public CelTypeProvider getTypeProvider() {
     return compiler.get().getTypeProvider();
+  }
+
+  @Override
+  public CelDescriptorPool getDescriptorPool() {
+    return compiler.get().getDescriptorPool();
   }
 
   @Override

@@ -33,6 +33,7 @@ import com.google.protobuf.Descriptors.FileDescriptor;
 import dev.cel.common.CelAbstractSyntaxTree;
 import dev.cel.common.CelContainer;
 import dev.cel.common.CelDescriptorUtil;
+import dev.cel.common.CelDescriptors;
 import dev.cel.common.CelFunctionDecl;
 import dev.cel.common.CelIssue;
 import dev.cel.common.CelOptions;
@@ -42,6 +43,8 @@ import dev.cel.common.CelSourceLocation;
 import dev.cel.common.CelValidationResult;
 import dev.cel.common.CelVarDecl;
 import dev.cel.common.annotations.Internal;
+import dev.cel.common.internal.CelDescriptorPool;
+import dev.cel.common.internal.DefaultDescriptorPool;
 import dev.cel.common.internal.EnvVisitable;
 import dev.cel.common.internal.EnvVisitor;
 import dev.cel.common.internal.Errors;
@@ -87,6 +90,7 @@ public final class CelCheckerLegacyImpl implements CelChecker, EnvVisitable {
 
   private final ImmutableSet<FileDescriptor> fileDescriptors;
   private final ImmutableSet<ProtoTypeMask> protoTypeMasks;
+  private final CelDescriptorPool descriptorPool;
 
   @Override
   public CelValidationResult check(CelAbstractSyntaxTree ast) {
@@ -108,6 +112,11 @@ public final class CelCheckerLegacyImpl implements CelChecker, EnvVisitable {
   @Override
   public CelTypeProvider getTypeProvider() {
     return this.celTypeProvider;
+  }
+
+  @Override
+  public CelDescriptorPool getDescriptorPool() {
+    return descriptorPool;
   }
 
   @Override
@@ -434,10 +443,12 @@ public final class CelCheckerLegacyImpl implements CelChecker, EnvVisitable {
                 .build();
       }
 
+      CelDescriptors celDescriptors =
+          CelDescriptorUtil.getAllDescriptorsFromFileDescriptor(fileTypeSet);
       CelTypeProvider messageTypeProvider =
           ProtoMessageTypeProvider.newBuilder()
               .setAllowJsonFieldNames(celOptions.enableJsonFieldNames())
-              .addFileDescriptors(fileTypeSet)
+              .setCelDescriptors(celDescriptors)
               .build();
 
       if (celTypeProvider != null && fileTypeSet.isEmpty()) {
@@ -481,7 +492,8 @@ public final class CelCheckerLegacyImpl implements CelChecker, EnvVisitable {
           standardDeclarations,
           checkerLibraries,
           fileTypeSet,
-          protoTypeMaskSet);
+          protoTypeMaskSet,
+          DefaultDescriptorPool.create(celDescriptors));
     }
 
     private Builder() {
@@ -508,7 +520,8 @@ public final class CelCheckerLegacyImpl implements CelChecker, EnvVisitable {
       @Nullable CelStandardDeclarations overriddenStandardDeclarations,
       ImmutableSet<CelCheckerLibrary> checkerLibraries,
       ImmutableSet<FileDescriptor> fileDescriptors,
-      ImmutableSet<ProtoTypeMask> protoTypeMasks) {
+      ImmutableSet<ProtoTypeMask> protoTypeMasks,
+      CelDescriptorPool descriptorPool) {
 
     this.celOptions = celOptions;
     this.container = container;
@@ -522,6 +535,7 @@ public final class CelCheckerLegacyImpl implements CelChecker, EnvVisitable {
     this.checkerLibraries = checkerLibraries;
     this.fileDescriptors = fileDescriptors;
     this.protoTypeMasks = protoTypeMasks;
+    this.descriptorPool = descriptorPool;
   }
 
   private static ImmutableList<CelIssue> errorsToIssues(Errors errors) {

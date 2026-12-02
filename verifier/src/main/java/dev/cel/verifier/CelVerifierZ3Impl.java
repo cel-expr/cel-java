@@ -38,6 +38,7 @@ import dev.cel.runtime.CelEvaluationException;
 import dev.cel.verifier.axioms.CelZ3FunctionAxiom;
 import dev.cel.verifier.axioms.CelZ3StandardAxioms;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
@@ -189,7 +190,11 @@ final class CelVerifierZ3Impl implements CelVerifier {
               tvB.isApproximate(),
               translator.recordApproximation(
                   "unknown results, which are compared only by their origin",
-                  ctx.mkAnd(tvA.isZ3Unknown(), tvB.isZ3Unknown())));
+                  ctx.mkAnd(
+                      tvA.isZ3Unknown(),
+                      tvB.isZ3Unknown(),
+                      ctx.mkNot(tvA.isApproximate()),
+                      ctx.mkNot(tvB.isApproximate()))));
 
       // Divergent parameterized unknowns are caught by Pass 2; identical ones mean the ASTs are
       // alpha-equivalent, so there's no unmodeled result to look for.
@@ -436,19 +441,31 @@ final class CelVerifierZ3Impl implements CelVerifier {
     solver.push();
     solver.add(assertions);
     Status status = solver.check();
-    // Each round defines at least one more double, so this terminates. Each round gets the full
-    // timeout; the rounds are bounded by the doubles in int/double comparisons.
+    List<BoolExpr> preferences = new ArrayList<>();
+    // Each round defines at least one more double or prefers one more type value's name, so this
+    // terminates. Each round gets the full timeout; the rounds are bounded by the doubles in
+    // int/double comparisons and the values that may be types.
     while (status == Status.SATISFIABLE) {
-      ImmutableList<BoolExpr> definitions =
-          typeSystem.defineDoublesContradictedBy(solver.getModel());
+      Model model = solver.getModel();
+      ImmutableList<BoolExpr> definitions = typeSystem.defineDoublesContradictedBy(model);
       if (definitions.isEmpty()) {
-        break;
+        ImmutableList<BoolExpr> moreKnownNames = typeSystem.preferKnownTypeNamesOver(model);
+        if (moreKnownNames.isEmpty()) {
+          break;
+        }
+        preferences.addAll(moreKnownNames);
+      } else {
+        solver.pop();
+        solver.add(definitions.toArray(new BoolExpr[0]));
+        solver.push();
+        solver.add(assertions);
       }
-      solver.pop();
-      solver.add(definitions.toArray(new BoolExpr[0]));
-      solver.push();
-      solver.add(assertions);
-      status = solver.check();
+      status = solver.check(preferences.toArray(new BoolExpr[0]));
+      if (status != Status.SATISFIABLE && !preferences.isEmpty()) {
+        // No model avoids the unknown names, so they may well be real.
+        preferences.clear();
+        status = solver.check();
+      }
     }
     if (status == Status.UNSATISFIABLE) {
       solver.pop();
@@ -481,6 +498,7 @@ final class CelVerifierZ3Impl implements CelVerifier {
         unknownIdentifiers,
         functionRegistry,
         cel.getTypeProvider(),
+        cel.getDescriptorPool(),
         parameterizeUnknowns);
   }
 

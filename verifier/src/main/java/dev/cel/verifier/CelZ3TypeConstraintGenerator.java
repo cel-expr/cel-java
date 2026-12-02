@@ -24,6 +24,7 @@ import com.microsoft.z3.SeqExpr;
 import dev.cel.common.CelAbstractSyntaxTree;
 import dev.cel.common.types.CelKind;
 import dev.cel.common.types.CelType;
+import dev.cel.common.types.EnumType;
 import dev.cel.common.types.ListType;
 import dev.cel.common.types.MapType;
 import dev.cel.common.types.NullableType;
@@ -75,6 +76,13 @@ final class CelZ3TypeConstraintGenerator {
       IntExpr unwrapped = typeSystem.getInt(val);
       return ctx.mkAnd(typeSystem.isInt(val), ctx.mkNot(typeSystem.checkIntOverflow(unwrapped)));
     }
+    if (type instanceof EnumType) {
+      IntExpr unwrapped = typeSystem.getInt(val);
+      return ctx.mkAnd(
+          typeSystem.isInt(val),
+          ctx.mkGe(unwrapped, ctx.mkInt(Integer.MIN_VALUE)),
+          ctx.mkLe(unwrapped, ctx.mkInt(Integer.MAX_VALUE)));
+    }
     if (type.equals(SimpleType.UINT)) {
       IntExpr unwrapped = typeSystem.getUint(val);
       return ctx.mkAnd(typeSystem.isUint(val), ctx.mkNot(typeSystem.checkUintOverflow(unwrapped)));
@@ -103,8 +111,14 @@ final class CelZ3TypeConstraintGenerator {
       return ctx.mkAnd(
           typeSystem.isDuration(val), ctx.mkNot(typeSystem.checkDurationOverflow(nanos)));
     }
-    if (type.equals(SimpleType.DYN) || type.equals(SimpleType.ANY)) {
+    if (type.equals(SimpleType.DYN)) {
       return typeSystem.isValidScalar(val);
+    }
+    if (type.equals(SimpleType.ANY)) {
+      return ctx.mkAnd(
+          typeSystem.isValidScalar(val),
+          ctx.mkNot(typeSystem.isType(val)),
+          ctx.mkNot(typeSystem.isOptional(val)));
     }
 
     if (type instanceof ListType) {
@@ -121,9 +135,9 @@ final class CelZ3TypeConstraintGenerator {
 
       List<BoolExpr> boundsAndTypes = new ArrayList<>();
       boundsAndTypes.add(isList);
-      // Elements beyond the limit are unconstrained. That only matters if elemType is known: dyn
-      // elements past it are treated like values nested in a dyn value.
-      if (CelZ3OperatorTranslator.isStaticallyKnown(elemType)) {
+      // Elements beyond the limit are unconstrained. That only matters if elemType carries a
+      // constraint: dyn elements past it are treated like values nested in a dyn value.
+      if (hasTypeConstraint(elemType)) {
         boundsAndTypes.add(
             ctx.mkImplies(
                 ctx.mkGt(length, ctx.mkInt(comprehensionUnrollLimit)),
@@ -161,10 +175,9 @@ final class CelZ3TypeConstraintGenerator {
       List<BoolExpr> boundsAndTypes = new ArrayList<>();
       boundsAndTypes.add(isMap);
       boundsAndTypes.add(getBoundedMapBijection(mapPresence, seq, (ArithExpr) length));
-      // Entries beyond the limit are unconstrained, which matters if keyType or valType is known
-      // (dyn entries past it are treated like values nested in a dyn value).
-      if (CelZ3OperatorTranslator.isStaticallyKnown(keyType)
-          || CelZ3OperatorTranslator.isStaticallyKnown(valType)) {
+      // Entries beyond the limit are unconstrained, which matters if keyType or valType carries a
+      // constraint (dyn entries past it are treated like values nested in a dyn value).
+      if (hasTypeConstraint(keyType) || hasTypeConstraint(valType)) {
         boundsAndTypes.add(
             ctx.mkImplies(
                 ctx.mkGt(length, ctx.mkInt(comprehensionUnrollLimit)),
@@ -193,6 +206,9 @@ final class CelZ3TypeConstraintGenerator {
       }
 
       return CelZ3Exprs.mkAndFlattened(ctx, boundsAndTypes);
+    }
+    if (type.kind() == CelKind.TYPE) {
+      return ctx.mkAnd(typeSystem.isType(val), typeSystem.isValidScalar(val));
     }
     if (type.kind() == CelKind.STRUCT) {
       return ctx.mkAnd(
@@ -229,6 +245,10 @@ final class CelZ3TypeConstraintGenerator {
     }
     constraints.add(ctx.mkImplies(isNotTruncated, ctx.mkEq(mapPresence, seqMap)));
     return CelZ3Exprs.mkAndFlattened(ctx, constraints);
+  }
+
+  private static boolean hasTypeConstraint(CelType type) {
+    return CelZ3OperatorTranslator.isStaticallyKnown(type) || type.equals(SimpleType.ANY);
   }
 
   CelZ3TypeConstraintGenerator(
