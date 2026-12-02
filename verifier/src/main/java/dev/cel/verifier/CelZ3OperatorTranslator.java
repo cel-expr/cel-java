@@ -14,6 +14,7 @@
 
 package dev.cel.verifier;
 
+import static com.google.common.base.Preconditions.checkArgument;
 import static com.google.common.collect.ImmutableList.toImmutableList;
 
 import com.google.common.collect.ImmutableList;
@@ -73,33 +74,29 @@ final class CelZ3OperatorTranslator {
     if (overloadIds.equals(ImmutableList.of("optional_orValue_value"))) {
       return Optional.of(translateOptionalOr(functionName, args, ast, /* unwrap= */ true));
     }
+    CelFunctionDecl decl = functionRegistry.getDeclaration(functionName).orElse(null);
+    // A candidate overload without an axiom (e.g. a custom overload of a standard operator) is
+    // treated as an uninterpreted call, rather than falling through to the type-mismatch error.
+    if (decl != null
+        && overloadIds.stream().anyMatch(id -> !functionRegistry.getTranslator(id).isPresent())) {
+      return Optional.empty();
+    }
+
     Optional<Operator> opOpt = Operator.findReverse(functionName);
+    Optional<TranslatedValue> operatorResult =
+        opOpt.flatMap(op -> translateOperatorCall(op, args, ast));
+    if (decl == null) {
+      return operatorResult;
+    }
+
     ImmutableList<Expr<?>> z3Args =
         args.stream().map(TranslatedValue::z3Expr).collect(toImmutableList());
     ImmutableList<BoolExpr> argApproximations =
         args.stream().map(TranslatedValue::isApproximate).collect(toImmutableList());
-
     TranslatedValue resultChain =
-        opOpt
-            .map(op -> translateOperatorCall(op, args, ast))
-            .orElseGet(() ->
-                TranslatedValue.propagateStrict(
-                    ctx, typeSystem, functionName, typeSystem.mkError(), args));
-
-    CelReference reference = ast.getReferenceMap().get(exprId);
-    CelFunctionDecl decl = functionRegistry.getDeclaration(functionName).orElse(null);
-
-    if (decl == null) {
-      return opOpt.isPresent() ? Optional.of(resultChain) : Optional.empty();
-    }
-
-    // A candidate overload without an axiom (e.g. a custom overload of a standard operator) is
-    // treated as an uninterpreted call, rather than falling through to the type-mismatch error.
-    if (reference != null
-        && reference.overloadIds().stream()
-            .anyMatch(id -> !functionRegistry.getTranslator(id).isPresent())) {
-      return Optional.empty();
-    }
+        operatorResult.orElseGet(() ->
+            TranslatedValue.propagateStrict(
+                ctx, typeSystem, functionName, typeSystem.mkError(), args));
 
     boolean matchedAny = false;
     Expr<?> currentZ3Result = resultChain.z3Expr();
@@ -108,10 +105,8 @@ final class CelZ3OperatorTranslator {
     // we should actually process the overloads in reverse order to build the ITE chain.
     for (CelOverloadDecl overload : decl.overloads().asList().reverse()) {
       // Bypasses the SMT ITE soup for cases where we know the exact function call signature.
-      if (reference != null && !reference.overloadIds().isEmpty()) {
-        if (!reference.overloadIds().contains(overload.overloadId())) {
-          continue;
-        }
+      if (!overloadIds.contains(overload.overloadId())) {
+        continue;
       }
 
       if (overload.parameterTypes().size() != args.size()) {
@@ -119,10 +114,7 @@ final class CelZ3OperatorTranslator {
       }
 
       CelZ3OverloadTranslator translator =
-          functionRegistry.getTranslator(overload.overloadId()).orElse(null);
-      if (translator == null) {
-        continue;
-      }
+          functionRegistry.getTranslator(overload.overloadId()).get();
 
       Optional<CelZ3OverloadResult> evaluatedResultOpt =
           translator.translate(ctx, typeSystem, context::addConstraint, z3Args, argApproximations);
@@ -151,7 +143,7 @@ final class CelZ3OperatorTranslator {
     }
 
     if (!matchedAny) {
-      return opOpt.isPresent() ? Optional.of(resultChain) : Optional.empty();
+      return operatorResult;
     }
 
     Operator op = opOpt.orElse(null);
@@ -325,60 +317,44 @@ final class CelZ3OperatorTranslator {
     }
   }
 
-  private TranslatedValue translateOperatorCall(
+  private Optional<TranslatedValue> translateOperatorCall(
       Operator op, List<TranslatedValue> args, CelAbstractSyntaxTree ast) {
     switch (op) {
-      case NEGATE:
+      case LOGICAL_AND:
+      case LOGICAL_OR:
+        checkArgument(
+            args.size() >= 2,
+            "Malformed AST: operator %s expects at least 2 arguments, got %s",
+            op,
+            args.size());
+        return Optional.of(translateLogicalAndOr(args, /* isAnd= */ op == Operator.LOGICAL_AND));
       case LOGICAL_NOT:
+        checkArity(op, args, 1);
+        return Optional.of(translateLogicalNot(args, ast));
       case NOT_STRICTLY_FALSE:
       case OLD_NOT_STRICTLY_FALSE:
-        if (args.size() != 1) {
-          throw new IllegalArgumentException(
-              String.format(
-                  "Malformed AST: operator %s expects 1 argument, got %d", op, args.size()));
-        }
-        break;
-      case CONDITIONAL:
-        if (args.size() != 3) {
-          throw new IllegalArgumentException(
-              String.format(
-                  "Malformed AST: operator %s expects 3 arguments, got %d", op, args.size()));
-        }
-        break;
-      case LOGICAL_AND:
-      case LOGICAL_OR:
-        if (args.size() < 2) {
-          throw new IllegalArgumentException(
-              String.format(
-                  "Malformed AST: operator %s expects at least 2 arguments, got %d",
-                  op, args.size()));
-        }
-        break;
-      default:
-        // All other supported ops are binary (e.g. EQUALS, LESS, ADD, IN)
-        if (args.size() != 2) {
-          throw new IllegalArgumentException(
-              String.format(
-                  "Malformed AST: operator %s expects 2 arguments, got %d", op, args.size()));
-        }
-        break;
-    }
-
-    switch (op) {
-      case LOGICAL_AND:
-        return translateLogicalAndOr(args, true);
-      case LOGICAL_OR:
-        return translateLogicalAndOr(args, false);
-      case LOGICAL_NOT:
-        return translateLogicalNot(args, ast);
-      case NEGATE:
-        return translateNegate(args.get(0), ast);
+        checkArity(op, args, 1);
+        return Optional.of(translateNotStrictlyFalse(args));
       case EQUALS:
-        return translateEquality(
-            args.get(0), args.get(1), ast, /* isEquals= */ true, /* shallow= */ false);
       case NOT_EQUALS:
-        return translateEquality(
-            args.get(0), args.get(1), ast, /* isEquals= */ false, /* shallow= */ false);
+        checkArity(op, args, 2);
+        return Optional.of(
+            translateEquality(
+                args.get(0),
+                args.get(1),
+                ast,
+                /* isEquals= */ op == Operator.EQUALS,
+                /* shallow= */ false));
+      case INDEX:
+      case OPTIONAL_INDEX:
+        checkArity(op, args, 2);
+        return Optional.of(translateIndex(args, ast, op));
+      case CONDITIONAL:
+        checkArity(op, args, 3);
+        return Optional.of(translateConditional(args, ast));
+      case NEGATE:
+        checkArity(op, args, 1);
+        return Optional.empty();
       case LESS:
       case GREATER:
       case LESS_EQUALS:
@@ -389,24 +365,22 @@ final class CelZ3OperatorTranslator {
       case DIVIDE:
       case MODULO:
       case IN:
-        // Indicates a type-mismatch in an operator that's not handled
-        // by our axioms
-        return TranslatedValue.propagateStrict(
-            ctx, typeSystem, op.getFunction(), typeSystem.mkError(), args);
-      case INDEX:
-      case OPTIONAL_INDEX:
-        return translateIndex(args, ast, op);
-      case CONDITIONAL:
-        return translateConditional(args, ast);
-      case NOT_STRICTLY_FALSE:
-      case OLD_NOT_STRICTLY_FALSE:
-        return translateNotStrictlyFalse(args);
+        checkArity(op, args, 2);
+        return Optional.empty();
       default:
-        // For operators we haven't implemented cleanly, just wrap uninterpreted for now.
-        return TranslatedValue.propagateStrict(
-                ctx, typeSystem, op.getFunction(), typeSystem.mkUnknown(), args)
-            .withApproximation(context.recordCallApproximation(op.getFunction(), ctx.mkTrue()));
+        // Unhandled operators (e.g. custom functions sharing a macro name) stay uninterpreted.
+        return Optional.empty();
     }
+  }
+
+  private static void checkArity(Operator op, List<TranslatedValue> args, int expected) {
+    checkArgument(
+        args.size() == expected,
+        "Malformed AST: operator %s expects %s %s, got %s",
+        op,
+        expected,
+        expected == 1 ? "argument" : "arguments",
+        args.size());
   }
 
   private TranslatedValue translateLogicalAndOr(List<TranslatedValue> args, boolean isAnd) {
@@ -478,34 +452,6 @@ final class CelZ3OperatorTranslator {
 
     return TranslatedValue.propagateStrict(
         ctx, typeSystem, Operator.LOGICAL_NOT.getFunction(), baseResult, args);
-  }
-
-  private TranslatedValue translateNegate(TranslatedValue arg, CelAbstractSyntaxTree ast) {
-    CelType type = extractAstTypeOrDefault(arg, ast);
-    Expr<?> z3Expr = arg.z3Expr();
-
-    Expr<?> result;
-    if (type.equals(SimpleType.INT)) {
-      ArithExpr intNeg = ctx.mkUnaryMinus(typeSystem.getInt(z3Expr));
-      result =
-          typeSystem.withRuntimeError(
-              typeSystem.wrapInt((IntExpr) intNeg), typeSystem.checkIntOverflow(intNeg));
-    } else if (type.equals(SimpleType.DOUBLE)) {
-      result = typeSystem.wrapDouble(ctx.mkFPNeg(typeSystem.getDouble(z3Expr)));
-    } else {
-      ArithExpr intNeg = ctx.mkUnaryMinus(typeSystem.getInt(z3Expr));
-      Expr<?> intResult =
-          typeSystem.withRuntimeError(
-              typeSystem.wrapInt((IntExpr) intNeg), typeSystem.checkIntOverflow(intNeg));
-      Expr<?> doubleResult = typeSystem.wrapDouble(ctx.mkFPNeg(typeSystem.getDouble(z3Expr)));
-      result =
-          CelZ3Exprs.SwitchBuilder.newBuilder(ctx)
-              .addCase(typeSystem.isInt(z3Expr), intResult)
-              .addCase(typeSystem.isDouble(z3Expr), doubleResult)
-              .build(typeSystem.mkError());
-    }
-    return TranslatedValue.propagateStrict(
-        ctx, typeSystem, Operator.NEGATE.getFunction(), result, arg);
   }
 
   private BoolExpr isNumeric(Expr<?> arg) {
