@@ -66,6 +66,8 @@ final class ListValueModel implements ValueModel {
             : context.comprehensionUnrollLimit();
     if (!isLiteral) {
       equalities.add(equality.approximatePastUnrollLimit(length, a.z3Expr(), b.z3Expr(), taints));
+    } else {
+      taints.add(equality.truncatedFieldRuleTaint(a, b, size));
     }
     for (int i = 0; i < size; i++) {
       TranslatedValue elemA = element(a, seq0, i, isLiteralA, ast);
@@ -104,11 +106,7 @@ final class ListValueModel implements ValueModel {
                     .createTypeConstraintForType(elem, ((ListType) listType).elemType())));
       }
     }
-    return TranslatedValue.create(
-        elem,
-        isLiteral ? list.listElementAt(i) : Optional.empty(),
-        typeSystem,
-        list.isApproximate());
+    return list.withZ3Expr(elem, isLiteral ? list.listElementAt(i) : Optional.empty());
   }
 
   ListValueModel(CelZ3TranslationContext context) {

@@ -22,6 +22,7 @@ import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
 import com.google.testing.junit.testparameterinjector.TestParameter;
 import com.google.testing.junit.testparameterinjector.TestParameterInjector;
+import com.google.testing.junit.testparameterinjector.TestParameters;
 import dev.cel.bundle.Cel;
 import dev.cel.bundle.CelEnvironmentYamlParser;
 import dev.cel.bundle.CelFactory;
@@ -65,7 +66,8 @@ public final class CelPolicyVerifierImplTest {
       CelFactory.plannerCelBuilder()
           .setOptions(CelOptions.current().populateMacroCalls(true).build())
           .setStandardMacros(CelStandardMacro.STANDARD_MACROS)
-          .addCompilerLibraries(CelExtensions.bindings())
+          .addCompilerLibraries(CelExtensions.bindings(), CelExtensions.strings())
+          .addRuntimeLibraries(CelExtensions.strings())
           .addMessageTypes(TestAllTypes.getDescriptor())
           .addVar("x", SimpleType.INT)
           .addVar("y", SimpleType.INT)
@@ -935,5 +937,84 @@ public final class CelPolicyVerifierImplTest {
     assertWithMessage(result.message())
         .that(result.status())
         .isEqualTo(VerificationStatus.VERIFIED);
+  }
+
+  @Test
+  @TestParameters({
+    "{varExpr: \"cel.expr.conformance.proto3.TestAllTypes{map_string_bool: {'a': dyn(1)}}\","
+        + " assume: \"has(variables.v.map_string_bool)\","
+        + " assertion: \"variables.v.map_string_bool['a'] ? true : true\"}",
+    "{varExpr: \"cel.expr.conformance.proto3.TestAllTypes{map_string_bool: {'a': dyn(1)}}\","
+        + " assume: \"has(variables.v.map_string_bool)\","
+        + " assertion: \"type(!variables.v.map_string_bool['a']) == bool\"}",
+    "{varExpr: \"cel.expr.conformance.proto3.TestAllTypes{map_string_double: {'a': dyn('x')}}\","
+        + " assume: \"has(variables.v.map_string_double)\","
+        + " assertion: \"type(-variables.v.map_string_double['a']) == double\"}",
+    "{varExpr: \"cel.expr.conformance.proto3.TestAllTypes{repeated_nested_message:"
+        + " [dyn(cel.expr.conformance.proto3.TestAllTypes{single_int64: 5})]}\","
+        + " assume: \"has(variables.v.repeated_nested_message)\","
+        + " assertion: \"variables.v.repeated_nested_message[0].bb == 0\"}",
+    "{varExpr: \"cel.expr.conformance.proto3.TestAllTypes{repeated_nested_message:"
+        + " [dyn(cel.expr.conformance.proto3.TestAllTypes{single_int64: 5})]}\","
+        + " assume: \"has(variables.v.repeated_nested_message)\","
+        + " assertion: \"!has(variables.v.repeated_nested_message[0].bb)\"}",
+    "{varExpr: \"cel.expr.conformance.proto3.TestAllTypes{map_string_string: {'a': dyn(1)}}\","
+        + " assume: \"has(variables.v.map_string_string)\","
+        + " assertion: \"variables.v.map_string_string['a'].lowerAscii() == '' ||"
+        + " variables.v.map_string_string['a'].lowerAscii() != ''\"}",
+  })
+  public void verifyInvariants_unverifiedProtobufContainerEntry_returnsInconclusive(
+      String varExpr, String assume, String assertion) throws Exception {
+    CelPolicy policy =
+        PARSER.parse(
+            "name: unverified_container_policy\n"
+                + "rule:\n"
+                + "  match:\n"
+                + "    - output: 'true'\n"
+                + "verification:\n"
+                + "  variables:\n"
+                + "    - v: \""
+                + varExpr
+                + "\"\n"
+                + "  invariants:\n"
+                + "    - id: unverified\n"
+                + "      assume: \""
+                + assume
+                + "\"\n"
+                + "      assert: \""
+                + assertion
+                + "\"");
+
+    ImmutableMap<String, CelVerificationResult> results = VERIFIER.verifyInvariants(policy);
+
+    assertWithMessage(results.get("unverified").message())
+        .that(results.get("unverified").status())
+        .isEqualTo(VerificationStatus.INCONCLUSIVE);
+    assertThat(results.get("unverified").reason())
+        .contains("unverified protobuf container entry conversions");
+  }
+
+  @Test
+  public void verifyInvariants_unmodeledMessageAbsentFieldAssumption_returnsInconclusive()
+      throws Exception {
+    CelPolicy policy =
+        PARSER.parse(
+            "name: unmodeled_message_policy\n"
+                + "rule:\n"
+                + "  match:\n"
+                + "    - output: 'true'\n"
+                + "verification:\n"
+                + "  invariants:\n"
+                + "    - id: absent_default\n"
+                + "      assume: \"!has(request.unknown_field) && request.unknown_field == 0\"\n"
+                + "      assert: \"false\"");
+
+    ImmutableMap<String, CelVerificationResult> results = VERIFIER.verifyInvariants(policy);
+
+    assertWithMessage(results.get("absent_default").message())
+        .that(results.get("absent_default").status())
+        .isEqualTo(VerificationStatus.INCONCLUSIVE);
+    assertThat(results.get("absent_default").reason())
+        .contains("messages of types the type provider doesn't declare");
   }
 }
