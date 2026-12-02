@@ -41,6 +41,12 @@ abstract class TranslatedValue {
 
   abstract BoolExpr isApproximate();
 
+  /**
+   * Holds when this value may contain a container entry whose conversion to its static type wasn't
+   * verified.
+   */
+  abstract BoolExpr mayHaveUnverifiedEntry();
+
   /** Safely checks if this is a specific literal type */
   boolean isLiteral(ExprKind.Kind kind) {
     return celExpr().map(node -> node.exprKind().getKind() == kind).orElse(false);
@@ -50,9 +56,11 @@ abstract class TranslatedValue {
     return expr.getKind() == ExprKind.Kind.LIST || expr.getKind() == ExprKind.Kind.MAP;
   }
 
-  /** The checked type of the AST node, or dyn without one. */
+  /** The checked type of the AST node, or dyn when missing or entries may be unverified. */
   CelType staticType(CelAbstractSyntaxTree ast) {
-    return celExpr().map(node -> ast.getTypeOrThrow(node.id())).orElse(SimpleType.DYN);
+    return mayHaveUnverifiedEntry().isFalse()
+        ? celExpr().map(node -> ast.getTypeOrThrow(node.id())).orElse(SimpleType.DYN)
+        : SimpleType.DYN;
   }
 
   /** Safely extracts a list element AST if it exists */
@@ -93,7 +101,7 @@ abstract class TranslatedValue {
 
   static TranslatedValue create(
       Expr<?> z3Expr, CelExpr celExpr, CelZ3TypeSystem typeSystem, BoolExpr isApproximate) {
-    return new AutoValue_TranslatedValue(z3Expr, Optional.of(celExpr), typeSystem, isApproximate);
+    return create(z3Expr, Optional.of(celExpr), typeSystem, isApproximate);
   }
 
   static TranslatedValue create(
@@ -101,12 +109,27 @@ abstract class TranslatedValue {
       Optional<CelExpr> celExpr,
       CelZ3TypeSystem typeSystem,
       BoolExpr isApproximate) {
-    return new AutoValue_TranslatedValue(z3Expr, celExpr, typeSystem, isApproximate);
+    return new AutoValue_TranslatedValue(
+        z3Expr, celExpr, typeSystem, isApproximate, typeSystem.ctx().mkFalse());
   }
 
   static TranslatedValue create(
       Expr<?> z3Expr, CelZ3TypeSystem typeSystem, BoolExpr isApproximate) {
-    return new AutoValue_TranslatedValue(z3Expr, Optional.empty(), typeSystem, isApproximate);
+    return create(z3Expr, Optional.empty(), typeSystem, isApproximate);
+  }
+
+  TranslatedValue withZ3Expr(Expr<?> z3Expr, CelExpr celExpr) {
+    return withZ3Expr(z3Expr, Optional.of(celExpr));
+  }
+
+  TranslatedValue withZ3Expr(Expr<?> z3Expr, Optional<CelExpr> celExpr) {
+    return new AutoValue_TranslatedValue(
+        z3Expr, celExpr, typeSystem(), isApproximate(), mayHaveUnverifiedEntry());
+  }
+
+  TranslatedValue withMayHaveUnverifiedEntry(BoolExpr mayHaveUnverifiedEntry) {
+    return new AutoValue_TranslatedValue(
+        z3Expr(), celExpr(), typeSystem(), isApproximate(), mayHaveUnverifiedEntry);
   }
 
   /**
@@ -167,6 +190,7 @@ abstract class TranslatedValue {
     List<BoolExpr> unknowns = new ArrayList<>();
     List<BoolExpr> taints = new ArrayList<>();
     taints.add(baseTaint);
+    List<BoolExpr> unverifieds = new ArrayList<>();
     List<Expr<?>> nonConstZ3Args = new ArrayList<>();
     List<Expr<?>> allZ3Args = new ArrayList<>(args.size());
 
@@ -178,6 +202,7 @@ abstract class TranslatedValue {
       if (arg.isLiteral(ExprKind.Kind.CONSTANT)) {
         continue;
       }
+      unverifieds.add(arg.mayHaveUnverifiedEntry());
       nonConstZ3Args.add(z3Expr);
 
       BoolExpr isError = ts.isError(z3Expr);
@@ -209,7 +234,8 @@ abstract class TranslatedValue {
                 ctx, hasExactError, CelZ3Exprs.mkNotFlattened(ctx, hasUnknown)),
             CelZ3Exprs.mkNotFlattened(ctx, anyTaint));
 
-    return create(finalResult, celExpr, ts, CelZ3Exprs.mkNotFlattened(ctx, isSafe));
+    return create(finalResult, celExpr, ts, CelZ3Exprs.mkNotFlattened(ctx, isSafe))
+        .withMayHaveUnverifiedEntry(CelZ3Exprs.mkOrFlattened(ctx, unverifieds));
   }
 
   /**
@@ -248,11 +274,12 @@ abstract class TranslatedValue {
    * approximation flag.
    */
   TranslatedValue withApproximation(BoolExpr approxCondition) {
-    return create(
+    return new AutoValue_TranslatedValue(
         z3Expr(),
         celExpr(),
         typeSystem(),
-        CelZ3Exprs.mkOrFlattened(typeSystem().ctx(), isApproximate(), approxCondition));
+        CelZ3Exprs.mkOrFlattened(typeSystem().ctx(), isApproximate(), approxCondition),
+        mayHaveUnverifiedEntry());
   }
 }
 
