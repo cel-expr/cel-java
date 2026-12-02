@@ -26,6 +26,7 @@ import dev.cel.common.ast.CelExpr.ExprKind;
 import dev.cel.common.types.CelType;
 import dev.cel.common.types.CelTypeProvider;
 import dev.cel.common.types.SimpleType;
+import dev.cel.common.types.StructType;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -53,6 +54,10 @@ final class CelZ3TranslationContext {
   private final Map<String, List<BoolExpr>> approximationTerms;
   private final Map<String, TranslatedValue> symbolTable;
   private final Map<String, TranslatedValue> localScope;
+  private final BoolExpr anyTruncatedTypeConstraint;
+  private boolean hasObservedTruncatedTypeConstraint;
+  private boolean hasTruncatedFieldRule;
+  private final List<BoolExpr> pendingFieldRulePropagations;
 
   Context ctx() {
     return ctx;
@@ -74,6 +79,22 @@ final class CelZ3TranslationContext {
     return typeProvider;
   }
 
+  Optional<StructType> findStructType(String messageName) {
+    return typeProvider
+        .findType(messageName)
+        .filter(StructType.class::isInstance)
+        .map(StructType.class::cast);
+  }
+
+  BoolExpr anyTruncatedTypeConstraint() {
+    hasObservedTruncatedTypeConstraint = true;
+    return anyTruncatedTypeConstraint;
+  }
+
+  boolean hasObservedTruncatedTypeConstraint() {
+    return hasObservedTruncatedTypeConstraint;
+  }
+
   /** Returns the constraints asserted so far, in insertion order. */
   Set<BoolExpr> constraints() {
     return Collections.unmodifiableSet(constraints);
@@ -85,7 +106,35 @@ final class CelZ3TranslationContext {
 
   /** Constrains {@code value} to be a CEL value whenever {@code guard} holds. */
   void constrainValidValue(BoolExpr guard, Expr<?> value) {
-    addConstraint(ctx.mkImplies(guard, typeSystem.isValidValue(value)));
+    addConstraint(ctx.mkImplies(guard, typeSystem.isValidValue(value, guard)));
+  }
+
+  void recordTruncatedFieldRule(BoolExpr condition, Expr<?> container) {
+    hasTruncatedFieldRule = true;
+    addConstraint(ctx.mkImplies(condition, typeSystem.hasTruncatedFieldRule(container)));
+  }
+
+  ImmutableList<BoolExpr> truncatedFieldRulePropagations() {
+    return hasTruncatedFieldRule
+        ? ImmutableList.copyOf(pendingFieldRulePropagations)
+        : ImmutableList.of();
+  }
+
+  /**
+   * Marks {@code container} as having a truncated type constraint or field rule if any of {@code
+   * elements} does, unless it is an error or unknown: those are shared terms that hold no elements.
+   */
+  void propagateTruncatedTypeConstraint(Expr<?> container, Iterable<Expr<?>> elements) {
+    BoolExpr isErrorOrUnknown = typeSystem.isErrorOrUnknown(container);
+    BoolExpr hasTruncated =
+        ctx.mkOr(isErrorOrUnknown, typeSystem.hasTruncatedTypeConstraint(container));
+    BoolExpr hasTruncatedRule =
+        ctx.mkOr(isErrorOrUnknown, typeSystem.hasTruncatedFieldRule(container));
+    for (Expr<?> element : elements) {
+      addConstraint(ctx.mkImplies(typeSystem.hasTruncatedTypeConstraint(element), hasTruncated));
+      pendingFieldRulePropagations.add(
+          ctx.mkImplies(typeSystem.hasTruncatedFieldRule(element), hasTruncatedRule));
+    }
   }
 
   /** Returns an optional holding {@code value}. */
@@ -128,6 +177,11 @@ final class CelZ3TranslationContext {
             ctx.mkGt(
                 ctx.mkLength(typeSystem.getMapKeys(typeSystem.getMapRef(val))),
                 ctx.mkInt(comprehensionUnrollLimit))));
+  }
+
+  /** Whether {@code map0} and {@code map1} are distinct terms that both exceed the unroll limit. */
+  BoolExpr distinctTruncatedMaps(Expr<?> map0, Expr<?> map1) {
+    return ctx.mkAnd(ctx.mkNot(ctx.mkEq(map0, map1)), isTruncatedMap(map0), isTruncatedMap(map1));
   }
 
   /**
@@ -245,5 +299,7 @@ final class CelZ3TranslationContext {
     this.approximationTerms = new LinkedHashMap<>();
     this.symbolTable = new HashMap<>();
     this.localScope = new HashMap<>();
+    this.anyTruncatedTypeConstraint = ctx.mkBoolConst("!any_truncated_type_constraint");
+    this.pendingFieldRulePropagations = new ArrayList<>();
   }
 }

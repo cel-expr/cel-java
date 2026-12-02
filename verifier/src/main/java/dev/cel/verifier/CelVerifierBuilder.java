@@ -27,8 +27,8 @@ public interface CelVerifierBuilder {
    * SMT solver. The solver checks for interruptions periodically during its search phase. This
    * means it may overrun the requested timeout, and in pathological cases, could hang indefinitely.
    *
-   * <p>If the verification takes longer than the specified timeout, an {@link
-   * IllegalStateException} is thrown.
+   * <p>If the verification takes longer than the specified timeout, a {@link
+   * CelVerificationException} is thrown.
    */
   @CanIgnoreReturnValue
   CelVerifierBuilder setTimeout(Duration timeout);

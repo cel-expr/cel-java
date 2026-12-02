@@ -44,7 +44,8 @@ public interface CelVerifier {
   CelVerificationResult isAlwaysTrue(CelAbstractSyntaxTree ast) throws CelVerificationException;
 
   /**
-   * Returns verified if astA and astB are logically equivalent for all inputs.
+   * Returns verified if astA and astB are logically equivalent for all inputs. Top-level map
+   * results are compared by their entries regardless of iteration order.
    *
    * @param astA The first input expression to verify. Must be a type-checked AST.
    * @param astB The second input expression to verify. Must be a type-checked AST.

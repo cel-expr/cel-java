@@ -28,6 +28,7 @@ import dev.cel.common.CelAbstractSyntaxTree;
 import dev.cel.common.CelFunctionDecl;
 import dev.cel.common.CelOverloadDecl;
 import dev.cel.common.Operator;
+import dev.cel.common.ast.CelExpr.ExprKind;
 import dev.cel.common.ast.CelReference;
 import dev.cel.common.types.CelKind;
 import dev.cel.common.types.CelType;
@@ -90,6 +91,12 @@ final class CelZ3OperatorTranslator {
       return Optional.empty();
     }
 
+    // A list literal always has runtime kind list even if an element is unverified.
+    boolean hasUnverifiedKind =
+        args.stream()
+            .anyMatch(arg ->
+                !arg.mayHaveUnverifiedEntry().isFalse() && !arg.isLiteral(ExprKind.Kind.LIST));
+
     boolean matchedAny = false;
     Expr<?> currentZ3Result = resultChain.z3Expr();
     BoolExpr currentApprox = resultChain.isApproximate();
@@ -97,7 +104,7 @@ final class CelZ3OperatorTranslator {
     // we should actually process the overloads in reverse order to build the ITE chain.
     for (CelOverloadDecl overload : decl.overloads().asList().reverse()) {
       // Bypasses the SMT ITE soup for cases where we know the exact function call signature.
-      if (reference != null && !reference.overloadIds().isEmpty()) {
+      if (!hasUnverifiedKind && reference != null && !reference.overloadIds().isEmpty()) {
         if (!reference.overloadIds().contains(overload.overloadId())) {
           continue;
         }
@@ -134,7 +141,8 @@ final class CelZ3OperatorTranslator {
           && z3Args.get(0).equals(evaluatedResult.z3Expr())) {
         return Optional.of(
             TranslatedValue.create(
-                evaluatedResult.z3Expr(), typeSystem, evaluatedResult.isApproximate()));
+                    evaluatedResult.z3Expr(), typeSystem, evaluatedResult.isApproximate())
+                .withMayHaveUnverifiedEntry(args.get(0).mayHaveUnverifiedEntry()));
       }
       currentZ3Result = ctx.mkITE(typeGuard, evaluatedResult.z3Expr(), currentZ3Result);
       currentApprox =
@@ -185,9 +193,15 @@ final class CelZ3OperatorTranslator {
 
     return Optional.of(
         TranslatedValue.create(
-            typeSystem.propagateErrorAndUnknown(functionName, currentZ3Result, z3Args, z3Args),
-            typeSystem,
-            currentApprox));
+                typeSystem.propagateErrorAndUnknown(functionName, currentZ3Result, z3Args, z3Args),
+                typeSystem,
+                currentApprox)
+            .withMayHaveUnverifiedEntry(
+                CelZ3Exprs.mkOrFlattened(
+                    ctx,
+                    args.stream()
+                        .map(TranslatedValue::mayHaveUnverifiedEntry)
+                        .collect(toImmutableList()))));
   }
 
   // Returns an overload's approximation with the part it adds itself recorded as a call
@@ -263,20 +277,19 @@ final class CelZ3OperatorTranslator {
             receiver);
     TranslatedValue present =
         unwrap
-            ? TranslatedValue.create(typeSystem.getOptionalValue(optRef), typeSystem, ctx.mkFalse())
+            ? receiver.withZ3Expr(typeSystem.getOptionalValue(optRef), Optional.empty())
             : receiver;
     Expr<?> alt = alternative.z3Expr();
     // `isUnknown` is untested: a model can't be forced to make an unknown input unknown.
     TranslatedValue absent =
         unwrap
             ? alternative
-            : TranslatedValue.create(
+            : alternative.withZ3Expr(
                 ctx.mkITE(
                     ctx.mkOr(typeSystem.isOptional(alt), typeSystem.isUnknown(alt)),
                     alt,
                     typeSystem.mkError()),
-                typeSystem,
-                alternative.isApproximate());
+                Optional.empty());
     return translateConditional(ImmutableList.of(hasValue, present, absent), ast);
   }
 
@@ -370,12 +383,11 @@ final class CelZ3OperatorTranslator {
         return translateLogicalAndOr(args, false);
       case LOGICAL_NOT:
         return translateLogicalNot(args, ast);
-      case NEGATE:
-        return translateNegate(args.get(0), ast);
       case EQUALS:
       case NOT_EQUALS:
         return equality.translate(
             args.get(0), args.get(1), ast, op == Operator.EQUALS, /* shallow= */ false);
+      case NEGATE:
       case LESS:
       case GREATER:
       case LESS_EQUALS:
@@ -477,34 +489,6 @@ final class CelZ3OperatorTranslator {
         ctx, typeSystem, Operator.LOGICAL_NOT.getFunction(), baseResult, args);
   }
 
-  private TranslatedValue translateNegate(TranslatedValue arg, CelAbstractSyntaxTree ast) {
-    CelType type = arg.staticType(ast);
-    Expr<?> z3Expr = arg.z3Expr();
-
-    Expr<?> result;
-    if (type.equals(SimpleType.INT)) {
-      ArithExpr intNeg = ctx.mkUnaryMinus(typeSystem.getInt(z3Expr));
-      result =
-          typeSystem.withRuntimeError(
-              typeSystem.wrapInt((IntExpr) intNeg), typeSystem.checkIntOverflow(intNeg));
-    } else if (type.equals(SimpleType.DOUBLE)) {
-      result = typeSystem.wrapDouble(ctx.mkFPNeg(typeSystem.getDouble(z3Expr)));
-    } else {
-      ArithExpr intNeg = ctx.mkUnaryMinus(typeSystem.getInt(z3Expr));
-      Expr<?> intResult =
-          typeSystem.withRuntimeError(
-              typeSystem.wrapInt((IntExpr) intNeg), typeSystem.checkIntOverflow(intNeg));
-      Expr<?> doubleResult = typeSystem.wrapDouble(ctx.mkFPNeg(typeSystem.getDouble(z3Expr)));
-      result =
-          CelZ3Exprs.SwitchBuilder.newBuilder(ctx)
-              .addCase(typeSystem.isInt(z3Expr), intResult)
-              .addCase(typeSystem.isDouble(z3Expr), doubleResult)
-              .build(typeSystem.mkError());
-    }
-    return TranslatedValue.propagateStrict(
-        ctx, typeSystem, Operator.NEGATE.getFunction(), result, arg);
-  }
-
   /** A list element or map value, read without regard to optionals. */
   private static final class IndexAccess {
     private final BoolExpr valid;
@@ -536,9 +520,11 @@ final class CelZ3OperatorTranslator {
   }
 
   /**
-   * Looks up {@code rhsTrans} in the list or map {@code lhsTrans} of type {@code containerType}.
+   * Looks up {@code rhsTrans} in the list or map {@code lhsTrans} of type {@code containerType},
+   * skipping element type constraints when {@code lhsUnverified} holds.
    */
-  private IndexAccess indexAccess(Expr<?> lhsTrans, Expr<?> rhsTrans, CelType containerType) {
+  private IndexAccess indexAccess(
+      Expr<?> lhsTrans, BoolExpr lhsUnverified, Expr<?> rhsTrans, CelType containerType) {
     IndexAccess list = listAccess(lhsTrans, rhsTrans);
     IndexAccess map = mapAccess(lhsTrans, rhsTrans);
     IndexAccess access =
@@ -555,7 +541,8 @@ final class CelZ3OperatorTranslator {
               : ((ListType) containerType).elemType();
       context.addConstraint(
           ctx.mkImplies(
-              isRead, typeConstraintGenerator.createTypeConstraintForType(access.value, elemType)));
+              CelZ3Exprs.mkAndFlattened(ctx, isRead, CelZ3Exprs.mkNotFlattened(ctx, lhsUnverified)),
+              typeConstraintGenerator.createTypeConstraintForType(access.value, elemType)));
     }
     return access;
   }
@@ -568,7 +555,8 @@ final class CelZ3OperatorTranslator {
       List<TranslatedValue> args, CelAbstractSyntaxTree ast, Operator op) {
     TranslatedValue lhs = args.get(0);
     TranslatedValue rhs = args.get(1);
-    CelType lhsType = lhs.staticType(ast);
+    CelType lhsType =
+        lhs.celExpr().map(node -> ast.getTypeOrThrow(node.id())).orElse(SimpleType.DYN);
     CelType containerType = lhsType instanceof OptionalType ? lhsType.parameters().get(0) : lhsType;
 
     Expr<?> lhsTrans = lhs.z3Expr();
@@ -578,7 +566,8 @@ final class CelZ3OperatorTranslator {
     BoolExpr lhsHasValue = typeSystem.optHasValue(optRef);
     lhsTrans = ctx.mkITE(isOptionalLhs, typeSystem.getOptionalValue(optRef), lhsTrans);
     // An empty optional's value can't be read, so constraining it is harmless.
-    IndexAccess access = indexAccess(lhsTrans, rhsTrans, containerType);
+    IndexAccess access =
+        indexAccess(lhsTrans, lhs.mayHaveUnverifiedEntry(), rhsTrans, containerType);
     Expr<?> element =
         ctx.mkITE(ctx.mkAnd(access.valid, access.found), access.value, typeSystem.mkError());
     Expr<?> optionalElement =
@@ -648,7 +637,13 @@ final class CelZ3OperatorTranslator {
                 .addCase(condTrue, ctx.mkOr(cond.isApproximate(), trueBranch.isApproximate()))
                 .build(ctx.mkOr(cond.isApproximate(), falseBranch.isApproximate()));
 
-    return TranslatedValue.create(resultZ3, typeSystem, resultTaint);
+    BoolExpr resultUnverified =
+        (BoolExpr)
+            CelZ3Exprs.SwitchBuilder.newBuilder(ctx)
+                .addCase(condTrue, trueBranch.mayHaveUnverifiedEntry())
+                .build(falseBranch.mayHaveUnverifiedEntry());
+    return TranslatedValue.create(resultZ3, typeSystem, resultTaint)
+        .withMayHaveUnverifiedEntry(resultUnverified);
   }
 
   private TranslatedValue translateNotStrictlyFalse(List<TranslatedValue> args) {
@@ -673,23 +668,27 @@ final class CelZ3OperatorTranslator {
         && isConcrete(type.parameters().get(0));
   }
 
-  /** Whether {@code type} and, recursively, its type parameters are statically known. */
+  /** Whether {@code type} and its type parameters are statically known non-structs. */
   static boolean isConcrete(CelType type) {
     if (type.kind() == CelKind.TYPE) {
       // A type value holds no value of its parameter.
       return true;
     }
     return isStaticallyKnown(type)
+        && type.kind() != CelKind.STRUCT
         && type.parameters().stream().allMatch(CelZ3OperatorTranslator::isConcrete);
   }
 
-  CelZ3OperatorTranslator(CelZ3TranslationContext context, CelZ3FunctionRegistry functionRegistry) {
+  CelZ3OperatorTranslator(
+      CelZ3TranslationContext context,
+      CelZ3FunctionRegistry functionRegistry,
+      CelZ3Equality equality) {
     this.ctx = context.ctx();
     this.typeSystem = context.typeSystem();
     this.context = context;
     this.typeConstraintGenerator = context.typeConstraintGenerator();
     this.functionRegistry = functionRegistry;
     this.comprehensionUnrollLimit = context.comprehensionUnrollLimit();
-    this.equality = new CelZ3Equality(context);
+    this.equality = equality;
   }
 }
