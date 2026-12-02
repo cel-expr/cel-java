@@ -16,6 +16,13 @@ module(
     name = "cel_java",
 )
 
+register_toolchains(
+    "//:repository_default_toolchain_definition",
+    "//:repository_default_toolchain_default_definition",
+    "//:repository_java8_toolchain_definition",
+    dev_dependency = True,
+)
+
 bazel_dep(name = "bazel_skylib", version = "1.9.2")
 bazel_dep(name = "rules_jvm_external", version = "7.2")
 bazel_dep(name = "protobuf", version = "36.2", repo_name = "com_google_protobuf")

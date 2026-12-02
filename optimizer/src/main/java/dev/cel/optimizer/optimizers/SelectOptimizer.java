@@ -593,7 +593,7 @@ public final class SelectOptimizer implements CelAstOptimizer {
   }
 
   private static CelDescriptorPool newDescriptorPool(
-      SelectOptimizerOptions options, Iterable<FileDescriptor> fileDescriptors) {
+      Iterable<FileDescriptor> fileDescriptors) {
     CelDescriptors celDescriptors =
         CelDescriptorUtil.getAllDescriptorsFromFileDescriptor(checkNotNull(fileDescriptors));
     ImmutableList.Builder<CelDescriptorPool> descriptorPools = ImmutableList.builder();
@@ -607,7 +607,9 @@ public final class SelectOptimizer implements CelAstOptimizer {
       SelectOptimizerOptions options, Iterable<FileDescriptor> fileDescriptors) {
     this.options = checkNotNull(options);
     this.astMutator = AstMutator.newInstance(options.iterationLimit());
-    this.descriptorPool = newDescriptorPool(options, checkNotNull(fileDescriptors));
+    this.descriptorPool =
+        newDescriptorPool(
+            checkNotNull(fileDescriptors));
   }
 
   /** Options configuring the behavior of {@link SelectOptimizer}. */

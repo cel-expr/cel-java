@@ -51,6 +51,8 @@ jobs:
         run: bazelisk --version
       - name: Java 8 Build
         run: bazel build ... --java_language_version=8 --java_runtime_version=8 --build_tag_filters=-conformance_maven
+      - name: Verify ErrorProne Toolchain (Java 8)
+        run: bazel aquery --java_language_version=8 --java_runtime_version=8 'mnemonic("Javac", //common/src/main/java/dev/cel/common:cel_descriptors)' | grep -F -- '-Xep:RemoveUnusedImports:ERROR'
       - name: Unwanted Dependencies
         run: .github/workflows/unwanted_deps.sh
       - name: Cross-artifact Duplicate Classes Check
@@ -109,6 +111,8 @@ jobs:
         # Exclude codelab exercises as they are intentionally made to fail
         # Exclude maven conformance tests. They are only executed when there's version change.
         run: bazelisk test ... --deleted_packages=//codelab/src/test/codelab --test_output=errors --test_tag_filters=-conformance_maven --build_tag_filters=-conformance_maven
+      - name: Verify ErrorProne Toolchain
+        run: bazelisk aquery --deleted_packages=//codelab/src/test/codelab 'mnemonic("Javac", //common/src/main/java/dev/cel/common:cel_descriptors)' | grep -F -- '-Xep:RemoveUnusedImports:ERROR'
       - name: Prune disk cache entries not used by this job
         # Bazel bumps mtimes on use; drop stale entries so the saved cache doesn't grow unbounded.
         if: github.event_name != 'pull_request'
