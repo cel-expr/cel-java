@@ -18,15 +18,24 @@ import com.microsoft.z3.BoolExpr;
 import com.microsoft.z3.Context;
 import com.microsoft.z3.Expr;
 
-/** Result, validity predicate, and approximation condition of validating a field value in Z3. */
+/** Result, validity, approximation, and unverified-entry conditions of validating a field in Z3. */
 final class FieldValidation {
   private final Expr<?> value;
   private final BoolExpr isValid;
   private final BoolExpr isApproximate;
+  private final BoolExpr mayHaveUnverifiedEntry;
+
+  static FieldValidation of(Context ctx, Expr<?> value, BoolExpr isValid, BoolExpr isApproximate) {
+    return new FieldValidation(
+        value, isValid, isApproximate, /* mayHaveUnverifiedEntry= */ ctx.mkFalse());
+  }
+
+  static FieldValidation exact(Context ctx, Expr<?> value, BoolExpr isValid) {
+    return of(ctx, value, isValid, /* isApproximate= */ ctx.mkFalse());
+  }
 
   static FieldValidation validExact(Context ctx, Expr<?> value) {
-    return new FieldValidation(
-        value, /* isValid= */ ctx.mkTrue(), /* isApproximate= */ ctx.mkFalse());
+    return exact(ctx, value, ctx.mkTrue());
   }
 
   Expr<?> value() {
@@ -41,9 +50,19 @@ final class FieldValidation {
     return isApproximate;
   }
 
-  FieldValidation(Expr<?> value, BoolExpr isValid, BoolExpr isApproximate) {
+  /**
+   * Holds when this value may contain a container entry whose conversion to its static type wasn't
+   * verified.
+   */
+  BoolExpr mayHaveUnverifiedEntry() {
+    return mayHaveUnverifiedEntry;
+  }
+
+  FieldValidation(
+      Expr<?> value, BoolExpr isValid, BoolExpr isApproximate, BoolExpr mayHaveUnverifiedEntry) {
     this.value = value;
     this.isValid = isValid;
     this.isApproximate = isApproximate;
+    this.mayHaveUnverifiedEntry = mayHaveUnverifiedEntry;
   }
 }
