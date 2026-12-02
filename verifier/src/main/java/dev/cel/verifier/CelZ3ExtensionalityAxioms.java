@@ -108,18 +108,23 @@ final class CelZ3ExtensionalityAxioms {
     Sort mapRefSort = typeSystem.mapRefSort();
     Sort valuesSort = ctx.mkArraySort(typeSystem.celValueSort(), typeSystem.celValueSort());
     Sort presenceSort = ctx.mkArraySort(typeSystem.celValueSort(), ctx.getBoolSort());
+    Sort lengthSort = ctx.getIntSort();
 
     FuncDecl<?> mkMapRef =
         typeSystem.internFuncDecl(
-            FUNC_MK_MAP_REF, new Sort[] {valuesSort, presenceSort}, mapRefSort);
+            FUNC_MK_MAP_REF, new Sort[] {valuesSort, presenceSort, lengthSort}, mapRefSort);
 
     for (Expr<?> ref : refs) {
       if (isAppOf(ref, FUNC_MK_MAP_REF)) {
         continue;
       }
       Expr<?> ufApp =
-          ctx.mkApp(mkMapRef, typeSystem.getMapValues(ref), typeSystem.getMapPresence(ref));
-      // Ground assertion: f_map(values(ref), presence(ref)) = ref
+          ctx.mkApp(
+              mkMapRef,
+              typeSystem.getMapValues(ref),
+              typeSystem.getMapPresence(ref),
+              typeSystem.getMapLen(ref));
+      // Ground assertion: f_map(values(ref), presence(ref), len(ref)) = ref
       BoolExpr axiom = ctx.mkEq(ufApp, ref);
 
       // Guard the axiom with type check if the reference is extracted from a CelValue

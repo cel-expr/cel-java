@@ -17,7 +17,7 @@ package dev.cel.verifier;
 import com.microsoft.z3.BoolExpr;
 import com.microsoft.z3.Context;
 import com.microsoft.z3.Expr;
-import com.microsoft.z3.SeqExpr;
+import com.microsoft.z3.IntExpr;
 import dev.cel.common.types.CelKind;
 import dev.cel.common.types.CelType;
 import dev.cel.common.types.NullableType;
@@ -85,21 +85,14 @@ final class DefaultValues {
                 CelKind.MAP,
                 kind -> {
                   Expr<?> ref = typeSystem.mkMapRefConst(EMPTY_MAP_PREFIX);
-                  context.addConstraint(
-                      ctx.mkEq(
-                          typeSystem.getMapPresence(ref),
-                          ctx.mkConstArray(typeSystem.celValueSort(), ctx.mkFalse())));
-                  context.addConstraint(
-                      ctx.mkEq(
-                          typeSystem.getMapValues(ref),
-                          ctx.mkConstArray(typeSystem.celValueSort(), typeSystem.mkUnknown())));
-                  context.addConstraint(
-                      ctx.mkEq(
-                          typeSystem.getMapKeys(ref),
-                          ctx.mkEmptySeq(ctx.mkSeqSort(typeSystem.celValueSort()))));
+                  context.addConstraint(typeSystem.isEmptyMapRef(ref));
                   return ref;
                 }));
       case STRUCT:
+        if (CelZ3TypeConstraintGenerator.isEmptyProtoType(type)) {
+          context.addConstraint(typeSystem.emptyMessageDefinition());
+          return emptyMessageOrMap(typeSystem.emptyMessage());
+        }
         Expr<?> msgRef =
             emptyMessageCache.computeIfAbsent(
                 type.name(),
@@ -123,17 +116,19 @@ final class DefaultValues {
     }
   }
 
+  Expr<?> emptyMessageOrMap(Expr<?> emptyMsg) {
+    return ctx.mkITE(
+        typeSystem.emptyAsMap(), getDefaultValueForType(MapValueModel.DYN_MAP), emptyMsg);
+  }
+
   /** Returns when {@code val} (valid per {@code isValid}) is zero or empty. */
   Optional<BoolExpr> zeroOrEmptyMatch(CelType fieldType, Expr<?> val, BoolExpr isValid) {
     if (fieldType.kind().isPrimitive()) {
       return Optional.of(ctx.mkEq(val, getDefaultValueForType(fieldType)));
     }
-    if (fieldType.kind() == CelKind.LIST || fieldType.kind() == CelKind.MAP) {
-      SeqExpr<?> elements =
-          fieldType.kind() == CelKind.LIST
-              ? typeSystem.getSeq(typeSystem.getListRef(val))
-              : typeSystem.getMapKeys(typeSystem.getMapRef(val));
-      return Optional.of(ctx.mkAnd(isValid, ctx.mkEq(ctx.mkLength(elements), ctx.mkInt(0))));
+    if (CelZ3TypeConstraintGenerator.isListOrMap(fieldType)) {
+      IntExpr len = typeSystem.containerLength(val, fieldType.kind() == CelKind.MAP);
+      return Optional.of(ctx.mkAnd(isValid, ctx.mkEq(len, ctx.mkInt(0))));
     }
     return Optional.empty();
   }

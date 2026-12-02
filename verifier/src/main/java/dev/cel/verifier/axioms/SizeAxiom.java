@@ -56,17 +56,22 @@ final class SizeAxiom {
           .addUnaryOverloadTranslator(
               Size.SIZE_MAP.celOverloadDecl(),
               (ctx, ts, sink, val) ->
-                  buildBoundedLength(ts.getMapKeys(ts.getMapRef(val)), ctx, ts, sink))
+                  buildBoundedInt(ts.getMapLen(ts.getMapRef(val)), ctx, ts, sink))
           .addUnaryOverloadTranslator(
               Size.MAP_SIZE.celOverloadDecl(),
               (ctx, ts, sink, val) ->
-                  buildBoundedLength(ts.getMapKeys(ts.getMapRef(val)), ctx, ts, sink))
+                  buildBoundedInt(ts.getMapLen(ts.getMapRef(val)), ctx, ts, sink))
           .build();
 
   private static Optional<Expr<?>> buildBoundedLength(
       Expr<?> seq, Context ctx, CelZ3TypeSystem typeSystem, Consumer<BoolExpr> constraintSink) {
-    IntExpr length = ctx.mkLength((SeqExpr) seq);
-    constraintSink.accept(ctx.mkLe(length, ctx.mkInt(MAX_CONTAINER_SIZE)));
+    return buildBoundedInt(ctx.mkLength((SeqExpr) seq), ctx, typeSystem, constraintSink);
+  }
+
+  private static Optional<Expr<?>> buildBoundedInt(
+      IntExpr length, Context ctx, CelZ3TypeSystem typeSystem, Consumer<BoolExpr> constraintSink) {
+    constraintSink.accept(
+        ctx.mkAnd(ctx.mkGe(length, ctx.mkInt(0)), ctx.mkLe(length, ctx.mkInt(MAX_CONTAINER_SIZE))));
     return Optional.of(typeSystem.wrapInt(length));
   }
 
