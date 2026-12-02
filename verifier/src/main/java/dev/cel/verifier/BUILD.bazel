@@ -170,6 +170,7 @@ java_library(
         "CelZ3StructTranslator.java",
         "CelZ3TranslationContext.java",
         "CelZ3TypeConstraintGenerator.java",
+        "ContainerValidator.java",
         "DefaultStructModel.java",
         "DefaultValues.java",
         "FieldValidation.java",
