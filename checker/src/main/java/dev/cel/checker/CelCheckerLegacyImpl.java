@@ -77,6 +77,7 @@ public final class CelCheckerLegacyImpl implements CelChecker, EnvVisitable {
   private final @Nullable TypeProvider typeProvider;
 
   private final CelTypeProvider celTypeProvider;
+  private final @Nullable CelTypeProvider userTypeProvider;
   private final boolean standardEnvironmentEnabled;
 
   private final CelStandardDeclarations overriddenStandardDeclarations;
@@ -116,13 +117,16 @@ public final class CelCheckerLegacyImpl implements CelChecker, EnvVisitable {
         new Builder()
             .addVarDeclarations(identDeclarations)
             .setOptions(celOptions)
-            .setTypeProvider(celTypeProvider)
             .setContainer(container)
             .setStandardEnvironmentEnabled(standardEnvironmentEnabled)
             .addFunctionDeclarations(functionDeclarations)
             .addLibraries(checkerLibraries)
             .addFileTypes(fileDescriptors)
             .addProtoTypeMasks(protoTypeMasks);
+
+    if (userTypeProvider != null) {
+      builder.setTypeProvider(userTypeProvider);
+    }
 
     if (typeProvider != null) {
       builder.setTypeProvider(typeProvider);
@@ -197,7 +201,8 @@ public final class CelCheckerLegacyImpl implements CelChecker, EnvVisitable {
     private CelOptions celOptions;
     private CelType expectedResultType;
     private @Nullable TypeProvider customTypeProvider;
-    private CelTypeProvider celTypeProvider;
+    private @Nullable CelTypeProvider celTypeProvider;
+    private ImmutableList.@Nullable Builder<CelTypeProvider> collectingLibraryTypeProviders;
     private boolean standardEnvironmentEnabled;
     private CelStandardDeclarations standardDeclarations;
 
@@ -310,7 +315,12 @@ public final class CelCheckerLegacyImpl implements CelChecker, EnvVisitable {
 
     @Override
     public CelCheckerBuilder setTypeProvider(CelTypeProvider celTypeProvider) {
-      this.celTypeProvider = celTypeProvider;
+      CelTypeProvider provider = checkNotNull(celTypeProvider);
+      if (collectingLibraryTypeProviders != null) {
+        collectingLibraryTypeProviders.add(provider);
+        return this;
+      }
+      this.celTypeProvider = provider;
       return this;
     }
 
@@ -412,7 +422,7 @@ public final class CelCheckerLegacyImpl implements CelChecker, EnvVisitable {
     }
 
     @VisibleForTesting
-    CelTypeProvider celTypeProvider() {
+    @Nullable CelTypeProvider celTypeProvider() {
       return this.celTypeProvider;
     }
 
@@ -420,8 +430,16 @@ public final class CelCheckerLegacyImpl implements CelChecker, EnvVisitable {
     @CheckReturnValue
     public CelCheckerLegacyImpl build() {
       // Add libraries, such as extensions
+      ImmutableList.Builder<CelTypeProvider> libraryTypeProviders = ImmutableList.builder();
       ImmutableSet<CelCheckerLibrary> checkerLibraries = celCheckerLibraries.build();
-      checkerLibraries.forEach(celLibrary -> celLibrary.setCheckerOptions(this));
+      collectingLibraryTypeProviders = libraryTypeProviders;
+      try {
+        for (CelCheckerLibrary celLibrary : checkerLibraries) {
+          celLibrary.setCheckerOptions(this);
+        }
+      } finally {
+        collectingLibraryTypeProviders = null;
+      }
 
       // Configure the type provider.
       ImmutableSet<FileDescriptor> fileTypeSet = fileTypes.build();
@@ -440,13 +458,14 @@ public final class CelCheckerLegacyImpl implements CelChecker, EnvVisitable {
               .addFileDescriptors(fileTypeSet)
               .build();
 
-      if (celTypeProvider != null && fileTypeSet.isEmpty()) {
-        messageTypeProvider = celTypeProvider;
-      } else if (celTypeProvider != null) {
-        messageTypeProvider =
-            new CelTypeProvider.CombinedCelTypeProvider(
-                ImmutableList.of(messageTypeProvider, celTypeProvider));
+      ImmutableList.Builder<CelTypeProvider> typeProviders =
+          ImmutableList.<CelTypeProvider>builder()
+              .add(messageTypeProvider)
+              .addAll(libraryTypeProviders.build());
+      if (celTypeProvider != null) {
+        typeProviders.add(celTypeProvider);
       }
+      messageTypeProvider = new CelTypeProvider.CombinedCelTypeProvider(typeProviders.build());
 
       // Configure the declaration set, and possibly alter the type provider if ProtoDecl values
       // are provided as they may prevent the use of certain field selection patterns against the
@@ -477,6 +496,7 @@ public final class CelCheckerLegacyImpl implements CelChecker, EnvVisitable {
           Optional.fromNullable(expectedResultType),
           customTypeProvider,
           messageTypeProvider,
+          celTypeProvider,
           standardEnvironmentEnabled,
           standardDeclarations,
           checkerLibraries,
@@ -504,6 +524,7 @@ public final class CelCheckerLegacyImpl implements CelChecker, EnvVisitable {
       Optional<CelType> expectedResultType,
       @Nullable TypeProvider typeProvider,
       CelTypeProvider celTypeProvider,
+      @Nullable CelTypeProvider userTypeProvider,
       boolean standardEnvironmentEnabled,
       @Nullable CelStandardDeclarations overriddenStandardDeclarations,
       ImmutableSet<CelCheckerLibrary> checkerLibraries,
@@ -517,6 +538,7 @@ public final class CelCheckerLegacyImpl implements CelChecker, EnvVisitable {
     this.expectedResultType = expectedResultType;
     this.typeProvider = typeProvider;
     this.celTypeProvider = celTypeProvider;
+    this.userTypeProvider = userTypeProvider;
     this.standardEnvironmentEnabled = standardEnvironmentEnabled;
     this.overriddenStandardDeclarations = overriddenStandardDeclarations;
     this.checkerLibraries = checkerLibraries;
