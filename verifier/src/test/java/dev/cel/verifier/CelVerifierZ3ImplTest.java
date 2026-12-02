@@ -72,6 +72,7 @@ import dev.cel.verifier.axioms.CelZ3OverloadResult;
 import dev.cel.verifier.axioms.CelZ3OverloadTranslator;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Optional;
 import java.util.function.Consumer;
@@ -1977,6 +1978,25 @@ public final class CelVerifierZ3ImplTest {
             CelExpr.newBuilder().setId(2).setConstant(CelConstant.ofValue(true)).build()),
         "expects at least 2 arguments, got 1"),
     NEGATE(Operator.NEGATE, ImmutableList.of(), "expects 1 argument, got 0"),
+    LOGICAL_NOT(Operator.LOGICAL_NOT, ImmutableList.of(), "expects 1 argument, got 0"),
+    NOT_STRICTLY_FALSE(
+        Operator.NOT_STRICTLY_FALSE,
+        ImmutableList.of(
+            CelExpr.newBuilder().setId(2).setConstant(CelConstant.ofValue(true)).build(),
+            CelExpr.newBuilder().setId(3).setConstant(CelConstant.ofValue(false)).build()),
+        "expects 1 argument, got 2"),
+    EQUALS(
+        Operator.EQUALS,
+        ImmutableList.of(
+            CelExpr.newBuilder().setId(2).setConstant(CelConstant.ofValue(1L)).build(),
+            CelExpr.newBuilder().setId(3).setConstant(CelConstant.ofValue(2L)).build(),
+            CelExpr.newBuilder().setId(4).setConstant(CelConstant.ofValue(3L)).build()),
+        "expects 2 arguments, got 3"),
+    INDEX(
+        Operator.INDEX,
+        ImmutableList.of(
+            CelExpr.newBuilder().setId(2).setConstant(CelConstant.ofValue(1L)).build()),
+        "expects 2 arguments, got 1"),
     CONDITIONAL(
         Operator.CONDITIONAL,
         ImmutableList.of(
@@ -3728,7 +3748,13 @@ public final class CelVerifierZ3ImplTest {
   }
 
   @Test
-  public void isSatisfiable_customOperatorOverload_inconclusive() throws Exception {
+  public void isSatisfiable_customOperatorOverload_inconclusive(
+      @TestParameter({
+            "!(int_list < int_list_2)",
+            "dyn_var == [1] && dyn_var2 == [2] && (dyn_var < dyn_var2)"
+          })
+          String expression)
+      throws Exception {
     // The custom overload has no axiom, so it must not fall through to the type-mismatch error.
     CelCompiler celCompiler =
         CEL.toCompilerBuilder()
@@ -3741,11 +3767,12 @@ public final class CelVerifierZ3ImplTest {
                         ListType.create(SimpleType.INT),
                         ListType.create(SimpleType.INT))))
             .build();
-    CelAbstractSyntaxTree ast = celCompiler.compile("!(int_list < int_list_2)").getAst();
+    CelAbstractSyntaxTree ast = celCompiler.compile(expression).getAst();
 
     CelVerificationResult result = UNCHECKED_VERIFIER.isSatisfiable(ast);
 
     assertThat(result.status()).isEqualTo(VerificationStatus.INCONCLUSIVE);
+    assertThat(result.reason()).contains("calls to `_<_`");
   }
 
   @Test
@@ -4946,6 +4973,72 @@ public final class CelVerifierZ3ImplTest {
     assertWithMessage(result.message())
         .that(result.status())
         .isEqualTo(VerificationStatus.VERIFIED);
+  }
+
+  @Test
+  public void verifyImplication_customMemberHasFunction_inconclusive() throws Exception {
+    CelCompiler customCompiler = customMemberFunctionCompiler("has", /* argCount= */ 1);
+
+    CelVerificationResult result =
+        verifyImplication(customCompiler, "string_var.has('sensitive:pii')", "role == 'admin'");
+
+    assertThat(result.status()).isEqualTo(VerificationStatus.INCONCLUSIVE);
+    assertThat(result.reason()).contains("calls to `has`");
+  }
+
+  @Test
+  public void verifyEquivalence_customMemberHasFunctionDistinctArgs_inconclusive()
+      throws Exception {
+    CelCompiler customCompiler = customMemberFunctionCompiler("has", /* argCount= */ 1);
+    CelAbstractSyntaxTree astA = customCompiler.compile("string_var.has('a')").getAst();
+    CelAbstractSyntaxTree astB = customCompiler.compile("string_var.has('b')").getAst();
+
+    CelVerificationResult result = UNCHECKED_VERIFIER.verifyEquivalence(astA, astB);
+
+    assertThat(result.status()).isEqualTo(VerificationStatus.INCONCLUSIVE);
+    assertThat(result.reason()).contains("calls to `has`");
+  }
+
+  @Test
+  public void isAlwaysTrue_customMemberHasFunctionTautology_verified() throws Exception {
+    CelAbstractSyntaxTree ast =
+        customMemberFunctionCompiler("has", /* argCount= */ 1)
+            .compile("string_var.has('a') || !string_var.has('a')")
+            .getAst();
+
+    CelVerificationResult result = UNCHECKED_VERIFIER.isAlwaysTrue(ast);
+
+    assertWithMessage(result.message())
+        .that(result.status())
+        .isEqualTo(VerificationStatus.VERIFIED);
+  }
+
+  @Test
+  public void isSatisfiable_customMacroNamedFunction_inconclusive(
+      @TestParameter({"has", "all", "exists", "exists_one", "existsOne", "filter", "map"})
+          String functionName)
+      throws Exception {
+    CelAbstractSyntaxTree ast =
+        customMemberFunctionCompiler(functionName, /* argCount= */ 0)
+            .compile(String.format("string_var.%s()", functionName))
+            .getAst();
+
+    CelVerificationResult result = UNCHECKED_VERIFIER.isSatisfiable(ast);
+
+    assertThat(result.status()).isEqualTo(VerificationStatus.INCONCLUSIVE);
+    assertThat(result.reason()).contains("calls to `" + functionName + "`");
+  }
+
+  private static CelCompiler customMemberFunctionCompiler(String functionName, int argCount) {
+    return CEL.toCompilerBuilder()
+        .addFunctionDeclarations(
+            CelFunctionDecl.newFunctionDeclaration(
+                functionName,
+                CelOverloadDecl.newMemberOverload(
+                    "custom_" + functionName,
+                    SimpleType.BOOL,
+                    Collections.nCopies(argCount + 1, SimpleType.STRING))))
+        .build();
   }
 
   // `list.first_elem()` folds with a loop condition that stops once the accumulator is set.
