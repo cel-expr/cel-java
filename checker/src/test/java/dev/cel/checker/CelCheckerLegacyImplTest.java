@@ -17,6 +17,7 @@ package dev.cel.checker;
 import static com.google.common.truth.Truth.assertThat;
 import static org.junit.Assert.assertThrows;
 
+import dev.cel.expr.Decl;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.ImmutableSet;
@@ -37,6 +38,7 @@ import dev.cel.common.CelSource;
 import dev.cel.common.CelValidationException;
 import dev.cel.common.CelVarDecl;
 import dev.cel.common.ast.CelExpr;
+import dev.cel.common.internal.EnvVisitor;
 import dev.cel.common.types.CelType;
 import dev.cel.common.types.CelTypeProvider;
 import dev.cel.common.types.EnumType;
@@ -51,6 +53,8 @@ import dev.cel.compiler.CelCompilerFactory;
 import dev.cel.expr.conformance.proto2.TestAllTypesExtensions;
 import dev.cel.expr.conformance.proto2.TestAllTypesProto;
 import dev.cel.expr.conformance.proto3.TestAllTypes;
+import dev.cel.parser.CelMacro;
+import java.util.List;
 import java.util.Optional;
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -235,6 +239,122 @@ public class CelCheckerLegacyImplTest {
     assertThat(newCheckerBuilder.messageTypes().build()).isEmpty();
     assertThat(newCheckerBuilder.fileTypes().build()).isEmpty();
     assertThat(newCheckerBuilder.checkerLibraries().build()).isEmpty();
+  }
+
+  @Test
+  public void check_timestampEpochOption_appliesToStandardScope(@TestParameter boolean enabled)
+      throws Exception {
+    CelChecker celChecker =
+        CelCompilerFactory.standardCelCheckerBuilder()
+            .setOptions(CelOptions.current().enableTimestampEpoch(enabled).build())
+            .build();
+    CelCompiler parser = CelCompilerFactory.standardCelCompilerBuilder().build();
+
+    assertThat(celChecker.check(parser.parse("timestamp(1)").getAst()).hasError())
+        .isEqualTo(!enabled);
+  }
+
+  @Test
+  public void check_standardDeclarations_onlyDeclaresIncludedFunctions() throws Exception {
+    CelChecker celChecker =
+        CelCompilerFactory.standardCelCheckerBuilder()
+            .setStandardEnvironmentEnabled(false)
+            .setStandardDeclarations(
+                CelStandardDeclarations.newBuilder().includeFunctions(StandardFunction.ADD).build())
+            .build();
+    CelCompiler parser = CelCompilerFactory.standardCelCompilerBuilder().build();
+
+    assertThat(celChecker.check(parser.parse("1 + 2").getAst()).hasError()).isFalse();
+    assertThat(celChecker.check(parser.parse("1 - 2").getAst()).hasError()).isTrue();
+  }
+
+  @Test
+  public void check_resolvedTypes_notVisibleToOtherCheckers() throws Exception {
+    CelChecker withMessageTypes =
+        CelCompilerFactory.standardCelCheckerBuilder()
+            .addMessageTypes(TestAllTypes.getDescriptor())
+            .build();
+    CelChecker withoutMessageTypes = CelCompilerFactory.standardCelCheckerBuilder().build();
+    CelCompiler parser = CelCompilerFactory.standardCelCompilerBuilder().build();
+    CelAbstractSyntaxTree ast = parser.parse("cel.expr.conformance.proto3.TestAllTypes{}").getAst();
+
+    assertThat(withMessageTypes.check(ast).hasError()).isFalse();
+    // Checks again, the first check added the resolved type to its own copy of the root scope.
+    assertThat(withMessageTypes.check(ast).hasError()).isFalse();
+    assertThat(withoutMessageTypes.check(ast).hasError()).isTrue();
+  }
+
+  @Test
+  public void check_standardEnvironmentDisabled_resolvedTypesNotAddedToDeclarations()
+      throws Exception {
+    CelCheckerLegacyImpl celChecker =
+        (CelCheckerLegacyImpl)
+            CelCompilerFactory.standardCelCheckerBuilder()
+                .setStandardEnvironmentEnabled(false)
+                .addMessageTypes(TestAllTypes.getDescriptor())
+                .addVarDeclarations(CelVarDecl.newVarDeclaration("x", SimpleType.INT))
+                .build();
+    CelCompiler parser = CelCompilerFactory.standardCelCompilerBuilder().build();
+    CelAbstractSyntaxTree ast = parser.parse("cel.expr.conformance.proto3.TestAllTypes{}").getAst();
+    ImmutableList<String> declarationNames = declarationNames(celChecker);
+
+    assertThat(celChecker.check(ast).hasError()).isFalse();
+    assertThat(celChecker.check(ast).hasError()).isFalse();
+    assertThat(declarationNames(celChecker)).isEqualTo(declarationNames);
+  }
+
+  private static ImmutableList<String> declarationNames(CelCheckerLegacyImpl celChecker) {
+    ImmutableList.Builder<String> names = ImmutableList.builder();
+    celChecker.accept(
+        new EnvVisitor() {
+          @Override
+          public void visitDecl(String name, List<Decl> decls) {
+            names.add(name);
+          }
+
+          @Override
+          public void visitMacro(CelMacro macro) {}
+        });
+    return names.build();
+  }
+
+  @Test
+  public void check_overlappingUserDeclarations_reportedOnEveryCheck() throws Exception {
+    CelChecker celChecker =
+        CelCompilerFactory.standardCelCheckerBuilder()
+            .addFunctionDeclarations(
+                CelFunctionDecl.newFunctionDeclaration(
+                    "f",
+                    CelOverloadDecl.newGlobalOverload("f_int", SimpleType.INT, SimpleType.INT)),
+                CelFunctionDecl.newFunctionDeclaration(
+                    "f",
+                    CelOverloadDecl.newGlobalOverload("f_dyn", SimpleType.INT, SimpleType.DYN)))
+            .build();
+    CelCompiler parser = CelCompilerFactory.standardCelCompilerBuilder().build();
+    CelAbstractSyntaxTree ast = parser.parse("1").getAst();
+
+    assertThat(celChecker.check(ast).getErrorString())
+        .contains("overlapping overload for name 'f'");
+    assertThat(celChecker.check(ast).getErrorString())
+        .contains("overlapping overload for name 'f'");
+  }
+
+  @Test
+  public void check_userDeclarationWithStandardSignature_shadowsStandardFunction()
+      throws Exception {
+    CelChecker celChecker =
+        CelCompilerFactory.standardCelCheckerBuilder()
+            .addFunctionDeclarations(
+                CelFunctionDecl.newFunctionDeclaration(
+                    "size",
+                    CelOverloadDecl.newMemberOverload(
+                        "custom_string_size", SimpleType.DOUBLE, SimpleType.STRING)))
+            .build();
+    CelCompiler parser = CelCompilerFactory.standardCelCompilerBuilder().build();
+
+    CelAbstractSyntaxTree ast = celChecker.check(parser.parse("'abc'.size()").getAst()).getAst();
+
+    assertThat(ast.getResultType()).isEqualTo(SimpleType.DOUBLE);
   }
 
   @Test

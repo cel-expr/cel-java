@@ -18,6 +18,8 @@ import static com.google.common.base.Preconditions.checkNotNull;
 import static com.google.common.collect.ImmutableSet.toImmutableSet;
 import static java.util.Arrays.stream;
 
+import com.google.common.collect.ImmutableCollection;
+import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.ImmutableSet;
 import com.google.errorprone.annotations.CanIgnoreReturnValue;
 import com.google.errorprone.annotations.Immutable;
@@ -51,10 +53,12 @@ public final class CelStandardDeclarations {
 
   /** An empty instance of {@link CelStandardDeclarations} with no functions or identifiers. */
   public static final CelStandardDeclarations EMPTY =
-      new CelStandardDeclarations(ImmutableSet.of(), ImmutableSet.of());
+      new CelStandardDeclarations(ImmutableMap.of(), ImmutableMap.of());
 
-  private final ImmutableSet<CelFunctionDecl> celFunctionDecls;
-  private final ImmutableSet<CelVarDecl> celIdentDecls;
+  // Declarations keyed by name, as added to the type-checker environment. Declarations are built
+  // from the standard functions and identifiers, so their names are unique.
+  private final ImmutableMap<String, CelFunctionDecl> celFunctionDecls;
+  private final ImmutableMap<String, CelVarDecl> celIdentDecls;
 
   /** Enumeration of Standard Functions. */
   public enum StandardFunction implements CelFunctionDecl.Declarer {
@@ -1686,17 +1690,19 @@ public final class CelStandardDeclarations {
           "You may only populate one of the following builder methods: includeIdentifiers,"
               + " excludeIdentifiers or filterIdentifiers");
 
-      ImmutableSet.Builder<CelFunctionDecl> functionDeclBuilder = ImmutableSet.builder();
+      ImmutableMap.Builder<String, CelFunctionDecl> functionDeclBuilder = ImmutableMap.builder();
       for (StandardFunction standardFunction : StandardFunction.values()) {
         if (hasIncludeFunctions) {
           if (this.includeFunctions.contains(standardFunction)) {
-            functionDeclBuilder.add(standardFunction.celFunctionDecl);
+            functionDeclBuilder.put(
+                standardFunction.functionName, standardFunction.celFunctionDecl);
           }
           continue;
         }
         if (hasExcludeFunctions) {
           if (!this.excludeFunctions.contains(standardFunction)) {
-            functionDeclBuilder.add(standardFunction.celFunctionDecl);
+            functionDeclBuilder.put(
+                standardFunction.functionName, standardFunction.celFunctionDecl);
           }
           continue;
         }
@@ -1711,26 +1717,27 @@ public final class CelStandardDeclarations {
 
           ImmutableSet<StandardOverload> overloads = overloadBuilder.build();
           if (!overloads.isEmpty()) {
-            functionDeclBuilder.add(standardFunction.withOverloads(overloadBuilder.build()));
+            functionDeclBuilder.put(
+                standardFunction.functionName, standardFunction.withOverloads(overloads));
           }
           continue;
         }
 
-        functionDeclBuilder.add(standardFunction.celFunctionDecl);
+        functionDeclBuilder.put(standardFunction.functionName, standardFunction.celFunctionDecl);
       }
 
-      ImmutableSet.Builder<CelVarDecl> identBuilder = ImmutableSet.builder();
+      ImmutableMap.Builder<String, CelVarDecl> identBuilder = ImmutableMap.builder();
       for (StandardIdentifier standardIdentifier : StandardIdentifier.values()) {
         if (hasIncludeIdentifiers) {
           if (this.includeIdentifiers.contains(standardIdentifier)) {
-            identBuilder.add(standardIdentifier.identDecl);
+            identBuilder.put(standardIdentifier.identDecl.name(), standardIdentifier.identDecl);
           }
           continue;
         }
 
         if (hasExcludeIdentifiers) {
           if (!this.excludeIdentifiers.contains(standardIdentifier)) {
-            identBuilder.add(standardIdentifier.identDecl);
+            identBuilder.put(standardIdentifier.identDecl.name(), standardIdentifier.identDecl);
           }
           continue;
         }
@@ -1738,15 +1745,16 @@ public final class CelStandardDeclarations {
         if (hasIdentifierFilter) {
           boolean includeIdent = identifierFilter.include(standardIdentifier);
           if (includeIdent) {
-            identBuilder.add(standardIdentifier.identDecl);
+            identBuilder.put(standardIdentifier.identDecl.name(), standardIdentifier.identDecl);
           }
           continue;
         }
 
-        identBuilder.add(standardIdentifier.identDecl);
+        identBuilder.put(standardIdentifier.identDecl.name(), standardIdentifier.identDecl);
       }
 
-      return new CelStandardDeclarations(functionDeclBuilder.build(), identBuilder.build());
+      return new CelStandardDeclarations(
+          functionDeclBuilder.buildOrThrow(), identBuilder.buildOrThrow());
     }
 
     private Builder() {
@@ -1779,16 +1787,38 @@ public final class CelStandardDeclarations {
     return new Builder();
   }
 
-  ImmutableSet<CelFunctionDecl> functionDecls() {
+  /** Returns the declarations of all the standard functions and identifiers. */
+  static CelStandardDeclarations all() {
+    return AllHolder.ALL;
+  }
+
+  /**
+   * Holds {@link #all()}, built on first use rather than when this class is initialized, since the
+   * standard functions and identifiers it is built from depend on this class being initialized.
+   */
+  private static final class AllHolder {
+    private static final CelStandardDeclarations ALL = newBuilder().build();
+  }
+
+  ImmutableCollection<CelFunctionDecl> functionDecls() {
+    return celFunctionDecls.values();
+  }
+
+  ImmutableCollection<CelVarDecl> identifierDecls() {
+    return celIdentDecls.values();
+  }
+
+  ImmutableMap<String, CelFunctionDecl> functionDeclsByName() {
     return celFunctionDecls;
   }
 
-  ImmutableSet<CelVarDecl> identifierDecls() {
+  ImmutableMap<String, CelVarDecl> identifierDeclsByName() {
     return celIdentDecls;
   }
 
   private CelStandardDeclarations(
-      ImmutableSet<CelFunctionDecl> celFunctionDecls, ImmutableSet<CelVarDecl> celIdentDecls) {
+      ImmutableMap<String, CelFunctionDecl> celFunctionDecls,
+      ImmutableMap<String, CelVarDecl> celIdentDecls) {
     this.celFunctionDecls = celFunctionDecls;
     this.celIdentDecls = celIdentDecls;
   }
