@@ -314,6 +314,8 @@ final class CelZ3OperatorTranslator {
         return typeSystem.isStruct(arg);
       case NULL_TYPE:
         return typeSystem.isNull(arg);
+      case TYPE:
+        return typeSystem.isType(arg);
       case OPAQUE:
         if (expectedType.name().equals(OptionalType.NAME)) {
           return typeSystem.isOptional(arg);
@@ -1243,6 +1245,10 @@ final class CelZ3OperatorTranslator {
 
   /** Whether {@code type} and, recursively, its type parameters are statically known. */
   private static boolean isConcrete(CelType type) {
+    if (type.kind() == CelKind.TYPE) {
+      // A type value holds no value of its parameter.
+      return true;
+    }
     return isStaticallyKnown(type)
         && type.parameters().stream().allMatch(CelZ3OperatorTranslator::isConcrete);
   }
@@ -1261,6 +1267,7 @@ final class CelZ3OperatorTranslator {
       case BYTES:
       case TIMESTAMP:
       case DURATION:
+      case TYPE:
         return true;
       case LIST:
       case MAP:

@@ -193,6 +193,7 @@ java_library(
         "//common/internal:proto_time_utils",
         "//common/types",
         "//common/types:cel_types",
+        "//common/types:default_type_provider",
         "//common/types:type_providers",
         "//common/values",
         "//common/values:cel_byte_string",

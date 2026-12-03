@@ -25,6 +25,7 @@ import com.google.common.collect.ImmutableSet;
 import com.google.errorprone.annotations.Immutable;
 import com.google.testing.junit.testparameterinjector.TestParameter;
 import com.google.testing.junit.testparameterinjector.TestParameterInjector;
+import com.google.testing.junit.testparameterinjector.TestParameters;
 // import com.google.testing.testsize.MediumTest;
 import com.microsoft.z3.ArrayExpr;
 import com.microsoft.z3.BoolExpr;
@@ -66,6 +67,7 @@ import dev.cel.parser.CelMacro;
 import dev.cel.parser.CelStandardMacro;
 import dev.cel.runtime.CelFunctionBinding;
 import dev.cel.runtime.CelUnknownSet;
+import dev.cel.testing.testdata.proto3.StandaloneGlobalEnum;
 import dev.cel.verifier.CelVerificationResult.VerificationStatus;
 import dev.cel.verifier.axioms.CelZ3FunctionAxiom;
 import dev.cel.verifier.axioms.CelZ3OverloadResult;
@@ -74,6 +76,7 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
+import java.util.function.BiFunction;
 import java.util.function.Consumer;
 import java.util.stream.IntStream;
 import org.junit.Before;
@@ -121,6 +124,7 @@ public final class CelVerifierZ3ImplTest {
           .addVar("dyn_var", SimpleType.DYN)
           .addVar("dyn_var2", SimpleType.DYN)
           .addVar("type_var", TypeType.create(SimpleType.DYN))
+          .addVar("type_list", ListType.create(TypeType.create(SimpleType.DYN)))
           .addVar("opt_var", OptionalType.create(SimpleType.INT))
           .addVar("opt_dyn_var", OptionalType.create(SimpleType.DYN))
           .addVar("nullable_int", NullableType.create(SimpleType.INT))
@@ -185,6 +189,16 @@ public final class CelVerifierZ3ImplTest {
 
   private enum IsSatisfiableTestCase {
     SATISFIABLE("x > 5", "x = (?:[6-9]|[1-9]\\d+)"),
+    TYPE_VALUE("type_var == int", "type_var = int$"),
+    TYPE_VALUE_OF_DECLARED_TYPE(
+        "type_var != int && type_var != uint && type_var != double && type_var != bool"
+            + " && type_var != string && type_var != bytes && type_var != null_type"
+            + " && type_var != list && type_var != map && type_var != type"
+            + " && type_var != optional_type && type_var != google.protobuf.Timestamp"
+            + " && type_var != google.protobuf.Duration",
+        "type_var = (cel\\.expr\\.conformance|google\\.protobuf)\\.[\\w.]+$"),
+    TYPE_OF_TRUNCATED_LIST("size(int_list) == 6 && dyn(type(int_list)) == list", "int_list = "),
+    TRUNCATED_TYPE_LIST_EQUALITY("size(type_list) == 6 && type_list == type_list", "type_list = "),
     OPTIONAL_OR_VALUE_SKIPS_APPROXIMATE_ALTERNATIVE(
         "optional.of(x).orValue(int('123')) == 7", "x = 7"),
     DYNAMIC_ARITHMETIC("request == 1 && request + 2 == 3", "request = 1"),
@@ -386,7 +400,8 @@ public final class CelVerifierZ3ImplTest {
     LIST_WITH_INEXACT_ELEMENT("dyn_list == [b'\\xc3\\xa9']", "dyn_list"),
     MAP_WITH_INEXACT_KEY("b'\\xc3\\xa9' in dyn_int_map", "dyn_int_map"),
     MAP_WITH_INEXACT_VALUE("string_dyn_map == {'a': b'\\xc3\\xa9'}", "string_dyn_map"),
-    OPTIONAL_WITH_INEXACT_VALUE("opt_dyn_var == optional.of(b'\\xc3\\xa9')", "opt_dyn_var");
+    OPTIONAL_WITH_INEXACT_VALUE("opt_dyn_var == optional.of(b'\\xc3\\xa9')", "opt_dyn_var"),
+    TYPE_VALUE("type_var == int", "type_var");
 
     private final String expr;
     private final String variableName;
@@ -431,33 +446,83 @@ public final class CelVerifierZ3ImplTest {
   @SuppressWarnings({"unchecked", "rawtypes"}) // Z3 Java API uses raw types.
   public void generateWitness_mapWithoutExactValue_valueEmpty(
       @TestParameter InexactMapTestCase testCase) {
-    try (Context ctx = new Context()) {
-      CelZ3TypeSystem typeSystem = new CelZ3TypeSystem(ctx, /* parameterizeUnknowns= */ false);
-      Expr<?> map = ctx.mkConst("map", typeSystem.celValueSort());
-      Expr<?> mapRef = typeSystem.getMapRef(map);
-      SeqExpr keys = ctx.mkEmptySeq(ctx.mkSeqSort(typeSystem.celValueSort()));
-      for (String key : testCase.keySequence) {
-        keys = ctx.mkConcat(keys, ctx.mkUnit(typeSystem.mkString(key)));
-      }
-      ArrayExpr presence = ctx.mkConstArray(typeSystem.celValueSort(), ctx.mkFalse());
-      for (String key : testCase.presentKeys) {
-        presence = ctx.mkStore(presence, (Expr) typeSystem.mkString(key), ctx.mkTrue());
-      }
-      Solver solver = ctx.mkSolver();
-      solver.add(typeSystem.isMap(map));
-      solver.add(ctx.mkEq(typeSystem.getMapKeys(mapRef), keys));
-      solver.add(ctx.mkEq(typeSystem.getMapPresence(mapRef), presence));
-      assertThat(solver.check()).isEqualTo(Status.SATISFIABLE);
+    CelWitness.Variable variable =
+        generateWitness(
+            "map",
+            (typeSystem, map) -> {
+              Context ctx = typeSystem.ctx();
+              Expr<?> mapRef = typeSystem.getMapRef(map);
+              SeqExpr keys = ctx.mkEmptySeq(ctx.mkSeqSort(typeSystem.celValueSort()));
+              for (String key : testCase.keySequence) {
+                keys = ctx.mkConcat(keys, ctx.mkUnit(typeSystem.mkString(key)));
+              }
+              ArrayExpr presence = ctx.mkConstArray(typeSystem.celValueSort(), ctx.mkFalse());
+              for (String key : testCase.presentKeys) {
+                presence = ctx.mkStore(presence, (Expr) typeSystem.mkString(key), ctx.mkTrue());
+              }
+              return ctx.mkAnd(
+                  typeSystem.isMap(map),
+                  ctx.mkEq(typeSystem.getMapKeys(mapRef), keys),
+                  ctx.mkEq(typeSystem.getMapPresence(mapRef), presence));
+            });
 
-      CelWitness witness =
-          CelZ3CounterexampleGenerator.generate(
+    assertThat(variable.value()).isEmpty();
+  }
+
+  @Test
+  @TestParameters({
+    "{name: 'int', expectedDisplay: 'int'}",
+    "{name: 'google.protobuf.Timestamp', expectedDisplay: 'google.protobuf.Timestamp'}",
+    "{name: '', expectedDisplay: '<type \"\">'}",
+    "{name: 'a b', expectedDisplay: '<type \"a b\">'}",
+  })
+  public void generate_typeValue_displaysNameOrQuotesIt(String name, String expectedDisplay) {
+    CelWitness.Variable variable =
+        generateWitness("t", (typeSystem, t) -> typeSystem.ctx().mkEq(t, typeSystem.mkType(name)));
+
+    assertThat(variable.displayValue()).isEqualTo(expectedDisplay);
+  }
+
+  @Test
+  public void isSatisfiable_typeExcludingAllKnownTypes_remainsSatisfiable() throws Exception {
+    Cel cel =
+        CelFactory.plannerCelBuilder()
+            .addCompilerLibraries(CelOptionalLibrary.INSTANCE)
+            .addRuntimeLibraries(CelOptionalLibrary.INSTANCE)
+            .addFileTypes(StandaloneGlobalEnum.getDescriptor().getFile())
+            .addMessageTypes(
+                TestAllTypes.getDescriptor()
+                    .findFieldByName("single_int64_wrapper")
+                    .getMessageType())
+            .addVar("type_var", TypeType.create(SimpleType.DYN))
+            .build();
+    CelAbstractSyntaxTree ast =
+        cel.compile(IsSatisfiableTestCase.TYPE_VALUE_OF_DECLARED_TYPE.expr).getAst();
+
+    CelVerificationResult result = checkedVerifier(cel).build().isSatisfiable(ast);
+
+    assertExact(result, VerificationStatus.VERIFIED);
+    assertThat(result.message()).doesNotContain("StandaloneGlobalEnum");
+    assertThat(result.message()).doesNotContain("google.protobuf.");
+  }
+
+  private static CelWitness.Variable generateWitness(
+      String name, BiFunction<CelZ3TypeSystem, Expr<?>, BoolExpr> constraint) {
+    try (Context ctx = new Context()) {
+      CelZ3TypeSystem typeSystem =
+          new CelZ3TypeSystem(ctx, /* parameterizeUnknowns= */ false, ImmutableSet.of());
+      Expr<?> variable = ctx.mkConst(name, typeSystem.celValueSort());
+      Solver solver = ctx.mkSolver();
+      solver.add(constraint.apply(typeSystem, variable));
+      assertThat(solver.check()).isEqualTo(Status.SATISFIABLE);
+      return CelZ3CounterexampleGenerator.generate(
               ctx,
               typeSystem,
               solver.getModel(),
               /* comprehensionUnrollLimit= */ 5,
-              ImmutableSet.of(map));
-
-      assertThat(witness.variables().get("map").value()).isEmpty();
+              ImmutableSet.of(variable))
+          .variables()
+          .get(name);
     }
   }
 
@@ -591,6 +656,7 @@ public final class CelVerifierZ3ImplTest {
 
   private enum ApproximationSourceTestCase {
     PARTIALLY_MODELED_FUNCTION("int(string_var) == 5", "calls to `int`"),
+    DYN_TYPE_VALUE("type(x) == dyn", "the `dyn` type as a value"),
     EMPTY_LIST_DYN_FIELD(
         "has(TestAllTypes{list_value: []}.list_value)",
         "whether empty `list(dyn)` and `map(string, dyn)` fields are set"),
@@ -1021,6 +1087,13 @@ public final class CelVerifierZ3ImplTest {
 
   private enum IsAlwaysTrueTestCase {
     LOGICAL_OR_CONSTANTS("true || false"),
+    TYPE_NOT_STRING("dyn('int') != int && type(x) != dyn('int')"),
+    TYPE_OF_TYPE(
+        "type(type) == type && [int, string].all(t, type(t) == type) && type(type(dyn_var)) =="
+            + " type && type(type_var) == type"),
+    TYPE_IN_LIST("int in [int, string]"),
+    TYPE_LIST_EQUALITY("type_list == type_list"),
+    TYPE_OF_MESSAGE("type(TestAllTypes{}) == TestAllTypes"),
     // Elements of `dyn` inputs are never unknown.
     DYN_LIST_ELEMENT_NOT_UNKNOWN(
         "size(dyn_list) == 1 ? (dyn_list.exists(x, x == 1) || !dyn_list.exists(x, x == 1)) : true"),
@@ -2043,6 +2116,7 @@ public final class CelVerifierZ3ImplTest {
   }
 
   private enum IsAlwaysTrueViolationTestCase {
+    STRING_NAMING_TYPE("!(dyn_var == 'int' && dyn_var != int)", "dyn_var = \"int\""),
     // `[NaN]` differs from itself.
     DYNAMIC_LIST_VARIABLE_EQUALITY("dyn_list == dyn_list", "dyn_list = \\[double\\(\"NaN\"\\)\\]"),
     DYNAMIC_MAP_VARIABLE_EQUALITY(
@@ -4023,7 +4097,8 @@ public final class CelVerifierZ3ImplTest {
                 SimpleType.BOOL,
                 SimpleType.STRING,
                 SimpleType.BYTES,
-                StructTypeReference.create("test.Message")));
+                StructTypeReference.create("test.Message"),
+                TypeType.create(SimpleType.DYN)));
     CelZ3FunctionAxiom dummyAxiom =
         CelZ3FunctionAxiom.newBuilder(dummyDecl)
             .addOverloadTranslator(
@@ -4041,20 +4116,27 @@ public final class CelVerifierZ3ImplTest {
             .addVar("string_var", SimpleType.STRING)
             .addVar("bytes_var", SimpleType.BYTES)
             .addVar("msg_var", StructTypeReference.create("test.Message"))
+            .addVar("type_var", TypeType.create(SimpleType.DYN))
             .addFunctionDeclarations(dummyDecl)
             .build();
     CelVerifier verifier =
         CelVerifierZ3Impl.newBuilder(cel).addFunctionAxioms(ImmutableList.of(dummyAxiom)).build();
     CelAbstractSyntaxTree ast =
         cel.compile(
-                "dummy_all_types(uint_var, double_var, bool_var, string_var, bytes_var, msg_var) =="
-                    + " true")
+                "dummy_all_types(uint_var, double_var, bool_var, string_var, bytes_var, msg_var,"
+                    + " type_var) == true")
             .getAst();
 
     CelVerificationResult result = verifier.isAlwaysTrue(ast);
     assertWithMessage(result.message())
         .that(result.status())
         .isEqualTo(VerificationStatus.VERIFIED);
+    CelAbstractSyntaxTree badTypeAst =
+        cel.compile(
+                "dummy_all_types(uint_var, double_var, bool_var, string_var, bytes_var, msg_var,"
+                    + " dyn('int')) == true")
+            .getAst();
+    assertThat(verifier.isAlwaysTrue(badTypeAst).status()).isEqualTo(VerificationStatus.VIOLATED);
   }
 
   @Test
