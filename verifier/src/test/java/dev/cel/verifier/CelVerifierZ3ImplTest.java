@@ -25,6 +25,7 @@ import com.google.common.collect.ImmutableSet;
 import com.google.errorprone.annotations.Immutable;
 import com.google.testing.junit.testparameterinjector.TestParameter;
 import com.google.testing.junit.testparameterinjector.TestParameterInjector;
+import com.google.testing.junit.testparameterinjector.TestParameters;
 // import com.google.testing.testsize.MediumTest;
 import com.microsoft.z3.ArrayExpr;
 import com.microsoft.z3.BoolExpr;
@@ -55,6 +56,7 @@ import dev.cel.common.types.SimpleType;
 import dev.cel.common.types.StructTypeReference;
 import dev.cel.common.types.TypeType;
 import dev.cel.compiler.CelCompiler;
+import dev.cel.expr.conformance.proto2.TestAllTypesExtensions;
 import dev.cel.expr.conformance.proto3.TestAllTypes;
 import dev.cel.extensions.CelExtensions;
 import dev.cel.extensions.CelOptionalLibrary;
@@ -66,6 +68,7 @@ import dev.cel.parser.CelMacro;
 import dev.cel.parser.CelStandardMacro;
 import dev.cel.runtime.CelFunctionBinding;
 import dev.cel.runtime.CelUnknownSet;
+import dev.cel.testing.testdata.proto3.StandaloneGlobalEnum;
 import dev.cel.verifier.CelVerificationResult.VerificationStatus;
 import dev.cel.verifier.axioms.CelZ3FunctionAxiom;
 import dev.cel.verifier.axioms.CelZ3OverloadResult;
@@ -74,6 +77,7 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
+import java.util.function.BiFunction;
 import java.util.function.Consumer;
 import java.util.stream.IntStream;
 import org.junit.Before;
@@ -121,6 +125,7 @@ public final class CelVerifierZ3ImplTest {
           .addVar("dyn_var", SimpleType.DYN)
           .addVar("dyn_var2", SimpleType.DYN)
           .addVar("type_var", TypeType.create(SimpleType.DYN))
+          .addVar("type_list", ListType.create(TypeType.create(SimpleType.DYN)))
           .addVar("opt_var", OptionalType.create(SimpleType.INT))
           .addVar("opt_dyn_var", OptionalType.create(SimpleType.DYN))
           .addVar("nullable_int", NullableType.create(SimpleType.INT))
@@ -185,6 +190,16 @@ public final class CelVerifierZ3ImplTest {
 
   private enum IsSatisfiableTestCase {
     SATISFIABLE("x > 5", "x = (?:[6-9]|[1-9]\\d+)"),
+    TYPE_VALUE("type_var == int", "type_var = int$"),
+    TYPE_VALUE_OF_DECLARED_TYPE(
+        "type_var != int && type_var != uint && type_var != double && type_var != bool"
+            + " && type_var != string && type_var != bytes && type_var != null_type"
+            + " && type_var != list && type_var != map && type_var != type"
+            + " && type_var != optional_type && type_var != google.protobuf.Timestamp"
+            + " && type_var != google.protobuf.Duration",
+        "type_var = (cel\\.expr\\.conformance|google\\.protobuf)\\.[\\w.]+$"),
+    TYPE_OF_TRUNCATED_LIST("size(int_list) == 6 && dyn(type(int_list)) == list", "int_list = "),
+    TRUNCATED_TYPE_LIST_EQUALITY("size(type_list) == 6 && type_list == type_list", "type_list = "),
     OPTIONAL_OR_VALUE_SKIPS_APPROXIMATE_ALTERNATIVE(
         "optional.of(x).orValue(int('123')) == 7", "x = 7"),
     DYNAMIC_ARITHMETIC("request == 1 && request + 2 == 3", "request = 1"),
@@ -247,6 +262,10 @@ public final class CelVerifierZ3ImplTest {
     OR_VALUE_OF_DYN_NAN(
         "dyn_var.orValue(1) != dyn_var.orValue(1)",
         "dyn_var = optional\\.of\\(double\\(\"NaN\"\\)\\)"),
+    OPTIONAL_OF_NAN_NEQ_ITSELF(
+        "opt_dyn_var != opt_dyn_var", "opt_dyn_var = optional\\.of\\(double\\(\"NaN\"\\)\\)"),
+    OPTIONAL_PAST_UNROLL_LIMIT_NEQ_NONE(
+        "size(dyn_list) == 6 && optional.of(dyn_list) != optional.none()", "dyn_list = "),
     // Indexing and conditionals return existing values, so they do not inherit truncated type
     // constraints from their operands.
     DYN_ELEMENT_OF_LONG_NESTED_LIST_EQUALITY(
@@ -386,7 +405,8 @@ public final class CelVerifierZ3ImplTest {
     LIST_WITH_INEXACT_ELEMENT("dyn_list == [b'\\xc3\\xa9']", "dyn_list"),
     MAP_WITH_INEXACT_KEY("b'\\xc3\\xa9' in dyn_int_map", "dyn_int_map"),
     MAP_WITH_INEXACT_VALUE("string_dyn_map == {'a': b'\\xc3\\xa9'}", "string_dyn_map"),
-    OPTIONAL_WITH_INEXACT_VALUE("opt_dyn_var == optional.of(b'\\xc3\\xa9')", "opt_dyn_var");
+    OPTIONAL_WITH_INEXACT_VALUE("opt_dyn_var == optional.of(b'\\xc3\\xa9')", "opt_dyn_var"),
+    TYPE_VALUE("type_var == int", "type_var");
 
     private final String expr;
     private final String variableName;
@@ -431,33 +451,130 @@ public final class CelVerifierZ3ImplTest {
   @SuppressWarnings({"unchecked", "rawtypes"}) // Z3 Java API uses raw types.
   public void generateWitness_mapWithoutExactValue_valueEmpty(
       @TestParameter InexactMapTestCase testCase) {
-    try (Context ctx = new Context()) {
-      CelZ3TypeSystem typeSystem = new CelZ3TypeSystem(ctx, /* parameterizeUnknowns= */ false);
-      Expr<?> map = ctx.mkConst("map", typeSystem.celValueSort());
-      Expr<?> mapRef = typeSystem.getMapRef(map);
-      SeqExpr keys = ctx.mkEmptySeq(ctx.mkSeqSort(typeSystem.celValueSort()));
-      for (String key : testCase.keySequence) {
-        keys = ctx.mkConcat(keys, ctx.mkUnit(typeSystem.mkString(key)));
-      }
-      ArrayExpr presence = ctx.mkConstArray(typeSystem.celValueSort(), ctx.mkFalse());
-      for (String key : testCase.presentKeys) {
-        presence = ctx.mkStore(presence, (Expr) typeSystem.mkString(key), ctx.mkTrue());
-      }
-      Solver solver = ctx.mkSolver();
-      solver.add(typeSystem.isMap(map));
-      solver.add(ctx.mkEq(typeSystem.getMapKeys(mapRef), keys));
-      solver.add(ctx.mkEq(typeSystem.getMapPresence(mapRef), presence));
-      assertThat(solver.check()).isEqualTo(Status.SATISFIABLE);
+    CelWitness.Variable variable =
+        generateWitness(
+            "map",
+            (typeSystem, map) -> {
+              Context ctx = typeSystem.ctx();
+              Expr<?> mapRef = typeSystem.getMapRef(map);
+              SeqExpr keys = ctx.mkEmptySeq(ctx.mkSeqSort(typeSystem.celValueSort()));
+              for (String key : testCase.keySequence) {
+                keys = ctx.mkConcat(keys, ctx.mkUnit(typeSystem.mkString(key)));
+              }
+              ArrayExpr presence = ctx.mkConstArray(typeSystem.celValueSort(), ctx.mkFalse());
+              for (String key : testCase.presentKeys) {
+                presence = ctx.mkStore(presence, (Expr) typeSystem.mkString(key), ctx.mkTrue());
+              }
+              return ctx.mkAnd(
+                  typeSystem.isMap(map),
+                  ctx.mkEq(typeSystem.getMapKeys(mapRef), keys),
+                  ctx.mkEq(typeSystem.getMapPresence(mapRef), presence));
+            });
 
-      CelWitness witness =
-          CelZ3CounterexampleGenerator.generate(
+    assertThat(variable.value()).isEmpty();
+  }
+
+  @Test
+  @TestParameters({
+    "{name: 'int', expectedDisplay: 'int'}",
+    "{name: 'google.protobuf.Timestamp', expectedDisplay: 'google.protobuf.Timestamp'}",
+    "{name: '', expectedDisplay: '<type \"\">'}",
+    "{name: 'a b', expectedDisplay: '<type \"a b\">'}",
+  })
+  public void generate_typeValue_displaysNameOrQuotesIt(String name, String expectedDisplay) {
+    CelWitness.Variable variable =
+        generateWitness("t", (typeSystem, t) -> typeSystem.ctx().mkEq(t, typeSystem.mkType(name)));
+
+    assertThat(variable.displayValue()).isEqualTo(expectedDisplay);
+  }
+
+  @Test
+  public void isSatisfiable_typeExcludingAllKnownTypes_remainsSatisfiable() throws Exception {
+    Cel cel =
+        CelFactory.plannerCelBuilder()
+            .addCompilerLibraries(CelOptionalLibrary.INSTANCE)
+            .addRuntimeLibraries(CelOptionalLibrary.INSTANCE)
+            .addFileTypes(StandaloneGlobalEnum.getDescriptor().getFile())
+            .addMessageTypes(
+                TestAllTypes.getDescriptor()
+                    .findFieldByName("single_int64_wrapper")
+                    .getMessageType())
+            .addVar("type_var", TypeType.create(SimpleType.DYN))
+            .build();
+    CelAbstractSyntaxTree ast =
+        cel.compile(IsSatisfiableTestCase.TYPE_VALUE_OF_DECLARED_TYPE.expr).getAst();
+
+    CelVerificationResult result = checkedVerifier(cel).build().isSatisfiable(ast);
+
+    assertExact(result, VerificationStatus.VERIFIED);
+    assertThat(result.message()).doesNotContain("StandaloneGlobalEnum");
+    assertThat(result.message()).doesNotContain("google.protobuf.");
+  }
+
+  @Test
+  public void isSatisfiable_unknownOptionalEmptyDynListField_returnsViolated() throws Exception {
+    CelVerifier verifier = checkedVerifier(CEL).addUnknownIdentifier("opt_dyn_var").build();
+    CelAbstractSyntaxTree ast =
+        CEL.compile(
+                "TestAllTypes{?list_value: opt_dyn_var} == TestAllTypes{single_int64: 1}"
+                    + " && (dyn_var.exists(e, e == 1) || true)")
+            .getAst();
+
+    CelVerificationResult result = verifier.isSatisfiable(ast);
+
+    assertExact(result, VerificationStatus.VIOLATED);
+  }
+
+  @Test
+  public void verifyEquivalence_unknownOptionalStructEntry_notEquivalentToError() throws Exception {
+    CelVerifier verifier =
+        CelVerifierFactory.newVerifier(CEL).addUnknownIdentifier("opt_dyn_var").build();
+    CelAbstractSyntaxTree astA =
+        CEL.compile("TestAllTypes{?single_int64: opt_dyn_var, single_int64: dyn(1.5)}").getAst();
+    CelAbstractSyntaxTree astB = CEL.compile("TestAllTypes{single_int64: dyn(1.5)}").getAst();
+
+    CelVerificationResult result = verifier.verifyEquivalence(astA, astB);
+
+    assertExact(result, VerificationStatus.VIOLATED);
+  }
+
+  @Test
+  public void isAlwaysTrue_proto2ExtensionFieldOfOtherKind_returnsViolated() throws Exception {
+    Cel cel =
+        CelFactory.plannerCelBuilder()
+            .setContainer(CelContainer.ofName("cel.expr.conformance.proto2"))
+            .addFileTypes(TestAllTypesExtensions.getDescriptor())
+            .addVar("dyn_var", SimpleType.DYN)
+            .build();
+    CelAbstractSyntaxTree ast =
+        cel.compile(
+                "dyn_var != 1.5 || !(TestAllTypes{`cel.expr.conformance.proto2.int32_ext`:"
+                    + " dyn_var} == TestAllTypes{})")
+            .getAst();
+
+    CelVerificationResult result = checkedVerifier(cel).build().isAlwaysTrue(ast);
+
+    assertExact(result, VerificationStatus.VIOLATED);
+    assertThat(result.message()).contains("dyn_var = 1.5");
+  }
+
+  private static CelWitness.Variable generateWitness(
+      String name, BiFunction<CelZ3TypeSystem, Expr<?>, BoolExpr> constraint) {
+    try (Context ctx = new Context()) {
+      CelZ3TypeSystem typeSystem =
+          new CelZ3TypeSystem(ctx, /* parameterizeUnknowns= */ false, ImmutableSet.of());
+      Expr<?> variable = ctx.mkConst(name, typeSystem.celValueSort());
+      Solver solver = ctx.mkSolver();
+      solver.add(constraint.apply(typeSystem, variable));
+      assertThat(solver.check()).isEqualTo(Status.SATISFIABLE);
+      return CelZ3CounterexampleGenerator.generate(
               ctx,
               typeSystem,
               solver.getModel(),
               /* comprehensionUnrollLimit= */ 5,
-              ImmutableSet.of(map));
-
-      assertThat(witness.variables().get("map").value()).isEmpty();
+              ImmutableSet.of(variable))
+          .variables()
+          .get(name);
     }
   }
 
@@ -591,6 +708,7 @@ public final class CelVerifierZ3ImplTest {
 
   private enum ApproximationSourceTestCase {
     PARTIALLY_MODELED_FUNCTION("int(string_var) == 5", "calls to `int`"),
+    DYN_TYPE_VALUE("type(x) == dyn", "the `dyn` type as a value"),
     EMPTY_LIST_DYN_FIELD(
         "has(TestAllTypes{list_value: []}.list_value)",
         "whether empty `list(dyn)` and `map(string, dyn)` fields are set"),
@@ -646,7 +764,13 @@ public final class CelVerifierZ3ImplTest {
         "comparisons of lists, maps, messages or optionals read out of lists and maps"),
     DYN_LIST_VARIABLES(
         "size(dyn_var) == 1 && dyn_var[0] == 1 && dyn_var == dyn_var2",
-        "comparisons of lists or maps typed dyn");
+        "comparisons of lists, maps or optionals typed dyn"),
+    DYN_OPTIONAL_VARIABLES(
+        "dyn_var.hasValue() && dyn_var == dyn_var2",
+        "comparisons of lists, maps or optionals typed dyn"),
+    OPTIONAL_VALUES_TYPED_DYN(
+        "size(dyn_var) == 1 && dyn_var[0] == 1 && opt_dyn_var == optional.of(dyn_var)",
+        "comparisons of lists, maps or optionals typed dyn");
 
     private final String expr;
     private final String expectedSources;
@@ -726,6 +850,12 @@ public final class CelVerifierZ3ImplTest {
   }
 
   private enum IsSatisfiableInconclusiveTestCase {
+    STRUCT_LITERAL_OPTIONAL_TRUNCATED_COMPREHENSION(
+        "size(int_list) == 6 && TestAllTypes{?single_int64: int_list.map(e, e) == [1, 2, 3, 4, 5,"
+            + " 6] ? optional.of(1) : optional.none()} == TestAllTypes{}"),
+    JSON_VALUE_OPTIONAL_TRUNCATED_COMPREHENSION(
+        "size(int_list) == 6 && google.protobuf.Value{?number_value: int_list.map(e, e) == [1, 2,"
+            + " 3, 4, 5, 6] ? optional.of(1.0) : optional.none()} == null"),
     OPTIONAL_OR_VALUE_EMPTY_RECEIVER_APPROXIMATE_ALTERNATIVE(
         "optional.none().orValue(int('123')) == 7"),
     OPTIONAL_OR_VALUE_APPROXIMATE_RECEIVER("optional.of(int('123')).orValue(1) == 7"),
@@ -882,6 +1012,8 @@ public final class CelVerifierZ3ImplTest {
     NULLABLE_NULL_AND_ONE("nullable_int == null && nullable_int == 1"),
     REPEATED_FIELD_FROM_NON_LIST(
         "dyn_var == 42 && TestAllTypes{repeated_int64: dyn_var} == TestAllTypes{}"),
+    ENUM_LITERAL_NON_INT_FIELD(
+        "dyn_var == 1.5 && has(TestAllTypes{standalone_enum: dyn_var}.standalone_enum)"),
     UNSATISFIABLE("x > 5 && x < 3"),
     DYN_RANGE_COMPREHENSION_MASKED_BY_FALSE("dyn_var.exists(e, e == 1) && false"),
     CONTRADICTORY_TYPES_FOR_DYNAMIC_VARIABLE("unknown_var + 1 == 2 && unknown_var[0] == 1"),
@@ -1020,7 +1152,44 @@ public final class CelVerifierZ3ImplTest {
   }
 
   private enum IsAlwaysTrueTestCase {
+    STRUCT_LITERAL_DUPLICATE_FIELD_LAST_WINS(
+        "TestAllTypes{single_int64: dyn_var, single_int64: 1}.single_int64 == 1"),
+    STRUCT_LITERAL_DUPLICATE_LIST_MAP_LAST_WINS(
+        "TestAllTypes{repeated_int64: dyn_var, repeated_int64: [1]}.repeated_int64 == [1]"
+            + " && TestAllTypes{map_string_string: dyn_var, map_string_string: {'a':"
+            + " 'b'}}.map_string_string == {'a': 'b'}"),
+    STRUCT_LITERAL_ABSENT_OPTIONAL_CLEARS_INVALID(
+        "TestAllTypes{single_int64: dyn_var, ?single_int64: optional.none()} == TestAllTypes{}"),
+    STRUCT_LITERAL_ABSENT_OPTIONAL_CLEARS_MESSAGE(
+        "TestAllTypes{standalone_message: TestAllTypes.NestedMessage{}, ?standalone_message:"
+            + " optional.none()} == TestAllTypes{}"),
+    STRUCT_LITERAL_ENUM_INT32_BOUNDS(
+        "has(TestAllTypes{standalone_enum: -2147483648}.standalone_enum)"
+            + " && has(TestAllTypes{standalone_enum: 2147483647}.standalone_enum)"),
+    JSON_VALUE_DUPLICATE_LAST_WINS(
+        "google.protobuf.Value{string_value: dyn_var, string_value: 'ok'} == 'ok'"),
+    JSON_VALUE_MULTI_FIELD_ABSENT_OPTIONAL(
+        "google.protobuf.Value{string_value: 'a', ?number_value: optional.none()} == 'a'"),
+    JSON_VALUE_REPEATED_PRESENT_KEEPS_ORDER(
+        "google.protobuf.Value{string_value: 'a', number_value: 1.0, string_value: 'b'} == 1.0"),
+    JSON_VALUE_ABSENT_OPTIONAL_MOVES_REPEATED_FIELD_TO_TAIL(
+        "google.protobuf.Value{string_value: 'a', ?string_value: optional.none(), number_value:"
+            + " 1.0, string_value: 'b'} == 'b'"),
+    JSON_VALUE_DYNAMIC_OPTIONAL_REPEATED_FIELD_ORDER(
+        "(opt_dyn_var == optional.of('a') || opt_dyn_var == optional.none())"
+            + " ? google.protobuf.Value{?string_value: opt_dyn_var, number_value: 1.0,"
+            + " string_value: 'b'} == (opt_dyn_var.hasValue() ? dyn(1.0) : dyn('b'))"
+            + " : true"),
+    WRAPPER_ABSENT_OPTIONAL_CLEARS_DUPLICATE(
+        "google.protobuf.Int64Value{value: dyn_var, ?value: optional.none()} == 0"),
     LOGICAL_OR_CONSTANTS("true || false"),
+    TYPE_NOT_STRING("dyn('int') != int && type(x) != dyn('int')"),
+    TYPE_OF_TYPE(
+        "type(type) == type && [int, string].all(t, type(t) == type) && type(type(dyn_var)) =="
+            + " type && type(type_var) == type"),
+    TYPE_IN_LIST("int in [int, string]"),
+    TYPE_LIST_EQUALITY("type_list == type_list"),
+    TYPE_OF_MESSAGE("type(TestAllTypes{}) == TestAllTypes"),
     // Elements of `dyn` inputs are never unknown.
     DYN_LIST_ELEMENT_NOT_UNKNOWN(
         "size(dyn_list) == 1 ? (dyn_list.exists(x, x == 1) || !dyn_list.exists(x, x == 1)) : true"),
@@ -1261,6 +1430,22 @@ public final class CelVerifierZ3ImplTest {
     OPTIONAL_NONE_EQ_NONE("optional.none() == optional.none()"),
     OPTIONAL_OF_EQ_OF("optional.of(1) == optional.of(1)"),
     OPTIONAL_OF_NEQ_NONE("optional.of(1) != optional.none()"),
+    OPTIONAL_OF_NUMERICALLY_EQUAL("dyn(optional.of(1)) == optional.of(1.0)"),
+    OPTIONAL_OF_NAN_NEQ_ITSELF("optional.of(0.0 / 0.0) != optional.of(0.0 / 0.0)"),
+    OPTIONAL_OF_NEG_ZERO_EQ("optional.of(0.0) == optional.of(-0.0)"),
+    OPTIONAL_OF_LIST_NUMERICALLY_EQUAL("optional.of([dyn(1)]) == optional.of([dyn(1.0)])"),
+    OPTIONAL_NEQ_NON_OPTIONAL("dyn_var == 1 ? opt_var != dyn_var : true"),
+    OPTIONAL_OF_LIST_VAR_EQ_ITSELF("optional.of(int_list) == optional.of(int_list)"),
+    OPTIONAL_LIST_IN_LIST_LITERAL_NUMERICALLY_EQUAL(
+        "[optional.of([dyn(1)])] == [optional.of([dyn(1.0)])]"),
+    OPTIONAL_SELECT_NUMERICALLY_EQUAL("optional.of({'a': dyn(1)}).a == optional.of(1.0)"),
+    OPTIONAL_MAP_VAR_IN_MAP_LITERAL(
+        "string_int_map == {'k': 1}"
+            + " ? {'a': optional.of(string_int_map)} == {'a': optional.of({'k': 1})} : true"),
+    // `int_list` holds ints past the unroll limit too.
+    OPTIONAL_OF_LIST_VAR_PAST_UNROLL_LIMIT(
+        "optional.of(int_list) == optional.of([1, 2, 3, 4, 5, 6]) && int_list_2 == [1, 2, 3, 4, 5,"
+            + " 6] ? int_list == int_list_2 : true"),
     OPTIONAL_VALUE("optional.of('test').value() == 'test'"),
     OPTIONAL_HAS_VALUE_TRUE("optional.of(true).hasValue()"),
     OPTIONAL_HAS_VALUE_FALSE("!optional.none().hasValue()"),
@@ -1919,7 +2104,9 @@ public final class CelVerifierZ3ImplTest {
     TIMESTAMP_INT_CONVERSION_OUT_OF_BOUNDS(
         "timestamp(999999999999999) == timestamp(999999999999999)"),
     TIMESTAMP_INT_CONVERSION_UNDERFLOW(
-        "timestamp(-999999999999999) == timestamp(-999999999999999)");
+        "timestamp(-999999999999999) == timestamp(-999999999999999)"),
+    TIMESTAMP_DUPLICATE_ENTRY_ERROR(
+        "google.protobuf.Timestamp{seconds: 1 / 0, seconds: 1} == timestamp(1)");
 
     final String expr;
 
@@ -2043,6 +2230,58 @@ public final class CelVerifierZ3ImplTest {
   }
 
   private enum IsAlwaysTrueViolationTestCase {
+    STRUCT_LITERAL_FIELD_OF_OTHER_KIND(
+        "dyn_var != 1.5 || TestAllTypes{single_int64: dyn_var}.single_int64 == 5",
+        "dyn_var = 1\\.5"),
+    STRUCT_LITERAL_NULL_FIELD(
+        "dyn_var != null || TestAllTypes{single_int64: dyn_var}.single_int64 == 0",
+        "dyn_var = null"),
+    STRUCT_LITERAL_OPTIONAL_FIELD_OF_OTHER_KIND(
+        "dyn_var != 1.5 || TestAllTypes{?single_int64: optional.of(dyn_var)}.single_int64 == 5",
+        "dyn_var = 1\\.5"),
+    STRUCT_LITERAL_WRAPPER_FIELD_OF_OTHER_KIND(
+        "dyn_var != 'a' || TestAllTypes{single_int64_wrapper: dyn_var}.single_int64_wrapper == 5",
+        "dyn_var = \"a\""),
+    STRUCT_LITERAL_ENUM_FIELD_OF_OTHER_KIND(
+        "dyn_var != 1.5 || has(TestAllTypes{standalone_enum: dyn_var}.standalone_enum)",
+        "dyn_var = 1\\.5"),
+    STRUCT_LITERAL_REPEATED_FIELD_OF_OTHER_KIND(
+        "dyn_var != 1 || has(TestAllTypes{repeated_int64: dyn_var}.repeated_int64)", "dyn_var = 1"),
+    STRUCT_LITERAL_ENUM_FIELD_OUT_OF_RANGE(
+        "x != 2147483648 || has(TestAllTypes{standalone_enum: x}.standalone_enum)",
+        "x = 2147483648"),
+    STRUCT_LITERAL_ENUM_FIELD_UNDERFLOW(
+        "x != -2147483649 || has(TestAllTypes{standalone_enum: x}.standalone_enum)",
+        "x = -2147483649"),
+    STRUCT_LITERAL_INVALID_FIELD_OVERRIDES_APPROXIMATION(
+        "dyn_var != 1.5 || TestAllTypes{repeated_value: [], single_int64: dyn_var} =="
+            + " TestAllTypes{}",
+        "dyn_var = 1\\.5"),
+    STRUCT_LITERAL_DUPLICATE_INVALID_OVERRIDES_EMPTY_DYN_LIST(
+        "dyn_var != 1 || TestAllTypes{list_value: [], list_value: dyn_var} == TestAllTypes{}",
+        "dyn_var = 1"),
+    JSON_VALUE_SCALAR_FIELD_OF_OTHER_KIND(
+        "dyn_var != 1.5 || google.protobuf.Value{string_value: dyn_var} == 1.5", "dyn_var = 1\\.5"),
+    JSON_VALUE_OPTIONAL_FIELD_OF_OTHER_KIND(
+        "dyn_var != 'a' || google.protobuf.Value{?number_value: optional.of(dyn_var)} == 'a'",
+        "dyn_var = \"a\""),
+    JSON_VALUE_NULL_VALUE_OF_OTHER_KIND(
+        "dyn_var != 'a' || google.protobuf.Value{null_value: dyn_var} == null", "dyn_var = \"a\""),
+    JSON_VALUE_NULL_VALUE_OUT_OF_RANGE(
+        "x != 2147483648 || google.protobuf.Value{null_value: x} == null", "x = 2147483648"),
+    JSON_VALUE_OVERRIDDEN_ONEOF_VALIDATED(
+        "dyn_var != 1.5 || google.protobuf.Value{string_value: dyn_var, number_value: 1.0} == 1.0",
+        "dyn_var = 1\\.5"),
+    JSON_VALUE_DYNAMIC_OPTIONAL_ABSENT_MOVES_TO_TAIL(
+        "opt_dyn_var != optional.none()"
+            + " || google.protobuf.Value{?string_value: opt_dyn_var, number_value: 1.0,"
+            + " string_value: 'b'} == 1.0",
+        "opt_dyn_var = optional\\.none\\(\\)"),
+    JSON_LIST_VALUE_OF_OTHER_KIND(
+        "dyn_var != 1 || google.protobuf.ListValue{values: dyn_var} != []", "dyn_var = 1"),
+    JSON_STRUCT_OF_OTHER_KIND(
+        "dyn_var != 1 || google.protobuf.Struct{fields: dyn_var} != {}", "dyn_var = 1"),
+    STRING_NAMING_TYPE("!(dyn_var == 'int' && dyn_var != int)", "dyn_var = \"int\""),
     // `[NaN]` differs from itself.
     DYNAMIC_LIST_VARIABLE_EQUALITY("dyn_list == dyn_list", "dyn_list = \\[double\\(\"NaN\"\\)\\]"),
     DYNAMIC_MAP_VARIABLE_EQUALITY(
@@ -2062,16 +2301,16 @@ public final class CelVerifierZ3ImplTest {
     NARROWED_TYPE_NUMERIC_EQUALITY(
         "dyn_var == optional.of(1) ? optional.ofNonZeroValue('').or(dyn_var).value() != dyn(1.0)"
             + " : true",
-        "dyn_var = optional\\.of\\(1\\)"),
+        "dyn_var = optional\\.of\\(1(u|\\.0)?\\)"),
     NARROWED_OPTIONAL_INDEX_NOT_CONTAINER(
         "dyn_var == optional.of(42) ? dyn_var.orValue(optional.of([1]))[0] in [42, optional.of(42)]"
             + " : true",
-        "dyn_var = optional\\.of\\(42\\)"),
+        "dyn_var = optional\\.of\\(42(u|\\.0)?\\)"),
     NARROWED_OPTIONAL_MAP_SELECTED(
         "dyn_var == optional.of(optional.of(42))"
             + " ? (dyn_var.orValue(optional.of({'a': 1})).a.hasValue()"
             + " || !dyn_var.orValue(optional.of({'a': 1})).a.hasValue()) : true",
-        "dyn_var = optional\\.of\\(optional\\.of\\(42\\)\\)"),
+        "dyn_var = optional\\.of\\(optional\\.of\\(42(u|\\.0)?\\)\\)"),
     // Map literal keys must be strings, ints, uints or bools, and can't repeat.
     MAP_LITERAL_RANGE_REPEATED_KEY("x == 1 ? {x: 'a', 1u: 'b'}.all(k, true) : true", "x = 1"),
     MAP_LITERAL_DOUBLE_KEY("{1.0: 'a'}[dyn(1)] == 'a'", "Condition is not always true\\."),
@@ -2450,6 +2689,12 @@ public final class CelVerifierZ3ImplTest {
   }
 
   private enum IsInconclusiveTestCase {
+    STRUCT_LITERAL_APPROXIMATE_FIELD_INVALID(
+        "TestAllTypes{single_int64: (TestAllTypes{list_value: []} == TestAllTypes{} ? dyn(1.5) :"
+            + " dyn(1))}.single_int64 == 1"),
+    JSON_VALUE_APPROXIMATE_FIELD_INVALID(
+        "google.protobuf.Value{string_value: (TestAllTypes{list_value: []} == TestAllTypes{} ?"
+            + " dyn(1.5) : dyn('ok'))} == 'ok'"),
     // int('5') == 5 is approximate and may really be true, which absorbs the 1 / 0 error.
     APPROXIMATE_MATCH_BEFORE_ERROR(
         "int_list == [1, 0] ? int_list.exists(x, x == 1 ? int('5') == 5 : 1 / x == 1) : true"),
@@ -2529,6 +2774,10 @@ public final class CelVerifierZ3ImplTest {
         "{\"key\": request.matches('a') ? 1 : 2}.all(k, v, v == 1)"),
     BIND_APPROXIMATE_ACCU("cel.bind(x, request.matches('a') ? 1 : 2, x == 1)"),
     BIND_APPROXIMATE_BODY("cel.bind(x, 1, x == 1 && request.matches('a'))"),
+    // The optionals are typed dyn, and optional.of(1.0) equals optional.of(1).
+    OR_WITH_DYN_ALTERNATIVE(
+        "dyn_var == optional.of(optional.of(1)) && type(dyn_var.value().value()) == double"
+            + " ? optional.ofNonZeroValue('').or(dyn_var).value() != dyn(optional.of(1)) : true"),
     COMPREHENSION_OPTIONAL_MAP_ENTRY(
         "size(int_list) == 6 ? size(int_list.map(x, {? x: optional.of(1)})) == 6 : true"),
     COMPREHENSION_OPTIONAL_STRUCT_ENTRY(
@@ -2594,12 +2843,6 @@ public final class CelVerifierZ3ImplTest {
         "test_all_types.single_any != test_all_types.single_any"
             + " ? 0.0 / 0.0 : test_all_types.single_any",
         "test_all_types.single_any"),
-    // TODO: number_value set from an optional isn't checked to be a double, so it may
-    // be a list here.
-    DYN_OPTIONAL_JSON_NAN_AND_LITERAL(
-        "google.protobuf.Value{?number_value: dyn_var} != google.protobuf.Value{?number_value:"
-            + " dyn_var} ? 0.0 / 0.0 : google.protobuf.Value{?number_value: dyn_var}",
-        "google.protobuf.Value{?number_value: dyn_var}"),
     // The lists nested in literals are compared element-wise up to the unroll limit.
     NESTED_LIST_VARIABLE_EQUALITY(
         "[int_list] == [int_list_2] ? int_list == int_list_2 : true", "true"),
@@ -2712,6 +2955,10 @@ public final class CelVerifierZ3ImplTest {
   }
 
   private enum EquivalenceTestCase {
+    DYN_OPTIONAL_JSON_NAN_AND_LITERAL(
+        "google.protobuf.Value{?number_value: dyn_var} != google.protobuf.Value{?number_value:"
+            + " dyn_var} ? 0.0 / 0.0 : google.protobuf.Value{?number_value: dyn_var}",
+        "google.protobuf.Value{?number_value: dyn_var}"),
     OPTIONAL_OR_VALUE_OF_NON_OPTIONAL("dyn(1).orValue(int('123'))", "1 / 0"),
     STRUCT_UNSET_TIMESTAMP_DEFAULT("TestAllTypes{}.single_timestamp", "timestamp(0)"),
     // Both are errors.
@@ -2799,6 +3046,8 @@ public final class CelVerifierZ3ImplTest {
     OPTIONAL_NONE_HAS_VALUE_EQUIVALENCE("optional.none().hasValue()", "false"),
     OPTIONAL_OF_NON_ZERO_VALUE_ARITHMETIC_EQUIVALENCE(
         "[optional.ofNonZeroValue(1 + 2 + 3)]", "[optional.of(6)]"),
+    OPTIONAL_EQUAL_TO_LITERAL(
+        "opt_var == optional.of(1) ? opt_var : optional.of(1)", "optional.of(1)"),
     OPTIONAL_OF_NON_ZERO_VALUE_INT_ZERO_EQUIVALENCE(
         "optional.ofNonZeroValue(0)", "optional.none()"),
     OPTIONAL_OF_NON_ZERO_VALUE_INT_NON_ZERO_EQUIVALENCE(
@@ -2977,7 +3226,8 @@ public final class CelVerifierZ3ImplTest {
         "optional.of(TestAllTypes{repeated_string: ['foo']}).?repeated_string[0]",
         "optional.of('foo')"),
     OPTIONAL_CHAINING_DYN(
-        "dyn_var == optional.of({'a': [1]}) ? dyn_var.a[0] : optional.of(1)", "optional.of(1)"),
+        "dyn_var == optional.of({'a': ['x']}) ? dyn_var.a[0] : optional.of('x')",
+        "optional.of('x')"),
     OPTIONAL_CHAINING_DYN_NONE(
         "request == optional.none() ? request.l : optional.none()", "optional.none()"),
     JSON_VALUE_BOOL("google.protobuf.Value{bool_value: true}", "true"),
@@ -4023,7 +4273,8 @@ public final class CelVerifierZ3ImplTest {
                 SimpleType.BOOL,
                 SimpleType.STRING,
                 SimpleType.BYTES,
-                StructTypeReference.create("test.Message")));
+                StructTypeReference.create("test.Message"),
+                TypeType.create(SimpleType.DYN)));
     CelZ3FunctionAxiom dummyAxiom =
         CelZ3FunctionAxiom.newBuilder(dummyDecl)
             .addOverloadTranslator(
@@ -4041,20 +4292,27 @@ public final class CelVerifierZ3ImplTest {
             .addVar("string_var", SimpleType.STRING)
             .addVar("bytes_var", SimpleType.BYTES)
             .addVar("msg_var", StructTypeReference.create("test.Message"))
+            .addVar("type_var", TypeType.create(SimpleType.DYN))
             .addFunctionDeclarations(dummyDecl)
             .build();
     CelVerifier verifier =
         CelVerifierZ3Impl.newBuilder(cel).addFunctionAxioms(ImmutableList.of(dummyAxiom)).build();
     CelAbstractSyntaxTree ast =
         cel.compile(
-                "dummy_all_types(uint_var, double_var, bool_var, string_var, bytes_var, msg_var) =="
-                    + " true")
+                "dummy_all_types(uint_var, double_var, bool_var, string_var, bytes_var, msg_var,"
+                    + " type_var) == true")
             .getAst();
 
     CelVerificationResult result = verifier.isAlwaysTrue(ast);
     assertWithMessage(result.message())
         .that(result.status())
         .isEqualTo(VerificationStatus.VERIFIED);
+    CelAbstractSyntaxTree badTypeAst =
+        cel.compile(
+                "dummy_all_types(uint_var, double_var, bool_var, string_var, bytes_var, msg_var,"
+                    + " dyn('int')) == true")
+            .getAst();
+    assertThat(verifier.isAlwaysTrue(badTypeAst).status()).isEqualTo(VerificationStatus.VIOLATED);
   }
 
   @Test

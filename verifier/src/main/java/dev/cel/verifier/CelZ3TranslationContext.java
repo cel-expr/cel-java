@@ -21,6 +21,8 @@ import com.microsoft.z3.BoolExpr;
 import com.microsoft.z3.Context;
 import com.microsoft.z3.Expr;
 import com.microsoft.z3.Model;
+import dev.cel.common.CelAbstractSyntaxTree;
+import dev.cel.common.ast.CelExpr.ExprKind;
 import dev.cel.common.types.CelType;
 import dev.cel.common.types.SimpleType;
 import java.util.ArrayList;
@@ -100,6 +102,13 @@ final class CelZ3TranslationContext {
   /** Returns the declared type of an input variable, or dyn for any other value. */
   CelType guaranteedType(Expr<?> value) {
     return inputVariableTypes.getOrDefault(value, SimpleType.DYN);
+  }
+
+  /** Returns a constant's type, or an input variable's declared type, or else dyn. */
+  CelType guaranteedType(TranslatedValue val, CelAbstractSyntaxTree ast) {
+    return val.isLiteral(ExprKind.Kind.CONSTANT)
+        ? val.staticType(ast)
+        : guaranteedType(val.z3Expr());
   }
 
   /**

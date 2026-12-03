@@ -15,6 +15,7 @@
 package dev.cel.verifier;
 
 import static com.google.common.base.Preconditions.checkArgument;
+import static com.google.common.collect.ImmutableSet.toImmutableSet;
 
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableSet;
@@ -39,6 +40,9 @@ import dev.cel.common.ast.CelReference;
 import dev.cel.common.types.CelKind;
 import dev.cel.common.types.CelType;
 import dev.cel.common.types.CelTypeProvider;
+import dev.cel.common.types.CelTypes;
+import dev.cel.common.types.DefaultTypeProvider;
+import dev.cel.common.types.StructType;
 import dev.cel.common.types.TypeType;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -49,6 +53,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.stream.Stream;
 
 /**
  * Internal translator from CEL AST to Z3 SMT expressions using a 4-valued logic tagged union.
@@ -78,6 +83,7 @@ final class CelAstToZ3Translator {
   private final CelZ3OperatorTranslator operatorTranslator;
   private final CelZ3ComprehensionTranslator comprehensionTranslator;
   private final CelZ3StructTranslator structTranslator;
+  private final CelZ3SelectTranslator selectTranslator;
   private final ImmutableSet<String> unknownIdentifiers;
   private final Map<SeqExpr<?>, Expr<?>> listLiteralCache;
 
@@ -139,11 +145,16 @@ final class CelAstToZ3Translator {
 
     CelZ3ExtensionalityAxioms.generateAxioms(ctx, typeSystem, listRefs, mapRefs, msgRefs)
         .forEach(context::addConstraint);
-    // A present optional holds a CEL value, even when the optional is held by a dyn.
+    // A present optional holds a CEL value, even when the optional is held by a dyn, and is the
+    // optional of that value.
     for (Expr<?> ref : optRefs) {
-      context.constrainValidValue(
-          ctx.mkAnd(typeSystem.isOptional(ref.getArgs()[0]), typeSystem.optHasValue(ref)),
-          typeSystem.getOptionalValue(ref));
+      BoolExpr isPresent =
+          ctx.mkAnd(typeSystem.isOptional(ref.getArgs()[0]), typeSystem.optHasValue(ref));
+      Expr<?> value = typeSystem.getOptionalValue(ref);
+      context.constrainValidValue(isPresent, value);
+      context.addConstraint(
+          ctx.mkImplies(
+              isPresent, ctx.mkEq(ctx.mkApp(typeSystem.optionalOfRefFunc(), value), ref)));
     }
 
     return result;
@@ -187,7 +198,7 @@ final class CelAstToZ3Translator {
       case IDENT:
         return translateIdent(celExpr, ast);
       case SELECT:
-        return structTranslator.translateSelect(celExpr, ast);
+        return selectTranslator.translateSelect(celExpr, ast);
       case CALL:
         return translateCall(celExpr, ast);
       case LIST:
@@ -250,11 +261,20 @@ final class CelAstToZ3Translator {
               // Nothing binds `n`, so if it's typed type(T), it names T (e.g. `int`).
               if (type instanceof TypeType) {
                 TypeType typeType = (TypeType) type;
-                if (typeType.type().kind() != CelKind.DYN) {
+                if (typeType.type().kind() != CelKind.DYN || n.equals("type")) {
                   return TranslatedValue.create(
-                      typeSystem.mkString(typeType.containingTypeName()),
+                      typeSystem.mkType(typeType.containingTypeName()),
                       typeSystem,
                       /* isApproximate= */ ctx.mkFalse());
+                }
+                // `dyn` and variables holding a type check as type(dyn).
+                if (n.equals("dyn")) {
+                  // The spec says `dyn` has no value at runtime.
+                  return TranslatedValue.create(
+                      ctx.mkConst("!dyn", typeSystem.celValueSort()),
+                      typeSystem,
+                      context.recordApproximation(
+                          "the `dyn` type as a value", /* condition= */ ctx.mkTrue()));
                 }
               }
               Expr<?> v = ctx.mkConst(n, typeSystem.celValueSort());
@@ -451,7 +471,7 @@ final class CelAstToZ3Translator {
               && argsAst.get(1).constantOrDefault().getKind() == CelConstant.Kind.STRING_VALUE,
           "Malformed AST: operator %s expects an operand and a field name",
           Operator.OPTIONAL_SELECT);
-      return structTranslator.translateSelect(expr, ast);
+      return selectTranslator.translateSelect(expr, ast);
     }
 
     List<TranslatedValue> args = new ArrayList<>();
@@ -524,7 +544,7 @@ final class CelAstToZ3Translator {
    */
   private static boolean mayEmbedArgs(String functionName, CelType resultType) {
     return (!CelZ3OperatorTranslator.isStaticallyKnown(resultType)
-            || !resultType.parameters().isEmpty())
+            || (!resultType.parameters().isEmpty() && resultType.kind() != CelKind.TYPE))
         && !functionName.equals(Operator.INDEX.getFunction())
         && !functionName.equals(Operator.CONDITIONAL.getFunction());
   }
@@ -537,12 +557,26 @@ final class CelAstToZ3Translator {
       CelTypeProvider typeProvider,
       boolean parameterizeUnknowns) {
     this.ctx = ctx;
-    this.typeSystem = new CelZ3TypeSystem(ctx, parameterizeUnknowns);
+    this.typeSystem =
+        new CelZ3TypeSystem(
+            ctx,
+            parameterizeUnknowns,
+            Stream.concat(
+                    DefaultTypeProvider.getInstance().types().stream(),
+                    typeProvider.types().stream()
+                        .filter(
+                            t -> t instanceof StructType && !CelTypes.isWellKnownType(t.name())))
+                .map(CelType::name)
+                .collect(toImmutableSet()));
     this.context = new CelZ3TranslationContext(ctx, typeSystem, comprehensionUnrollLimit);
     this.typeConstraintGenerator = context.typeConstraintGenerator();
     this.operatorTranslator = new CelZ3OperatorTranslator(context, functionRegistry);
     this.comprehensionTranslator = new CelZ3ComprehensionTranslator(context, this::translateExpr);
-    this.structTranslator = new CelZ3StructTranslator(context, typeProvider, this::translateExpr);
+    CelZ3DefaultValues defaultValues = new CelZ3DefaultValues(context);
+    this.structTranslator =
+        new CelZ3StructTranslator(context, typeProvider, this::translateExpr, defaultValues);
+    this.selectTranslator =
+        new CelZ3SelectTranslator(context, typeProvider, this::translateExpr, defaultValues);
     this.unknownIdentifiers = unknownIdentifiers;
     this.listLiteralCache = new HashMap<>();
   }
