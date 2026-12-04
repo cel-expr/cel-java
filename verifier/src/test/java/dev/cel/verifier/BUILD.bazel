@@ -65,6 +65,7 @@ java_library(
         "//verifier:verifier_factory",
         "//verifier:z3_impl",
         "//verifier/axioms",
+        "@cel_conformance//proto/cel/expr/conformance/proto2:test_all_types_java_proto",
         "@cel_conformance//proto/cel/expr/conformance/proto3:test_all_types_java_proto",
         "@maven//:com_google_guava_guava",
     ],

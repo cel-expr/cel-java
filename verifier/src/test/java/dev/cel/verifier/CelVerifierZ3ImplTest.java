@@ -56,6 +56,7 @@ import dev.cel.common.types.SimpleType;
 import dev.cel.common.types.StructTypeReference;
 import dev.cel.common.types.TypeType;
 import dev.cel.compiler.CelCompiler;
+import dev.cel.expr.conformance.proto2.TestAllTypesExtensions;
 import dev.cel.expr.conformance.proto3.TestAllTypes;
 import dev.cel.extensions.CelExtensions;
 import dev.cel.extensions.CelOptionalLibrary;
@@ -510,6 +511,53 @@ public final class CelVerifierZ3ImplTest {
     assertThat(result.message()).doesNotContain("google.protobuf.");
   }
 
+  @Test
+  public void isSatisfiable_unknownOptionalEmptyDynListField_returnsViolated() throws Exception {
+    CelVerifier verifier = checkedVerifier(CEL).addUnknownIdentifier("opt_dyn_var").build();
+    CelAbstractSyntaxTree ast =
+        CEL.compile(
+                "TestAllTypes{?list_value: opt_dyn_var} == TestAllTypes{single_int64: 1}"
+                    + " && (dyn_var.exists(e, e == 1) || true)")
+            .getAst();
+
+    CelVerificationResult result = verifier.isSatisfiable(ast);
+
+    assertExact(result, VerificationStatus.VIOLATED);
+  }
+
+  @Test
+  public void verifyEquivalence_unknownOptionalStructEntry_notEquivalentToError() throws Exception {
+    CelVerifier verifier =
+        CelVerifierFactory.newVerifier(CEL).addUnknownIdentifier("opt_dyn_var").build();
+    CelAbstractSyntaxTree astA =
+        CEL.compile("TestAllTypes{?single_int64: opt_dyn_var, single_int64: dyn(1.5)}").getAst();
+    CelAbstractSyntaxTree astB = CEL.compile("TestAllTypes{single_int64: dyn(1.5)}").getAst();
+
+    CelVerificationResult result = verifier.verifyEquivalence(astA, astB);
+
+    assertExact(result, VerificationStatus.VIOLATED);
+  }
+
+  @Test
+  public void isAlwaysTrue_proto2ExtensionFieldOfOtherKind_returnsViolated() throws Exception {
+    Cel cel =
+        CelFactory.plannerCelBuilder()
+            .setContainer(CelContainer.ofName("cel.expr.conformance.proto2"))
+            .addFileTypes(TestAllTypesExtensions.getDescriptor())
+            .addVar("dyn_var", SimpleType.DYN)
+            .build();
+    CelAbstractSyntaxTree ast =
+        cel.compile(
+                "dyn_var != 1.5 || !(TestAllTypes{`cel.expr.conformance.proto2.int32_ext`:"
+                    + " dyn_var} == TestAllTypes{})")
+            .getAst();
+
+    CelVerificationResult result = checkedVerifier(cel).build().isAlwaysTrue(ast);
+
+    assertExact(result, VerificationStatus.VIOLATED);
+    assertThat(result.message()).contains("dyn_var = 1.5");
+  }
+
   private static CelWitness.Variable generateWitness(
       String name, BiFunction<CelZ3TypeSystem, Expr<?>, BoolExpr> constraint) {
     try (Context ctx = new Context()) {
@@ -802,6 +850,12 @@ public final class CelVerifierZ3ImplTest {
   }
 
   private enum IsSatisfiableInconclusiveTestCase {
+    STRUCT_LITERAL_OPTIONAL_TRUNCATED_COMPREHENSION(
+        "size(int_list) == 6 && TestAllTypes{?single_int64: int_list.map(e, e) == [1, 2, 3, 4, 5,"
+            + " 6] ? optional.of(1) : optional.none()} == TestAllTypes{}"),
+    JSON_VALUE_OPTIONAL_TRUNCATED_COMPREHENSION(
+        "size(int_list) == 6 && google.protobuf.Value{?number_value: int_list.map(e, e) == [1, 2,"
+            + " 3, 4, 5, 6] ? optional.of(1.0) : optional.none()} == null"),
     OPTIONAL_OR_VALUE_EMPTY_RECEIVER_APPROXIMATE_ALTERNATIVE(
         "optional.none().orValue(int('123')) == 7"),
     OPTIONAL_OR_VALUE_APPROXIMATE_RECEIVER("optional.of(int('123')).orValue(1) == 7"),
@@ -933,7 +987,10 @@ public final class CelVerifierZ3ImplTest {
     CelAbstractSyntaxTree ast = CEL.compile(expr).getAst();
 
     CelVerifier customVerifier =
-        CelVerifierFactory.newVerifier(CEL).setComprehensionUnrollLimit(3).build();
+        CelVerifierFactory.newVerifier(CEL)
+            .setComprehensionUnrollLimit(3)
+            .setTimeout(Duration.ofSeconds(60))
+            .build();
 
     CelVerificationResult result = customVerifier.isSatisfiable(ast);
 
@@ -958,6 +1015,8 @@ public final class CelVerifierZ3ImplTest {
     NULLABLE_NULL_AND_ONE("nullable_int == null && nullable_int == 1"),
     REPEATED_FIELD_FROM_NON_LIST(
         "dyn_var == 42 && TestAllTypes{repeated_int64: dyn_var} == TestAllTypes{}"),
+    ENUM_LITERAL_NON_INT_FIELD(
+        "dyn_var == 1.5 && has(TestAllTypes{standalone_enum: dyn_var}.standalone_enum)"),
     UNSATISFIABLE("x > 5 && x < 3"),
     DYN_RANGE_COMPREHENSION_MASKED_BY_FALSE("dyn_var.exists(e, e == 1) && false"),
     CONTRADICTORY_TYPES_FOR_DYNAMIC_VARIABLE("unknown_var + 1 == 2 && unknown_var[0] == 1"),
@@ -1096,6 +1155,36 @@ public final class CelVerifierZ3ImplTest {
   }
 
   private enum IsAlwaysTrueTestCase {
+    STRUCT_LITERAL_DUPLICATE_FIELD_LAST_WINS(
+        "TestAllTypes{single_int64: dyn_var, single_int64: 1}.single_int64 == 1"),
+    STRUCT_LITERAL_DUPLICATE_LIST_MAP_LAST_WINS(
+        "TestAllTypes{repeated_int64: dyn_var, repeated_int64: [1]}.repeated_int64 == [1]"
+            + " && TestAllTypes{map_string_string: dyn_var, map_string_string: {'a':"
+            + " 'b'}}.map_string_string == {'a': 'b'}"),
+    STRUCT_LITERAL_ABSENT_OPTIONAL_CLEARS_INVALID(
+        "TestAllTypes{single_int64: dyn_var, ?single_int64: optional.none()} == TestAllTypes{}"),
+    STRUCT_LITERAL_ABSENT_OPTIONAL_CLEARS_MESSAGE(
+        "TestAllTypes{standalone_message: TestAllTypes.NestedMessage{}, ?standalone_message:"
+            + " optional.none()} == TestAllTypes{}"),
+    STRUCT_LITERAL_ENUM_INT32_BOUNDS(
+        "has(TestAllTypes{standalone_enum: -2147483648}.standalone_enum)"
+            + " && has(TestAllTypes{standalone_enum: 2147483647}.standalone_enum)"),
+    JSON_VALUE_DUPLICATE_LAST_WINS(
+        "google.protobuf.Value{string_value: dyn_var, string_value: 'ok'} == 'ok'"),
+    JSON_VALUE_MULTI_FIELD_ABSENT_OPTIONAL(
+        "google.protobuf.Value{string_value: 'a', ?number_value: optional.none()} == 'a'"),
+    JSON_VALUE_REPEATED_PRESENT_KEEPS_ORDER(
+        "google.protobuf.Value{string_value: 'a', number_value: 1.0, string_value: 'b'} == 1.0"),
+    JSON_VALUE_ABSENT_OPTIONAL_MOVES_REPEATED_FIELD_TO_TAIL(
+        "google.protobuf.Value{string_value: 'a', ?string_value: optional.none(), number_value:"
+            + " 1.0, string_value: 'b'} == 'b'"),
+    JSON_VALUE_DYNAMIC_OPTIONAL_REPEATED_FIELD_ORDER(
+        "(opt_dyn_var == optional.of('a') || opt_dyn_var == optional.none())"
+            + " ? google.protobuf.Value{?string_value: opt_dyn_var, number_value: 1.0,"
+            + " string_value: 'b'} == (opt_dyn_var.hasValue() ? dyn(1.0) : dyn('b'))"
+            + " : true"),
+    WRAPPER_ABSENT_OPTIONAL_CLEARS_DUPLICATE(
+        "google.protobuf.Int64Value{value: dyn_var, ?value: optional.none()} == 0"),
     LOGICAL_OR_CONSTANTS("true || false"),
     TYPE_NOT_STRING("dyn('int') != int && type(x) != dyn('int')"),
     TYPE_OF_TYPE(
@@ -2018,7 +2107,9 @@ public final class CelVerifierZ3ImplTest {
     TIMESTAMP_INT_CONVERSION_OUT_OF_BOUNDS(
         "timestamp(999999999999999) == timestamp(999999999999999)"),
     TIMESTAMP_INT_CONVERSION_UNDERFLOW(
-        "timestamp(-999999999999999) == timestamp(-999999999999999)");
+        "timestamp(-999999999999999) == timestamp(-999999999999999)"),
+    TIMESTAMP_DUPLICATE_ENTRY_ERROR(
+        "google.protobuf.Timestamp{seconds: 1 / 0, seconds: 1} == timestamp(1)");
 
     final String expr;
 
@@ -2142,6 +2233,57 @@ public final class CelVerifierZ3ImplTest {
   }
 
   private enum IsAlwaysTrueViolationTestCase {
+    STRUCT_LITERAL_FIELD_OF_OTHER_KIND(
+        "dyn_var != 1.5 || TestAllTypes{single_int64: dyn_var}.single_int64 == 5",
+        "dyn_var = 1\\.5"),
+    STRUCT_LITERAL_NULL_FIELD(
+        "dyn_var != null || TestAllTypes{single_int64: dyn_var}.single_int64 == 0",
+        "dyn_var = null"),
+    STRUCT_LITERAL_OPTIONAL_FIELD_OF_OTHER_KIND(
+        "dyn_var != 1.5 || TestAllTypes{?single_int64: optional.of(dyn_var)}.single_int64 == 5",
+        "dyn_var = 1\\.5"),
+    STRUCT_LITERAL_WRAPPER_FIELD_OF_OTHER_KIND(
+        "dyn_var != 'a' || TestAllTypes{single_int64_wrapper: dyn_var}.single_int64_wrapper == 5",
+        "dyn_var = \"a\""),
+    STRUCT_LITERAL_ENUM_FIELD_OF_OTHER_KIND(
+        "dyn_var != 1.5 || has(TestAllTypes{standalone_enum: dyn_var}.standalone_enum)",
+        "dyn_var = 1\\.5"),
+    STRUCT_LITERAL_REPEATED_FIELD_OF_OTHER_KIND(
+        "dyn_var != 1 || has(TestAllTypes{repeated_int64: dyn_var}.repeated_int64)", "dyn_var = 1"),
+    STRUCT_LITERAL_ENUM_FIELD_OUT_OF_RANGE(
+        "x != 2147483648 || has(TestAllTypes{standalone_enum: x}.standalone_enum)",
+        "x = 2147483648"),
+    STRUCT_LITERAL_ENUM_FIELD_UNDERFLOW(
+        "x != -2147483649 || has(TestAllTypes{standalone_enum: x}.standalone_enum)",
+        "x = -2147483649"),
+    STRUCT_LITERAL_INVALID_FIELD_OVERRIDES_APPROXIMATION(
+        "dyn_var != 1.5 || TestAllTypes{repeated_value: [], single_int64: dyn_var} =="
+            + " TestAllTypes{}",
+        "dyn_var = 1\\.5"),
+    STRUCT_LITERAL_DUPLICATE_INVALID_OVERRIDES_EMPTY_DYN_LIST(
+        "dyn_var != 1 || TestAllTypes{list_value: [], list_value: dyn_var} == TestAllTypes{}",
+        "dyn_var = 1"),
+    JSON_VALUE_SCALAR_FIELD_OF_OTHER_KIND(
+        "dyn_var != 1.5 || google.protobuf.Value{string_value: dyn_var} == 1.5", "dyn_var = 1\\.5"),
+    JSON_VALUE_OPTIONAL_FIELD_OF_OTHER_KIND(
+        "dyn_var != 'a' || google.protobuf.Value{?number_value: optional.of(dyn_var)} == 'a'",
+        "dyn_var = \"a\""),
+    JSON_VALUE_NULL_VALUE_OF_OTHER_KIND(
+        "dyn_var != 'a' || google.protobuf.Value{null_value: dyn_var} == null", "dyn_var = \"a\""),
+    JSON_VALUE_NULL_VALUE_OUT_OF_RANGE(
+        "x != 2147483648 || google.protobuf.Value{null_value: x} == null", "x = 2147483648"),
+    JSON_VALUE_OVERRIDDEN_ONEOF_VALIDATED(
+        "dyn_var != 1.5 || google.protobuf.Value{string_value: dyn_var, number_value: 1.0} == 1.0",
+        "dyn_var = 1\\.5"),
+    JSON_VALUE_DYNAMIC_OPTIONAL_ABSENT_MOVES_TO_TAIL(
+        "opt_dyn_var != optional.none()"
+            + " || google.protobuf.Value{?string_value: opt_dyn_var, number_value: 1.0,"
+            + " string_value: 'b'} == 1.0",
+        "opt_dyn_var = optional\\.none\\(\\)"),
+    JSON_LIST_VALUE_OF_OTHER_KIND(
+        "dyn_var != 1 || google.protobuf.ListValue{values: dyn_var} != []", "dyn_var = 1"),
+    JSON_STRUCT_OF_OTHER_KIND(
+        "dyn_var != 1 || google.protobuf.Struct{fields: dyn_var} != {}", "dyn_var = 1"),
     STRING_NAMING_TYPE("!(dyn_var == 'int' && dyn_var != int)", "dyn_var = \"int\""),
     // `[NaN]` differs from itself.
     DYNAMIC_LIST_VARIABLE_EQUALITY("dyn_list == dyn_list", "dyn_list = \\[double\\(\"NaN\"\\)\\]"),
@@ -2550,6 +2692,12 @@ public final class CelVerifierZ3ImplTest {
   }
 
   private enum IsInconclusiveTestCase {
+    STRUCT_LITERAL_APPROXIMATE_FIELD_INVALID(
+        "TestAllTypes{single_int64: (TestAllTypes{list_value: []} == TestAllTypes{} ? dyn(1.5) :"
+            + " dyn(1))}.single_int64 == 1"),
+    JSON_VALUE_APPROXIMATE_FIELD_INVALID(
+        "google.protobuf.Value{string_value: (TestAllTypes{list_value: []} == TestAllTypes{} ?"
+            + " dyn(1.5) : dyn('ok'))} == 'ok'"),
     // int('5') == 5 is approximate and may really be true, which absorbs the 1 / 0 error.
     APPROXIMATE_MATCH_BEFORE_ERROR(
         "int_list == [1, 0] ? int_list.exists(x, x == 1 ? int('5') == 5 : 1 / x == 1) : true"),
@@ -2698,12 +2846,6 @@ public final class CelVerifierZ3ImplTest {
         "test_all_types.single_any != test_all_types.single_any"
             + " ? 0.0 / 0.0 : test_all_types.single_any",
         "test_all_types.single_any"),
-    // TODO: number_value set from an optional isn't checked to be a double, so it may
-    // be a list here.
-    DYN_OPTIONAL_JSON_NAN_AND_LITERAL(
-        "google.protobuf.Value{?number_value: dyn_var} != google.protobuf.Value{?number_value:"
-            + " dyn_var} ? 0.0 / 0.0 : google.protobuf.Value{?number_value: dyn_var}",
-        "google.protobuf.Value{?number_value: dyn_var}"),
     // The lists nested in literals are compared element-wise up to the unroll limit.
     NESTED_LIST_VARIABLE_EQUALITY(
         "[int_list] == [int_list_2] ? int_list == int_list_2 : true", "true"),
@@ -2816,6 +2958,10 @@ public final class CelVerifierZ3ImplTest {
   }
 
   private enum EquivalenceTestCase {
+    DYN_OPTIONAL_JSON_NAN_AND_LITERAL(
+        "google.protobuf.Value{?number_value: dyn_var} != google.protobuf.Value{?number_value:"
+            + " dyn_var} ? 0.0 / 0.0 : google.protobuf.Value{?number_value: dyn_var}",
+        "google.protobuf.Value{?number_value: dyn_var}"),
     OPTIONAL_OR_VALUE_OF_NON_OPTIONAL("dyn(1).orValue(int('123'))", "1 / 0"),
     STRUCT_UNSET_TIMESTAMP_DEFAULT("TestAllTypes{}.single_timestamp", "timestamp(0)"),
     // Both are errors.

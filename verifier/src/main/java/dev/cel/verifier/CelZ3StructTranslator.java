@@ -15,8 +15,6 @@
 package dev.cel.verifier;
 
 import com.google.common.collect.ImmutableList;
-import com.google.common.collect.Iterables;
-import com.google.common.collect.Streams;
 import com.microsoft.z3.ArrayExpr;
 import com.microsoft.z3.BoolExpr;
 import com.microsoft.z3.Context;
@@ -32,21 +30,25 @@ import dev.cel.common.types.CelKind;
 import dev.cel.common.types.CelType;
 import dev.cel.common.types.CelTypeProvider;
 import dev.cel.common.types.CelTypes;
+import dev.cel.common.types.EnumType;
 import dev.cel.common.types.ListType;
 import dev.cel.common.types.MapType;
 import dev.cel.common.types.NullableType;
 import dev.cel.common.types.OptionalType;
+import dev.cel.common.types.ProtoMessageType;
 import dev.cel.common.types.SimpleType;
 import dev.cel.common.types.StructType;
 import dev.cel.common.types.StructTypeReference;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.function.BiFunction;
+import org.jspecify.annotations.Nullable;
 
 /** Translates CEL message construction and field selection to Z3. */
 @SuppressWarnings({"unchecked", "rawtypes"}) // Z3 Java API uses raw types.
@@ -55,7 +57,7 @@ final class CelZ3StructTranslator {
   private static final String EMPTY_MSG_REF_PREFIX = "!empty_msg_ref_";
   private static final String EMPTY_LIST_PREFIX = "!empty_list";
   private static final String EMPTY_MAP_PREFIX = "!empty_map";
-  private static final String NULL_VALUE_FIELD = "null_value";
+  private static final String VALUE_FIELD = "value";
   private static final String SECONDS_FIELD = "seconds";
   private static final String NANOS_FIELD = "nanos";
   private static final long MAX_UINT32 = 0xFFFFFFFFL;
@@ -67,8 +69,8 @@ final class CelZ3StructTranslator {
   private final CelTypeProvider typeProvider;
   private final BiFunction<CelExpr, CelAbstractSyntaxTree, TranslatedValue> exprTranslator;
   private final Map<String, Expr<?>> emptyMessageCache;
-  private Expr<?> emptyListCache;
-  private Expr<?> emptyMapCache;
+  private @Nullable Expr<?> emptyListCache;
+  private @Nullable Expr<?> emptyMapCache;
 
   TranslatedValue translateStruct(CelExpr celExpr, CelAbstractSyntaxTree ast) {
     CelExpr.CelStruct createStruct = celExpr.struct();
@@ -104,35 +106,17 @@ final class CelZ3StructTranslator {
     ArrayExpr msgPresence = ctx.mkConstArray(ctx.getStringSort(), ctx.mkFalse());
 
     List<TranslatedValue> elementsTv = new ArrayList<>();
-    List<BoolExpr> invalidFields = new ArrayList<>();
+    Map<String, TranslatedValue> invalidFields = new LinkedHashMap<>();
     Set<String> fields = new HashSet<>();
 
     for (CelExpr.CelStruct.Entry entryAst : createStruct.entries()) {
       Expr<?> key = ctx.mkString(entryAst.fieldKey());
-      TranslatedValue valueTv = translateExpr(entryAst.value(), ast);
-      Expr<?> value = valueTv.z3Expr();
+      StructEntry entry = translateEntry(entryAst, ast);
+      TranslatedValue valueTv = entry.valueTv;
 
-      CelType fieldType =
-          typeProvider
-              .findType(createStruct.messageName())
-              .filter(t -> t instanceof StructType)
-              .map(t -> (StructType) t)
-              .flatMap(t -> t.findField(entryAst.fieldKey()))
-              .map(StructType.Field::type)
-              .orElseGet(() -> extractAstTypeOrDefault(ast, entryAst.value().id()));
-
-      Expr<?> finalValue = value;
-      BoolExpr optionalHasValue = ctx.mkTrue();
-      if (entryAst.optionalEntry()) {
-        Expr<?> checkedValue =
-            typeSystem.withRuntimeError(value, ctx.mkNot(typeSystem.isOptional(value)));
-        valueTv =
-            TranslatedValue.create(
-                checkedValue, entryAst.value(), typeSystem, valueTv.isApproximate());
-        Expr<?> optRef = typeSystem.getOptionalRef(checkedValue);
-        optionalHasValue = typeSystem.optHasValue(optRef);
-        finalValue = typeSystem.getOptionalValue(optRef);
-      }
+      CelType fieldType = findFieldType(createStruct.messageName(), entryAst, ast);
+      BoolExpr isValid = fieldKindConstraint(fieldType, entry.value);
+      recordFieldValidity(invalidFields, entryAst.fieldKey(), isValid, entry);
 
       // Canonicalization Trick:
       //
@@ -144,18 +128,15 @@ final class CelZ3StructTranslator {
       // `msgPresence`.
       BoolExpr isUnset = ctx.mkFalse();
       if (fieldType.kind().isPrimitive()) {
-        isUnset = ctx.mkEq(finalValue, getDefaultValueForType(fieldType));
-      } else if (fieldType.kind() == CelKind.LIST || fieldType.kind() == CelKind.MAP) {
-        // Empty repeated and map fields are unset too. Other values can't initialize them.
+        isUnset = ctx.mkEq(entry.value, getDefaultValueForType(fieldType));
+      } else if (isValid != null) {
+        // Empty repeated and map fields are unset too.
         boolean isList = fieldType.kind() == CelKind.LIST;
-        BoolExpr hasFieldKind =
-            isList ? typeSystem.isList(finalValue) : typeSystem.isMap(finalValue);
-        invalidFields.add(ctx.mkAnd(optionalHasValue, ctx.mkNot(hasFieldKind)));
         SeqExpr<?> elements =
             isList
-                ? typeSystem.getSeq(typeSystem.getListRef(finalValue))
-                : typeSystem.getMapKeys(typeSystem.getMapRef(finalValue));
-        BoolExpr isEmpty = ctx.mkAnd(hasFieldKind, ctx.mkEq(ctx.mkLength(elements), ctx.mkInt(0)));
+                ? typeSystem.getSeq(typeSystem.getListRef(entry.value))
+                : typeSystem.getMapKeys(typeSystem.getMapRef(entry.value));
+        BoolExpr isEmpty = ctx.mkAnd(isValid, ctx.mkEq(ctx.mkLength(elements), ctx.mkInt(0)));
         isUnset = isEmpty;
         // A google.protobuf.ListValue or Struct field has the same type, but is set even if empty,
         // so either may hold.
@@ -165,7 +146,7 @@ final class CelZ3StructTranslator {
               valueTv.withApproximation(
                   context.recordApproximation(
                       "whether empty `list(dyn)` and `map(string, dyn)` fields are set",
-                      CelZ3Exprs.mkAndFlattened(ctx, optionalHasValue, isEmpty)));
+                      CelZ3Exprs.mkAndFlattened(ctx, entry.hasValue, isEmpty)));
           isUnset =
               ctx.mkAnd(
                   isEmpty,
@@ -175,8 +156,7 @@ final class CelZ3StructTranslator {
       }
       elementsTv.add(valueTv);
 
-      BoolExpr shouldBypass = ctx.mkOr(ctx.mkNot(optionalHasValue), isUnset);
-      // The last entry for a field wins, so a later unset entry clears an earlier one.
+      BoolExpr shouldBypass = ctx.mkOr(ctx.mkNot(entry.hasValue), isUnset);
       boolean isRepeatedEntry = !fields.add(entryAst.fieldKey());
 
       msgValues =
@@ -184,7 +164,7 @@ final class CelZ3StructTranslator {
               ctx.mkITE(
                   shouldBypass,
                   isRepeatedEntry ? ctx.mkStore(msgValues, key, typeSystem.mkUnknown()) : msgValues,
-                  ctx.mkStore(msgValues, key, finalValue));
+                  ctx.mkStore(msgValues, key, entry.value));
 
       msgPresence =
           (ArrayExpr)
@@ -199,10 +179,89 @@ final class CelZ3StructTranslator {
     context.addConstraint(ctx.mkEq(typeSystem.getMsgValues(msgRef), msgValues));
     context.addConstraint(ctx.mkEq(typeSystem.getMsgPresence(msgRef), msgPresence));
 
-    Expr<?> result =
+    elementsTv.addAll(invalidFields.values());
+    return TranslatedValue.propagateStrict(
+        ctx, typeSystem, typeSystem.wrapMessage(msgRef), celExpr, elementsTv);
+  }
+
+  private static final class StructEntry {
+    private final TranslatedValue valueTv;
+    private final BoolExpr hasValue;
+    private final Expr<?> value;
+
+    private StructEntry(TranslatedValue valueTv, BoolExpr hasValue, Expr<?> value) {
+      this.valueTv = valueTv;
+      this.hasValue = hasValue;
+      this.value = value;
+    }
+  }
+
+  private StructEntry translateEntry(CelExpr.CelStruct.Entry entry, CelAbstractSyntaxTree ast) {
+    TranslatedValue valueTv = translateExpr(entry.value(), ast);
+    Expr<?> value = valueTv.z3Expr();
+    if (!entry.optionalEntry()) {
+      return new StructEntry(valueTv, /* hasValue= */ ctx.mkTrue(), value);
+    }
+    BoolExpr isOptional = typeSystem.isOptional(value);
+    Expr<?> checkedValue =
         typeSystem.withRuntimeError(
-            typeSystem.wrapMessage(msgRef), CelZ3Exprs.mkOrFlattened(ctx, invalidFields));
-    return TranslatedValue.propagateStrict(ctx, typeSystem, result, celExpr, elementsTv);
+            value, ctx.mkAnd(ctx.mkNot(typeSystem.isUnknown(value)), ctx.mkNot(isOptional)));
+    TranslatedValue checkedTv =
+        TranslatedValue.create(checkedValue, entry.value(), typeSystem, valueTv.isApproximate());
+    Expr<?> optRef = typeSystem.getOptionalRef(checkedValue);
+    return new StructEntry(
+        checkedTv,
+        ctx.mkAnd(isOptional, typeSystem.optHasValue(optRef)),
+        typeSystem.getOptionalValue(optRef));
+  }
+
+  private CelType findFieldType(
+      String messageName, CelExpr.CelStruct.Entry entry, CelAbstractSyntaxTree ast) {
+    String fieldKey = entry.fieldKey();
+    return typeProvider
+        .findType(messageName)
+        .filter(t -> t instanceof StructType)
+        .map(t -> (StructType) t)
+        .flatMap(t -> {
+          Optional<CelType> field = t.findField(fieldKey).map(StructType.Field::type);
+          if (field.isPresent() || !(t instanceof ProtoMessageType)) {
+            return field;
+          }
+          return ((ProtoMessageType) t)
+              .findExtension(fieldKey)
+              .map(ProtoMessageType.Extension::type);
+        })
+        .orElseGet(() -> extractAstTypeOrDefault(ast, entry.value().id()));
+  }
+
+  private @Nullable BoolExpr fieldKindConstraint(CelType fieldType, Expr<?> val) {
+    if (fieldType.kind().isPrimitive()) {
+      return typeConstraintGenerator.createTypeConstraintForType(val, fieldType);
+    }
+    if (fieldType.kind() == CelKind.LIST) {
+      return typeSystem.isList(val);
+    }
+    if (fieldType.kind() == CelKind.MAP) {
+      return typeSystem.isMap(val);
+    }
+    return null;
+  }
+
+  private void recordFieldValidity(
+      Map<String, TranslatedValue> invalidFields,
+      String fieldKey,
+      @Nullable BoolExpr isValid,
+      StructEntry entry) {
+    if (isValid != null) {
+      invalidFields.put(
+          fieldKey,
+          TranslatedValue.create(
+              typeSystem.withRuntimeError(
+                  typeSystem.mkNull(),
+                  CelZ3Exprs.mkAndFlattened(ctx, entry.hasValue, ctx.mkNot(isValid))),
+              typeSystem,
+              entry.valueTv.isApproximate()));
+    }
   }
 
   private static boolean isJsonWkt(String messageName) {
@@ -224,42 +283,42 @@ final class CelZ3StructTranslator {
       fallback = getDefaultValueForType(MapType.create(SimpleType.STRING, SimpleType.DYN));
     }
 
-    if (createStruct.entries().isEmpty()) {
-      return TranslatedValue.create(fallback, celExpr, typeSystem, ctx.mkFalse());
+    ImmutableList<CelExpr.CelStruct.Entry> entries = createStruct.entries();
+    List<TranslatedValue> elementsTv = new ArrayList<>();
+    Map<String, FieldAccess> fields = new HashMap<>();
+    Map<String, IntExpr> fieldOrder = new HashMap<>();
+    Map<String, TranslatedValue> invalidFields = new LinkedHashMap<>();
+    for (int i = 0; i < entries.size(); i++) {
+      CelExpr.CelStruct.Entry entryAst = entries.get(i);
+      StructEntry entry = translateEntry(entryAst, ast);
+      elementsTv.add(entry.valueTv);
+
+      CelType fieldType = findFieldType(createStruct.messageName(), entryAst, ast);
+      BoolExpr isValid = fieldKindConstraint(fieldType, entry.value);
+      recordFieldValidity(invalidFields, entryAst.fieldKey(), isValid, entry);
+
+      Expr<?> unwrappedVal = fieldType instanceof EnumType ? typeSystem.mkNull() : entry.value;
+      String key = entryAst.fieldKey();
+      FieldAccess prev = fields.put(key, new FieldAccess(entry.hasValue, unwrappedVal));
+      fieldOrder.put(
+          key,
+          prev == null
+              ? ctx.mkInt(i)
+              : (IntExpr) ctx.mkITE(prev.presence, fieldOrder.get(key), ctx.mkInt(i)));
     }
+    elementsTv.addAll(invalidFields.values());
 
-    // JSON WKT messages (gp.Struct, gp.Value, gp.ListValue) can only have a single top-level
-    // field entry in non-empty creation literals (e.g., 'fields' for Struct, 'values' for
-    // ListValue, or a single 'oneof' field for Value).
-    CelExpr.CelStruct.Entry entry = Iterables.getOnlyElement(createStruct.entries());
-
-    // Translate the value to properly capture approximations and Optionals
-    TranslatedValue entryTv = translateExpr(entry.value(), ast);
-    Expr<?> finalVal = entryTv.z3Expr();
-
-    boolean isNullValueField =
-        createStruct.messageName().equals(CelTypes.VALUE_MESSAGE)
-            && entry.fieldKey().equals(NULL_VALUE_FIELD);
-
-    if (entry.optionalEntry()) {
-      Expr<?> checkedVal =
-          typeSystem.withRuntimeError(finalVal, ctx.mkNot(typeSystem.isOptional(finalVal)));
-      entryTv =
-          TranslatedValue.create(checkedVal, entry.value(), typeSystem, entryTv.isApproximate());
-      Expr<?> optRef = typeSystem.getOptionalRef(checkedVal);
-      BoolExpr hasValue = typeSystem.optHasValue(optRef);
-
-      Expr<?> unpackedVal = typeSystem.getOptionalValue(optRef);
-      if (isNullValueField) {
-        unpackedVal = typeSystem.mkNull();
-      }
-      finalVal = ctx.mkITE(hasValue, unpackedVal, fallback);
-    } else if (isNullValueField) {
-      finalVal = typeSystem.mkNull();
+    Expr<?> result = fallback;
+    for (int i = 0; i < entries.size(); i++) {
+      String key = entries.get(i).fieldKey();
+      FieldAccess field = fields.get(key);
+      result =
+          ctx.mkITE(
+              ctx.mkAnd(field.presence, ctx.mkEq(fieldOrder.get(key), ctx.mkInt(i))),
+              field.value,
+              result);
     }
-
-    return TranslatedValue.propagateStrict(
-        ctx, typeSystem, finalVal, celExpr, ImmutableList.of(entryTv));
+    return TranslatedValue.propagateStrict(ctx, typeSystem, result, celExpr, elementsTv);
   }
 
   private TranslatedValue translateWrapperWktStruct(
@@ -270,25 +329,10 @@ final class CelZ3StructTranslator {
             .orElseThrow(
                 () -> new IllegalArgumentException("Unexpected wrapper type: " + typeName));
     CelType targetType = ((NullableType) wrapperType).targetType();
-    Expr<?> currentVal = getDefaultValueForType(targetType);
-
     List<TranslatedValue> entryTvs = new ArrayList<>();
-    for (CelExpr.CelStruct.Entry entry : createStruct.entries()) {
-      TranslatedValue entryTv = translateExpr(entry.value(), ast);
-      Expr<?> val = entryTv.z3Expr();
-      if (entry.optionalEntry()) {
-        Expr<?> checkedVal =
-            typeSystem.withRuntimeError(val, ctx.mkNot(typeSystem.isOptional(val)));
-        entryTv =
-            TranslatedValue.create(checkedVal, entry.value(), typeSystem, entryTv.isApproximate());
-        Expr<?> optRef = typeSystem.getOptionalRef(checkedVal);
-        BoolExpr hasValue = typeSystem.optHasValue(optRef);
-        currentVal = ctx.mkITE(hasValue, typeSystem.getOptionalValue(optRef), currentVal);
-      } else {
-        currentVal = val;
-      }
-      entryTvs.add(entryTv);
-    }
+    Expr<?> currentVal =
+        resolveStructFieldValue(
+            createStruct, VALUE_FIELD, getDefaultValueForType(targetType), ast, entryTvs);
     BoolExpr validValue =
         typeConstraintGenerator.createTypeConstraintForType(currentVal, targetType);
     if (typeName.equals(CelTypes.INT32_WRAPPER_MESSAGE)) {
@@ -390,29 +434,16 @@ final class CelZ3StructTranslator {
       Expr<?> defaultValue,
       CelAbstractSyntaxTree ast,
       List<TranslatedValue> entryTvs) {
-    return Streams.findLast(
-            createStruct.entries().stream().filter(entry -> entry.fieldKey().equals(fieldName)))
-        .<Expr<?>>map(
-            entry -> {
-              TranslatedValue entryTv = translateExpr(entry.value(), ast);
-              Expr<?> val = entryTv.z3Expr();
-              if (entry.optionalEntry()) {
-                Expr<?> checkedVal =
-                    typeSystem.withRuntimeError(val, ctx.mkNot(typeSystem.isOptional(val)));
-                entryTv =
-                    TranslatedValue.create(
-                        checkedVal, entry.value(), typeSystem, entryTv.isApproximate());
-                Expr<?> optRef = typeSystem.getOptionalRef(checkedVal);
-                val =
-                    ctx.mkITE(
-                        typeSystem.optHasValue(optRef),
-                        typeSystem.getOptionalValue(optRef),
-                        defaultValue);
-              }
-              entryTvs.add(entryTv);
-              return val;
-            })
-        .orElse(defaultValue);
+    Expr<?> currentVal = defaultValue;
+    for (CelExpr.CelStruct.Entry entryAst : createStruct.entries()) {
+      if (!entryAst.fieldKey().equals(fieldName)) {
+        continue;
+      }
+      StructEntry entry = translateEntry(entryAst, ast);
+      entryTvs.add(entry.valueTv);
+      currentVal = ctx.mkITE(entry.hasValue, entry.value, defaultValue);
+    }
+    return currentVal;
   }
 
   // TODO: proto2 fields with a custom default read as their type's zero value.

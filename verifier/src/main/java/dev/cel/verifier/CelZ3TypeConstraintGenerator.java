@@ -24,6 +24,7 @@ import com.microsoft.z3.SeqExpr;
 import dev.cel.common.CelAbstractSyntaxTree;
 import dev.cel.common.types.CelKind;
 import dev.cel.common.types.CelType;
+import dev.cel.common.types.EnumType;
 import dev.cel.common.types.ListType;
 import dev.cel.common.types.MapType;
 import dev.cel.common.types.NullableType;
@@ -74,6 +75,13 @@ final class CelZ3TypeConstraintGenerator {
     if (type.equals(SimpleType.INT)) {
       IntExpr unwrapped = typeSystem.getInt(val);
       return ctx.mkAnd(typeSystem.isInt(val), ctx.mkNot(typeSystem.checkIntOverflow(unwrapped)));
+    }
+    if (type instanceof EnumType) {
+      IntExpr unwrapped = typeSystem.getInt(val);
+      return ctx.mkAnd(
+          typeSystem.isInt(val),
+          ctx.mkGe(unwrapped, ctx.mkInt(Integer.MIN_VALUE)),
+          ctx.mkLe(unwrapped, ctx.mkInt(Integer.MAX_VALUE)));
     }
     if (type.equals(SimpleType.UINT)) {
       IntExpr unwrapped = typeSystem.getUint(val);
