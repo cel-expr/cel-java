@@ -204,12 +204,45 @@ public class Env {
       CelTypeProvider celTypeProvider,
       @Nullable TypeProvider legacyTypeProvider,
       CelOptions celOptions) {
-    Env env = Env.unconfigured(errors, celTypeProvider, legacyTypeProvider, celOptions);
-    // Isolate the standard declarations into their own scope for forward compatibility.
-    celStandardDeclaration.functionDecls().forEach(env::add);
-    celStandardDeclaration.identifierDecls().forEach(env::add);
+    return withDeclarations(
+        celStandardDeclaration,
+        ImmutableMap.of(),
+        ImmutableMap.of(),
+        errors,
+        celTypeProvider,
+        legacyTypeProvider,
+        celOptions);
+  }
 
-    env.enterScope();
+  /**
+   * Creates an {@code Env} value with the standard declarations, when provided, and the given
+   * declarations, as previously added to an {@code Env} created the same way and read back from its
+   * top-most scope.
+   */
+  static Env withDeclarations(
+      @Nullable CelStandardDeclarations celStandardDeclarations,
+      ImmutableMap<String, CelVarDecl> idents,
+      ImmutableMap<String, CelFunctionDecl> functions,
+      Errors errors,
+      CelTypeProvider celTypeProvider,
+      @Nullable TypeProvider legacyTypeProvider,
+      CelOptions celOptions) {
+    DeclGroup declGroup = new DeclGroup(idents, functions, /* isComprehensionScope= */ false);
+    if (celStandardDeclarations == null) {
+      return new Env(errors, celTypeProvider, legacyTypeProvider, declGroup, celOptions);
+    }
+    Env env =
+        new Env(
+            errors,
+            celTypeProvider,
+            legacyTypeProvider,
+            new DeclGroup(
+                celStandardDeclarations.identifierDeclsByName(),
+                celStandardDeclarations.functionDeclsByName(),
+                /* isComprehensionScope= */ false),
+            celOptions);
+    // Isolate the standard declarations into their own scope for forward compatibility.
+    env.decls.add(declGroup);
     return env;
   }
 
@@ -222,7 +255,11 @@ public class Env {
     return standard(celStandardDeclaration, errors, EMPTY_TYPE_PROVIDER, typeProvider, celOptions);
   }
 
-  private static CelStandardDeclarations newStandardDeclarations(CelOptions celOptions) {
+  static CelStandardDeclarations newStandardDeclarations(CelOptions celOptions) {
+    // Nothing is filtered out with these options.
+    if (celOptions.enableUnsignedLongs() && celOptions.enableTimestampEpoch()) {
+      return CelStandardDeclarations.all();
+    }
     return CelStandardDeclarations.newBuilder()
         .filterFunctions(
             (function, overload) -> {
@@ -960,8 +997,9 @@ public class Env {
    */
   public static class DeclGroup {
 
-    private final Map<String, CelVarDecl> idents;
-    private final Map<String, CelFunctionDecl> functions;
+    // Copied into mutable maps on first write, so immutable maps can be shared between groups.
+    private Map<String, CelVarDecl> idents;
+    private Map<String, CelFunctionDecl> functions;
     private final boolean isComprehensionScope;
 
     /**
@@ -983,6 +1021,9 @@ public class Env {
 
     /** Put an identifier declaration into the {@code DeclGroup}. */
     public void putIdent(CelVarDecl ident) {
+      if (idents instanceof ImmutableMap) {
+        idents = new HashMap<>(idents);
+      }
       idents.put(ident.name(), ident);
     }
 
@@ -993,12 +1034,22 @@ public class Env {
 
     /** Put a function declaration into the {@code DeclGroup}. */
     public void putFunction(CelFunctionDecl function) {
+      if (functions instanceof ImmutableMap) {
+        functions = new HashMap<>(functions);
+      }
       functions.put(function.name(), function);
     }
 
     private DeclGroup(boolean isComprehensionScope) {
-      this.idents = new HashMap<>();
-      this.functions = new HashMap<>();
+      this(ImmutableMap.of(), ImmutableMap.of(), isComprehensionScope);
+    }
+
+    private DeclGroup(
+        Map<String, CelVarDecl> idents,
+        Map<String, CelFunctionDecl> functions,
+        boolean isComprehensionScope) {
+      this.idents = idents;
+      this.functions = functions;
       this.isComprehensionScope = isComprehensionScope;
     }
   }
