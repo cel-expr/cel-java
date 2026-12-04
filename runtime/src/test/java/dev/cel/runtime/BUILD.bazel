@@ -108,6 +108,7 @@ java_library(
         "//runtime/standard:not_strictly_false",
         "//runtime/standard:standard_overload",
         "//runtime/standard:subtract",
+        "//runtime/standard:timestamp",
         "//runtime/standard:type",
         "//testing:cel_runtime_flavor",
         "//testing/protos:message_with_enum_cel_java_proto",

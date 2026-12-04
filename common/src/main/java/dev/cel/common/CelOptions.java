@@ -79,7 +79,13 @@ public abstract class CelOptions {
 
   public abstract boolean enableHomogeneousLiterals();
 
-  public abstract boolean enableTimestampEpoch();
+  /**
+   * @deprecated Timestamp from Unix epoch seconds ({@code timestamp(int)}) is always enabled.
+   */
+  @Deprecated
+  public boolean enableTimestampEpoch() {
+    return true;
+  }
 
   /**
    * @deprecated Cross-type numeric comparisons are always enabled.
@@ -154,7 +160,6 @@ public abstract class CelOptions {
         // Type-Checker options
         .enableCompileTimeOverloadResolution(false)
         .enableHomogeneousLiterals(false)
-        .enableTimestampEpoch(false)
         .enableNamespacedDeclarations(true)
         .enableJsonFieldNames(false)
         // Evaluation options
@@ -188,7 +193,6 @@ public abstract class CelOptions {
         .enableUnsignedComparisonAndArithmeticIsUnsigned(true)
         .enableUnsignedLongs(true)
         .enableRegexPartialMatch(true)
-        .enableTimestampEpoch(true)
         .errorOnDuplicateMapKeys(true)
         .evaluateCanonicalTypesToNativeValues(true)
         .errorOnIntWrap(true)
@@ -309,20 +313,22 @@ public abstract class CelOptions {
     public abstract Builder enableHomogeneousLiterals(boolean value);
 
     /**
-     * Enable the {@code int64_to_timestamp} overload which creates a timestamp from Unix epoch
-     * seconds.
-     *
-     * <p>This option is enabled by default in {@link CelOptions#current}.
-     *
-     * <p>TODO: Remove this feature once it has been auto-enabled.
-     *
-     * @deprecated This option is now enabled by default. If you are passing {@code true}, simply
-     *     remove this method call. If you are passing {@code false} to disable this feature, subset
-     *     the environment instead using {@code dev.cel.checker.CelStandardDeclarations} and {@code
+     * @deprecated Timestamp from Unix epoch seconds ({@code timestamp(int)}) is always enabled
+     *     ({@code false} throws {@link IllegalArgumentException}). Remove calls passing {@code
+     *     true}, or subset using {@code dev.cel.checker.CelStandardDeclarations} and {@code
      *     dev.cel.runtime.CelStandardFunctions}.
      */
     @Deprecated
-    public abstract Builder enableTimestampEpoch(boolean value);
+    @CanIgnoreReturnValue
+    public Builder enableTimestampEpoch(boolean value) {
+      if (!value) {
+        throw new IllegalArgumentException(
+            "Misconfigured CelOptions: enableTimestampEpoch cannot be disabled."
+                + " Subset the environment instead using CelStandardDeclarations and"
+                + " CelStandardFunctions.");
+      }
+      return this;
+    }
 
     /**
      * @deprecated Cross-type numeric comparisons are always enabled ({@code false} throws {@link

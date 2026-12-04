@@ -446,12 +446,6 @@ public abstract class CelRuntimeImpl implements CelRuntime {
         throw new IllegalArgumentException(
             prefix + "unwrapWellKnownTypesOnFunctionDispatch cannot be disabled.");
       }
-      if (!celOptions.enableTimestampEpoch()) {
-        throw new IllegalArgumentException(
-            prefix
-                + "enableTimestampEpoch cannot be disabled. Subset the environment instead using"
-                + " setStandardFunctions method.");
-      }
       if (!celOptions.evaluateCanonicalTypesToNativeValues()) {
         throw new IllegalArgumentException(
             prefix + "evaluateCanonicalTypesToNativeValues cannot be disabled.");

@@ -233,14 +233,6 @@ public class Env {
                     return false;
                   }
                   break;
-                case TIMESTAMP:
-                  // TODO: Remove this flag guard once the feature has been
-                  // auto-enabled.
-                  if (!celOptions.enableTimestampEpoch()
-                      && overload.equals(Conversions.INT64_TO_TIMESTAMP)) {
-                    return false;
-                  }
-                  break;
                 default:
                   // Heterogeneous numeric comparisons require UnsignedLong at runtime so uint
                   // values do not share Long with int and dispatch to signed int64 overloads.

@@ -46,7 +46,6 @@ import dev.cel.common.types.CelTypes;
 import dev.cel.common.values.CelValueConverter;
 import dev.cel.common.values.CelValueProvider;
 import dev.cel.runtime.standard.IntFunction.IntOverload;
-import dev.cel.runtime.standard.TimestampFunction.TimestampOverload;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.Optional;
@@ -399,13 +398,6 @@ public final class CelRuntimeLegacyImpl implements CelRuntime {
                             // Java Long class. We skip adding this identity function if the flag is
                             // disabled.
                             return options.enableUnsignedLongs();
-                          }
-                          break;
-                        case TIMESTAMP:
-                          // TODO: Remove this flag guard once the feature has been
-                          // auto-enabled.
-                          if (standardOverload.equals(TimestampOverload.INT64_TO_TIMESTAMP)) {
-                            return options.enableTimestampEpoch();
                           }
                           break;
                         default:

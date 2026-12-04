@@ -63,4 +63,25 @@ public final class CelOptionsTest {
         .hasMessageThat()
         .contains("enableHeterogeneousNumericComparisons cannot be disabled");
   }
+
+  @Test
+  @SuppressWarnings("deprecation") // Testing deprecated compatibility methods
+  public void enableTimestampEpoch_true_isNoOp() {
+    CelOptions.Builder builder = CelOptions.newBuilder();
+
+    assertThat(builder.enableTimestampEpoch(true)).isSameInstanceAs(builder);
+    assertThat(CelOptions.DEFAULT.enableTimestampEpoch()).isTrue();
+    assertThat(CelOptions.LEGACY.enableTimestampEpoch()).isTrue();
+  }
+
+  @Test
+  @SuppressWarnings("deprecation") // Testing deprecated compatibility methods
+  public void enableTimestampEpoch_false_throws() {
+    CelOptions.Builder builder = CelOptions.DEFAULT.toBuilder();
+
+    IllegalArgumentException e =
+        assertThrows(IllegalArgumentException.class, () -> builder.enableTimestampEpoch(false));
+
+    assertThat(e).hasMessageThat().contains("enableTimestampEpoch cannot be disabled");
+  }
 }

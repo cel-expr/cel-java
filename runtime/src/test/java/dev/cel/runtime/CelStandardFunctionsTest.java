@@ -27,6 +27,7 @@ import dev.cel.runtime.CelStandardFunctions.StandardFunction;
 import dev.cel.runtime.standard.AddOperator.AddOverload;
 import dev.cel.runtime.standard.CelStandardOverload;
 import dev.cel.runtime.standard.SubtractOperator.SubtractOverload;
+import dev.cel.runtime.standard.TimestampFunction.TimestampOverload;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 
@@ -222,14 +223,19 @@ public class CelStandardFunctionsTest {
   }
 
   @Test
-  public void timestampEpochDisabled_int64Identity_throws() {
+  public void standardEnvironment_excludeInt64ToTimestamp_throws() throws Exception {
     CelCompiler celCompiler =
         CelCompilerFactory.standardCelCompilerBuilder()
             .setOptions(CelOptions.current().build())
             .build();
     CelRuntime celRuntime =
         CelRuntimeFactory.legacyCelRuntimeBuilder()
-            .setOptions(CelOptions.current().enableTimestampEpoch(false).build())
+            .setStandardEnvironmentEnabled(false)
+            .setStandardFunctions(
+                CelStandardFunctions.newBuilder()
+                    .filterFunctions((function, overload) ->
+                        !overload.equals(TimestampOverload.INT64_TO_TIMESTAMP))
+                    .build())
             .build();
 
     CelEvaluationException e =

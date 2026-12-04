@@ -23,6 +23,7 @@ import com.google.testing.junit.testparameterinjector.TestParameters;
 import dev.cel.checker.CelStandardDeclarations.StandardFunction;
 import dev.cel.checker.CelStandardDeclarations.StandardFunction.Overload.Arithmetic;
 import dev.cel.checker.CelStandardDeclarations.StandardFunction.Overload.Comparison;
+import dev.cel.checker.CelStandardDeclarations.StandardFunction.Overload.Conversions;
 import dev.cel.checker.CelStandardDeclarations.StandardIdentifier;
 import dev.cel.common.CelOptions;
 import dev.cel.common.CelValidationException;
@@ -374,10 +375,14 @@ public class CelStandardDeclarationsTest {
   }
 
   @Test
-  public void timestampEpochDisabled_int64Identity_throws() {
+  public void standardEnvironment_excludeInt64ToTimestamp_throws() {
     CelCompiler celCompiler =
         CelCompilerFactory.standardCelCompilerBuilder()
-            .setOptions(CelOptions.current().enableTimestampEpoch(false).build())
+            .setStandardDeclarations(
+                CelStandardDeclarations.newBuilder()
+                    .filterFunctions(
+                        (function, overload) -> !overload.equals(Conversions.INT64_TO_TIMESTAMP))
+                    .build())
             .build();
 
     CelValidationException e =
