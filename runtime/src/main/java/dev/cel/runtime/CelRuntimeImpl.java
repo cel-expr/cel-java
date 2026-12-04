@@ -53,8 +53,10 @@ import dev.cel.runtime.standard.TypeFunction;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.HashMap;
+import java.util.LinkedHashSet;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.function.Function;
 import org.jspecify.annotations.Nullable;
 
@@ -88,7 +90,7 @@ public abstract class CelRuntimeImpl implements CelRuntime {
 
   abstract CelStandardFunctions standardFunctions();
 
-  abstract @Nullable CelTypeProvider typeProvider();
+  abstract ImmutableSet<CelTypeProvider> typeProviders();
 
   abstract @Nullable CelValueProvider valueProvider();
 
@@ -275,6 +277,7 @@ public abstract class CelRuntimeImpl implements CelRuntime {
   public static Builder newBuilder() {
     return new AutoValue_CelRuntimeImpl.Builder()
         .setFunctionBindings(ImmutableMap.of())
+        .setTypeProviders(ImmutableSet.of())
         .setStandardFunctions(CelStandardFunctions.newBuilder().build())
         .setContainer(CelContainer.newBuilder().build())
         .setExtensionRegistry(ExtensionRegistry.getEmptyRegistry())
@@ -297,9 +300,6 @@ public abstract class CelRuntimeImpl implements CelRuntime {
     public abstract Builder setExtensionRegistry(ExtensionRegistry extensionRegistry);
 
     @Override
-    public abstract Builder setTypeProvider(CelTypeProvider celTypeProvider);
-
-    @Override
     public abstract Builder setValueProvider(CelValueProvider celValueProvider);
 
     @Override
@@ -316,7 +316,7 @@ public abstract class CelRuntimeImpl implements CelRuntime {
 
     abstract CelContainer container();
 
-    abstract CelTypeProvider typeProvider();
+    abstract ImmutableSet<CelTypeProvider> typeProviders();
 
     @Override
     public abstract CelValueProvider valueProvider();
@@ -338,6 +338,25 @@ public abstract class CelRuntimeImpl implements CelRuntime {
     abstract ImmutableSet.Builder<String> lateBoundFunctionNamesBuilder();
 
     private final Map<String, CelFunctionBinding> mutableFunctionBindings = new HashMap<>();
+    private final Set<CelTypeProvider> mutableTypeProviders = new LinkedHashSet<>();
+
+    @Override
+    @CanIgnoreReturnValue
+    public Builder setTypeProvider(CelTypeProvider celTypeProvider) {
+      CelTypeProvider provider = checkNotNull(celTypeProvider);
+      mutableTypeProviders.clear();
+      mutableTypeProviders.add(provider);
+      return setTypeProviders(ImmutableSet.of());
+    }
+
+    @Override
+    @CanIgnoreReturnValue
+    public Builder addTypeProvider(CelTypeProvider celTypeProvider) {
+      mutableTypeProviders.add(checkNotNull(celTypeProvider));
+      return this;
+    }
+
+    abstract Builder setTypeProviders(ImmutableSet<CelTypeProvider> typeProviders);
 
     @Override
     @CanIgnoreReturnValue
@@ -524,6 +543,9 @@ public abstract class CelRuntimeImpl implements CelRuntime {
                   (newBinding, oldBinding) -> FunctionBindingImpl.merge(oldBinding, newBinding)));
       ImmutableMap<String, CelFunctionBinding> userFunctionBindings =
           ImmutableMap.copyOf(mutableFunctionBindings);
+      // Snapshot user-configured type providers before libraries run so toRuntimeBuilder() excludes
+      // library-registered providers.
+      ImmutableSet<CelTypeProvider> userTypeProviders = mergedTypeProviders();
       ImmutableSet<CelRuntimeLibrary> runtimeLibraries = runtimeLibrariesBuilder().build();
       // Add libraries, such as extensions
       for (CelRuntimeLibrary celLibrary : runtimeLibraries) {
@@ -548,13 +570,14 @@ public abstract class CelRuntimeImpl implements CelRuntime {
               .setAllowJsonFieldNames(options().enableJsonFieldNames())
               .build();
 
+      ImmutableList<CelTypeProvider> allTypeProviders =
+          ImmutableList.<CelTypeProvider>builder()
+              .add(DefaultTypeProvider.getInstance())
+              .add(messageTypeProvider)
+              .addAll(mergedTypeProviders())
+              .build();
       CelTypeProvider combinedTypeProvider =
-          new CelTypeProvider.CombinedCelTypeProvider(
-              DefaultTypeProvider.getInstance(), messageTypeProvider);
-      if (typeProvider() != null) {
-        combinedTypeProvider =
-            new CelTypeProvider.CombinedCelTypeProvider(combinedTypeProvider, typeProvider());
-      }
+          new CelTypeProvider.CombinedCelTypeProvider(allTypeProviders);
 
       for (CelFunctionBinding binding :
           TypeFunction.create()
@@ -582,7 +605,21 @@ public abstract class CelRuntimeImpl implements CelRuntime {
       setPlanner(planner);
 
       setFunctionBindings(userFunctionBindings);
+      setTypeProviders(userTypeProviders);
       return autoBuild();
+    }
+
+    private ImmutableSet<CelTypeProvider> mergedTypeProviders() {
+      if (mutableTypeProviders.isEmpty()) {
+        return typeProviders();
+      }
+      if (typeProviders().isEmpty()) {
+        return ImmutableSet.copyOf(mutableTypeProviders);
+      }
+      return ImmutableSet.<CelTypeProvider>builder()
+          .addAll(typeProviders())
+          .addAll(mutableTypeProviders)
+          .build();
     }
   }
 }
