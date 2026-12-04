@@ -48,7 +48,8 @@ public class DefaultTypeProvider implements CelTypeProvider {
     typeMapBuilder.put("type", TypeType.create(SimpleType.DYN));
     typeMapBuilder.put(
         "optional_type",
-        // TODO: Move to CelOptionalLibrary and register it on demand
+        // Optional type is included by default as optional syntax is part of the standard CEL
+        // grammar.
         OptionalType.create(SimpleType.DYN));
     this.commonTypes = typeMapBuilder.buildOrThrow();
   }
