@@ -22,46 +22,35 @@ import com.microsoft.z3.ArrayExpr;
 import com.microsoft.z3.BoolExpr;
 import com.microsoft.z3.Context;
 import com.microsoft.z3.Expr;
-import com.microsoft.z3.FPExpr;
-import com.microsoft.z3.FuncDecl;
 import com.microsoft.z3.IntExpr;
 import com.microsoft.z3.SeqExpr;
-import com.microsoft.z3.Sort;
 import dev.cel.common.CelAbstractSyntaxTree;
 import dev.cel.common.CelFunctionDecl;
 import dev.cel.common.CelOverloadDecl;
 import dev.cel.common.Operator;
-import dev.cel.common.ast.CelConstant;
-import dev.cel.common.ast.CelExpr;
-import dev.cel.common.ast.CelExpr.ExprKind;
 import dev.cel.common.ast.CelReference;
 import dev.cel.common.types.CelKind;
 import dev.cel.common.types.CelType;
 import dev.cel.common.types.ListType;
 import dev.cel.common.types.MapType;
-import dev.cel.common.types.NullableType;
 import dev.cel.common.types.OptionalType;
 import dev.cel.common.types.SimpleType;
 import dev.cel.verifier.axioms.CelZ3OverloadResult;
 import dev.cel.verifier.axioms.CelZ3OverloadTranslator;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.List;
 import java.util.Optional;
 
 /** Handles mapping CEL Operators to Z3 SMT logic. */
 @SuppressWarnings({"unchecked", "rawtypes"}) // Z3 Java API uses raw types.
 final class CelZ3OperatorTranslator {
-  private static final String FUNC_APPROX_EQ = "!approxEq";
-  private static final String FUNC_APPROX_IN = "!approxIn";
-  private static final MapType DYN_MAP = MapType.create(SimpleType.DYN, SimpleType.DYN);
-
   private final Context ctx;
   private final CelZ3TypeSystem typeSystem;
   private final CelZ3TranslationContext context;
   private final CelZ3TypeConstraintGenerator typeConstraintGenerator;
   private final CelZ3FunctionRegistry functionRegistry;
   private final int comprehensionUnrollLimit;
+  private final CelZ3Equality equality;
 
   Optional<TranslatedValue> translateFunctionCall(
       String functionName, List<TranslatedValue> args, long exprId, CelAbstractSyntaxTree ast) {
@@ -161,7 +150,8 @@ final class CelZ3OperatorTranslator {
       currentApprox =
           CelZ3Exprs.mkOrFlattened(ctx, currentApprox, constrainInWitnessTypes(lhs, list, ast));
       BoolExpr isList = typeSystem.isList(list.z3Expr());
-      if (isExact(ListType.create(guaranteedType(lhs, ast)), guaranteedType(list, ast))) {
+      if (CelZ3Equality.isExact(
+          ListType.create(context.guaranteedType(lhs, ast)), context.guaranteedType(list, ast))) {
         // IN_LIST matched by terms, but a miss may be past the unroll limit, where elements aren't
         // constrained to the element type (e.g. `!(false in bool_list)` with a 6th element of 1).
         ArithExpr length = ctx.mkLength(typeSystem.getSeq(typeSystem.getListRef(list.z3Expr())));
@@ -175,10 +165,10 @@ final class CelZ3OperatorTranslator {
                         isList,
                         ctx.mkGt(length, ctx.mkInt(comprehensionUnrollLimit)),
                         ctx.mkNot(typeSystem.isTrue(currentZ3Result)))));
-      } else if (extractAstTypeOrDefault(list, ast).kind() != CelKind.MAP) {
+      } else if (list.staticType(ast).kind() != CelKind.MAP) {
         // Performance only: maps never take the list overload.
         List<BoolExpr> taints = new ArrayList<>();
-        BoolExpr found = listMembership(lhs, list, ast, taints);
+        BoolExpr found = equality.listMembership(lhs, list, ast, taints);
         currentZ3Result = ctx.mkITE(isList, typeSystem.wrapBool(found), currentZ3Result);
         currentApprox =
             CelZ3Exprs.mkOrFlattened(
@@ -219,7 +209,7 @@ final class CelZ3OperatorTranslator {
       TranslatedValue lhsTv, TranslatedValue rhsTv, CelAbstractSyntaxTree ast) {
     Expr<?> lhs = lhsTv.z3Expr();
     Expr<?> rhs = rhsTv.z3Expr();
-    CelType rhsType = guaranteedType(rhsTv, ast);
+    CelType rhsType = context.guaranteedType(rhsTv, ast);
     if (rhsType instanceof MapType) {
       // IN_MAP probes lhs and its numeric counterparts, which type constraints unrolled up to the
       // limit don't cover (e.g. a string found in a map with int keys).
@@ -243,7 +233,7 @@ final class CelZ3OperatorTranslator {
         CelZ3Exprs.mkOrFlattened(
             ctx,
             context.isTruncatedMap(rhs),
-            mayObserveTruncatedTypeConstraint(ast, lhsTv, rhsTv)));
+            equality.mayObserveTruncatedTypeConstraint(ast, lhsTv, rhsTv)));
   }
 
   /**
@@ -376,11 +366,9 @@ final class CelZ3OperatorTranslator {
       case NEGATE:
         return translateNegate(args.get(0), ast);
       case EQUALS:
-        return translateEquality(
-            args.get(0), args.get(1), ast, /* isEquals= */ true, /* shallow= */ false);
       case NOT_EQUALS:
-        return translateEquality(
-            args.get(0), args.get(1), ast, /* isEquals= */ false, /* shallow= */ false);
+        return equality.translate(
+            args.get(0), args.get(1), ast, op == Operator.EQUALS, /* shallow= */ false);
       case LESS:
       case GREATER:
       case LESS_EQUALS:
@@ -471,7 +459,7 @@ final class CelZ3OperatorTranslator {
   private TranslatedValue translateLogicalNot(
       List<TranslatedValue> args, CelAbstractSyntaxTree ast) {
     TranslatedValue arg = args.get(0);
-    CelType type = extractAstTypeOrDefault(arg, ast);
+    CelType type = arg.staticType(ast);
 
     Expr<?> baseResult = typeSystem.wrapBool(ctx.mkNot((BoolExpr) arg.unwrapZ3Bool()));
     if (!type.equals(SimpleType.BOOL)) {
@@ -483,7 +471,7 @@ final class CelZ3OperatorTranslator {
   }
 
   private TranslatedValue translateNegate(TranslatedValue arg, CelAbstractSyntaxTree ast) {
-    CelType type = extractAstTypeOrDefault(arg, ast);
+    CelType type = arg.staticType(ast);
     Expr<?> z3Expr = arg.z3Expr();
 
     Expr<?> result;
@@ -508,613 +496,6 @@ final class CelZ3OperatorTranslator {
     }
     return TranslatedValue.propagateStrict(
         ctx, typeSystem, Operator.NEGATE.getFunction(), result, arg);
-  }
-
-  private BoolExpr isNumeric(Expr<?> arg) {
-    return ctx.mkOr(typeSystem.isInt(arg), typeSystem.isUint(arg), typeSystem.isDouble(arg));
-  }
-
-  private BoolExpr getNumericEqualityWithConstant(
-      Expr<?> symVal, CelConstant constant, CelType symType) {
-    Optional<CelNumericBounds.IntRange> intRange = Optional.empty();
-    Optional<CelNumericBounds.UintRange> uintRange = Optional.empty();
-    double doubleVal;
-
-    switch (constant.getKind()) {
-      case INT64_VALUE:
-        long vInt = constant.int64Value();
-        intRange = Optional.of(CelNumericBounds.IntRange.of(vInt, vInt));
-        if (vInt >= 0) {
-          uintRange =
-              Optional.of(CelNumericBounds.UintRange.of(Long.toString(vInt), Long.toString(vInt)));
-        }
-        doubleVal = (double) vInt;
-        break;
-      case UINT64_VALUE:
-        long vUint = constant.uint64Value().longValue();
-        if (vUint >= 0) {
-          intRange = Optional.of(CelNumericBounds.IntRange.of(vUint, vUint));
-        }
-        String uStr = constant.uint64Value().toString();
-        uintRange = Optional.of(CelNumericBounds.UintRange.of(uStr, uStr));
-        doubleVal = constant.uint64Value().doubleValue();
-        break;
-      case DOUBLE_VALUE:
-        double vDouble = constant.doubleValue();
-        doubleVal = vDouble;
-        intRange = CelNumericBounds.getMatchingIntRange(vDouble);
-        uintRange = CelNumericBounds.getMatchingUintRange(vDouble);
-        break;
-      default:
-        throw new IllegalArgumentException(
-            "Unexpected numeric constant kind: " + constant.getKind());
-    }
-    if (isStaticallyKnown(symType)) {
-      if (symType.kind() == CelKind.INT) {
-        return buildIntRangeExpr(intRange, typeSystem.getInt(symVal));
-      } else if (symType.kind() == CelKind.UINT) {
-        return buildUintRangeExpr(uintRange, typeSystem.getUint(symVal));
-      } else if (symType.kind() == CelKind.DOUBLE) {
-        return ctx.mkFPEq(typeSystem.getDouble(symVal), typeSystem.mkFpDouble(doubleVal));
-      }
-    }
-
-    BoolExpr intEq = buildIntRangeExpr(intRange, typeSystem.getInt(symVal));
-    BoolExpr uintEq = buildUintRangeExpr(uintRange, typeSystem.getUint(symVal));
-    BoolExpr doubleEq = ctx.mkFPEq(typeSystem.getDouble(symVal), typeSystem.mkFpDouble(doubleVal));
-
-    return (BoolExpr)
-        CelZ3Exprs.SwitchBuilder.newBuilder(ctx)
-            .addCase(typeSystem.isInt(symVal), intEq)
-            .addCase(typeSystem.isUint(symVal), uintEq)
-            .addCase(typeSystem.isDouble(symVal), doubleEq)
-            .build(ctx.mkFalse());
-  }
-
-  private BoolExpr buildIntRangeExpr(Optional<CelNumericBounds.IntRange> rangeOpt, IntExpr symInt) {
-    return rangeOpt
-        .map(range -> buildIntRangeExpr(range.min(), range.max(), symInt))
-        .orElseGet(ctx::mkFalse);
-  }
-
-  private BoolExpr buildIntRangeExpr(long min, long max, IntExpr symInt) {
-    return ctx.mkAnd(ctx.mkGe(symInt, ctx.mkInt(min)), ctx.mkLe(symInt, ctx.mkInt(max)));
-  }
-
-  private BoolExpr buildUintRangeExpr(
-      Optional<CelNumericBounds.UintRange> rangeOpt, IntExpr symUint) {
-    return rangeOpt
-        .map(range -> buildUintRangeExpr(range.min(), range.max(), symUint))
-        .orElseGet(ctx::mkFalse);
-  }
-
-  private BoolExpr buildUintRangeExpr(String min, String max, IntExpr symUint) {
-    return ctx.mkAnd(ctx.mkGe(symUint, ctx.mkInt(min)), ctx.mkLe(symUint, ctx.mkInt(max)));
-  }
-
-  private BoolExpr getNumericEquality(
-      TranslatedValue arg0,
-      TranslatedValue arg1,
-      CelAbstractSyntaxTree ast,
-      List<BoolExpr> taints,
-      boolean approximateIntDouble) {
-    if (arg0.isNumericConstant()) {
-      return getNumericEqualityWithConstant(
-          arg1.z3Expr(), arg0.celExpr().get().constant(), extractAstTypeOrDefault(arg1, ast));
-    } else if (arg1.isNumericConstant()) {
-      return getNumericEqualityWithConstant(
-          arg0.z3Expr(), arg1.celExpr().get().constant(), extractAstTypeOrDefault(arg0, ast));
-    }
-
-    CelType type0 = extractAstTypeOrDefault(arg0, ast);
-    CelType type1 = extractAstTypeOrDefault(arg1, ast);
-    if (isStaticallyKnown(type0) && isStaticallyKnown(type1) && type0.kind() == type1.kind()) {
-      return getStaticallyKnownNumericEquality(arg0.z3Expr(), type0, arg1.z3Expr());
-    }
-
-    return getDynamicNumericEquality(arg0.z3Expr(), arg1.z3Expr(), taints, approximateIntDouble);
-  }
-
-  /** Evaluates numeric equality when types are statically known. */
-  private BoolExpr getStaticallyKnownNumericEquality(
-      Expr<?> z3Expr0, CelType type0, Expr<?> z3Expr1) {
-    switch (type0.kind()) {
-      case INT:
-        return ctx.mkEq(typeSystem.getInt(z3Expr0), typeSystem.getInt(z3Expr1));
-      case UINT:
-        return ctx.mkEq(typeSystem.getUint(z3Expr0), typeSystem.getUint(z3Expr1));
-      case DOUBLE:
-        return ctx.mkFPEq(typeSystem.getDouble(z3Expr0), typeSystem.getDouble(z3Expr1));
-      default:
-        return ctx.mkFalse();
-    }
-  }
-
-  private BoolExpr getDynamicNumericEquality(
-      Expr<?> z3Expr0, Expr<?> z3Expr1, List<BoolExpr> taints, boolean approximateIntDouble) {
-    BoolExpr isIntOrUint0 = ctx.mkOr(typeSystem.isInt(z3Expr0), typeSystem.isUint(z3Expr0));
-    BoolExpr isIntOrUint1 = ctx.mkOr(typeSystem.isInt(z3Expr1), typeSystem.isUint(z3Expr1));
-    BoolExpr bothIntOrUint = ctx.mkAnd(isIntOrUint0, isIntOrUint1);
-
-    // Fall back to 0 if the expression is neither an INT nor a UINT.
-    // This prevents Z3 from evaluating getUint() on a DOUBLE, which causes the OSS solver to enter
-    // an incomplete state.
-    IntExpr val0 =
-        (IntExpr)
-            ctx.mkITE(
-                typeSystem.isInt(z3Expr0),
-                typeSystem.getInt(z3Expr0),
-                ctx.mkITE(typeSystem.isUint(z3Expr0), typeSystem.getUint(z3Expr0), ctx.mkInt(0)));
-    IntExpr val1 =
-        (IntExpr)
-            ctx.mkITE(
-                typeSystem.isInt(z3Expr1),
-                typeSystem.getInt(z3Expr1),
-                ctx.mkITE(typeSystem.isUint(z3Expr1), typeSystem.getUint(z3Expr1), ctx.mkInt(0)));
-
-    BoolExpr bothDouble = ctx.mkAnd(typeSystem.isDouble(z3Expr0), typeSystem.isDouble(z3Expr1));
-
-    BoolExpr isIntOrUintAndDouble = ctx.mkAnd(isIntOrUint0, typeSystem.isDouble(z3Expr1));
-    BoolExpr isDoubleAndIntOrUint = ctx.mkAnd(typeSystem.isDouble(z3Expr0), isIntOrUint1);
-
-    CelZ3Exprs.SwitchBuilder equality =
-        CelZ3Exprs.SwitchBuilder.newBuilder(ctx)
-            .addCase(bothIntOrUint, ctx.mkEq(val0, val1))
-            .addCase(
-                bothDouble,
-                ctx.mkFPEq(typeSystem.getDouble(z3Expr0), typeSystem.getDouble(z3Expr1)));
-    if (approximateIntDouble) {
-      return approximateEqualityWhere(
-          context.recordApproximation(
-              "comparisons of ints with doubles read out of lists and maps",
-              ctx.mkOr(isIntOrUintAndDouble, isDoubleAndIntOrUint)),
-          z3Expr0,
-          z3Expr1,
-          /* exact= */ (BoolExpr) equality.build(ctx.mkFalse()),
-          taints);
-    }
-    // Likewise fall back to 0.0, which the int/double comparisons never need to define.
-    FPExpr fpVal0 = guardedDouble(z3Expr0);
-    FPExpr fpVal1 = guardedDouble(z3Expr1);
-    return (BoolExpr)
-        equality
-            .addCase(isIntOrUintAndDouble, typeSystem.intEqDouble(val0, fpVal1))
-            .addCase(isDoubleAndIntOrUint, typeSystem.intEqDouble(val1, fpVal0))
-            .build(ctx.mkFalse());
-  }
-
-  private FPExpr guardedDouble(Expr<?> z3Expr) {
-    return (FPExpr)
-        ctx.mkITE(
-            typeSystem.isDouble(z3Expr), typeSystem.getDouble(z3Expr), typeSystem.mkFpDouble(0.0));
-  }
-
-  // A literal with optional elements has as many elements as are present, so no fixed length.
-  private static boolean isFixedLengthListLiteral(TranslatedValue list) {
-    return list.isLiteral(ExprKind.Kind.LIST)
-        && list.celExpr().get().list().optionalIndices().isEmpty();
-  }
-
-  // Unrolls list equality element-wise (up to the unroll limit unless either is a literal), adding
-  // each element equality's approximation to taints: numerically equal elements (e.g. 1 == 1u)
-  // needn't be equal terms.
-  private BoolExpr unrollListEquality(
-      TranslatedValue listA,
-      TranslatedValue listB,
-      CelAbstractSyntaxTree ast,
-      List<BoolExpr> taints) {
-    boolean isLiteralA = isFixedLengthListLiteral(listA);
-    boolean isLiteralB = isFixedLengthListLiteral(listB);
-    boolean isLiteral = isLiteralA || isLiteralB;
-    SeqExpr<?> seq0 = typeSystem.getSeq(typeSystem.getListRef(listA.z3Expr()));
-    SeqExpr<?> seq1 = typeSystem.getSeq(typeSystem.getListRef(listB.z3Expr()));
-    ArithExpr length = ctx.mkLength(seq0);
-
-    List<BoolExpr> equalities = new ArrayList<>();
-    equalities.add(ctx.mkEq(length, ctx.mkLength(seq1)));
-    int size =
-        isLiteral
-            ? (isLiteralA ? listA : listB).celExpr().get().list().elements().size()
-            : comprehensionUnrollLimit;
-    if (!isLiteral) {
-      equalities.add(approximatePastUnrollLimit(length, listA.z3Expr(), listB.z3Expr(), taints));
-    }
-    for (int i = 0; i < size; i++) {
-      TranslatedValue elemA = listElement(listA, seq0, i, isLiteralA, ast);
-      TranslatedValue elemB = listElement(listB, seq1, i, isLiteralB, ast);
-      TranslatedValue elemEquality =
-          translateEquality(elemA, elemB, ast, /* isEquals= */ true, /* shallow= */ !isLiteral);
-      BoolExpr inBounds = ctx.mkLt(ctx.mkInt(i), length);
-      equalities.add(ctx.mkImplies(inBounds, typeSystem.isTrue(elemEquality.z3Expr())));
-      taints.add(ctx.mkAnd(inBounds, elemEquality.isApproximate()));
-    }
-    return CelZ3Exprs.mkAndFlattened(ctx, equalities);
-  }
-
-  // Element i of list, typed by the literal's element if list is a literal.
-  private TranslatedValue listElement(
-      TranslatedValue list, SeqExpr<?> seq, int i, boolean isLiteral, CelAbstractSyntaxTree ast) {
-    Expr<?> elem = ctx.mkNth(seq, ctx.mkInt(i));
-    // A literal's elements are already CEL values (performance only).
-    if (!isLiteral) {
-      BoolExpr inBounds = ctx.mkLt(ctx.mkInt(i), ctx.mkLength(seq));
-      context.constrainValidValue(ctx.mkAnd(typeSystem.isList(list.z3Expr()), inBounds), elem);
-      CelType listType = guaranteedType(list, ast);
-      // Type constraints are only unrolled up to the limit.
-      if (i >= comprehensionUnrollLimit && listType instanceof ListType) {
-        context.addConstraint(
-            ctx.mkImplies(
-                inBounds,
-                typeConstraintGenerator.createTypeConstraintForType(
-                    elem, ((ListType) listType).elemType())));
-      }
-    }
-    return TranslatedValue.create(
-        elem,
-        isLiteral ? list.listElementAt(i) : Optional.empty(),
-        typeSystem,
-        list.isApproximate());
-  }
-
-  // Unrolled over a map literal's keys, or else mapA's up to the unroll limit: the other map has as
-  // many keys, and an equal key and value for each.
-  private BoolExpr unrollMapEquality(
-      TranslatedValue mapA,
-      TranslatedValue mapB,
-      CelAbstractSyntaxTree ast,
-      List<BoolExpr> taints) {
-    boolean isLiteral = mapA.isLiteral(ExprKind.Kind.MAP) || mapB.isLiteral(ExprKind.Kind.MAP);
-    // Prefer a literal whose values are list or map literals, which compare element-wise.
-    boolean isMapA =
-        !mapB.isLiteral(ExprKind.Kind.MAP)
-            || (mapA.isLiteral(ExprKind.Kind.MAP) && !hasContainerLiteralValue(mapB));
-    TranslatedValue map = isMapA ? mapA : mapB;
-    TranslatedValue otherMap = isMapA ? mapB : mapA;
-    Expr<?> other = otherMap.z3Expr();
-    BoolExpr isOtherMap = typeSystem.isMap(other);
-    Expr<?> mapRef = typeSystem.getMapRef(map.z3Expr());
-    SeqExpr<?> keys = typeSystem.getMapKeys(mapRef);
-    ArrayExpr values = (ArrayExpr) typeSystem.getMapValues(mapRef);
-    ArithExpr length = ctx.mkLength(keys);
-    Expr<?> otherRef = typeSystem.getMapRef(other);
-    SeqExpr<?> otherKeys = typeSystem.getMapKeys(otherRef);
-
-    List<BoolExpr> equalities = new ArrayList<>();
-    equalities.add(ctx.mkEq(length, ctx.mkLength(otherKeys)));
-    ImmutableList<CelExpr.CelMap.Entry> entries =
-        isLiteral ? map.celExpr().get().map().entries() : ImmutableList.of();
-    // The keys are in entry order unless an optional entry is absent (repeated keys are errors).
-    boolean inEntryOrder =
-        isLiteral && entries.stream().noneMatch(CelExpr.CelMap.Entry::optionalEntry);
-    int size = isLiteral ? entries.size() : comprehensionUnrollLimit;
-    if (!isLiteral) {
-      equalities.add(approximatePastUnrollLimit(length, map.z3Expr(), other, taints));
-      // A map that isn't a literal or of a declared map type isn't otherwise known to be
-      // well-formed (distinct keys matching its presence, valid keys and values).
-      for (TranslatedValue operand : ImmutableList.of(mapA, mapB)) {
-        if (!(guaranteedType(operand, ast) instanceof MapType)) {
-          context.addConstraint(
-              ctx.mkImplies(
-                  typeSystem.isMap(operand.z3Expr()),
-                  typeConstraintGenerator.createTypeConstraintForType(operand.z3Expr(), DYN_MAP)));
-        }
-      }
-    }
-    for (int i = 0; i < size; i++) {
-      BoolExpr inBounds = ctx.mkLt(ctx.mkInt(i), length);
-      Expr<?> key = ctx.mkNth(keys, ctx.mkInt(i)).simplify();
-      ImmutableList<CelZ3TypeSystem.EqualKey> equalKeys = typeSystem.equalKeys(key);
-      BoolExpr hasKey = typeSystem.hasEqualKey(other, equalKeys);
-      Expr<?> otherValue = typeSystem.valueAtEqualKey(other, equalKeys);
-      context.constrainValidValue(ctx.mkAnd(isOtherMap, inBounds, hasKey), otherValue);
-      TranslatedValue valueEquality =
-          translateEquality(
-              TranslatedValue.create(
-                  ctx.mkSelect(values, key),
-                  inEntryOrder ? Optional.of(entries.get(i).value()) : Optional.empty(),
-                  typeSystem,
-                  map.isApproximate()),
-              TranslatedValue.create(otherValue, typeSystem, otherMap.isApproximate()),
-              ast,
-              /* isEquals= */ true,
-              /* shallow= */ !isLiteral);
-      taints.add(ctx.mkAnd(inBounds, valueEquality.isApproximate()));
-      equalities.add(
-          ctx.mkImplies(inBounds, ctx.mkAnd(hasKey, typeSystem.isTrue(valueEquality.z3Expr()))));
-    }
-    if (isLiteral) {
-      // The other map's keys are exactly the present ones, so each equals a literal key: as many
-      // as the literal's, which are all present.
-      ArrayExpr presence = ctx.mkConstArray(typeSystem.celValueSort(), ctx.mkFalse());
-      for (int j = 0; j < entries.size(); j++) {
-        Expr<?> otherKey = ctx.mkNth(otherKeys, ctx.mkInt(j));
-        presence =
-            (ArrayExpr)
-                ctx.mkITE(
-                    ctx.mkLt(ctx.mkInt(j), length),
-                    ctx.mkStore(presence, otherKey, ctx.mkTrue()),
-                    presence);
-      }
-      equalities.add(ctx.mkEq(typeSystem.getMapPresence(otherRef), presence));
-    }
-    return CelZ3Exprs.mkAndFlattened(ctx, equalities);
-  }
-
-  // Maps whose keys and values compare by their terms are equal when they have the same keys, and
-  // the same values at the literal's keys (performance only).
-  private BoolExpr mapEqualityAtLiteralKeys(TranslatedValue mapA, TranslatedValue mapB) {
-    boolean isLiteralA = mapA.isLiteral(ExprKind.Kind.MAP);
-    Expr<?> literalRef = typeSystem.getMapRef((isLiteralA ? mapA : mapB).z3Expr());
-    Expr<?> otherRef = typeSystem.getMapRef((isLiteralA ? mapB : mapA).z3Expr());
-    SeqExpr<?> keys = typeSystem.getMapKeys(literalRef);
-    ArrayExpr values = (ArrayExpr) typeSystem.getMapValues(literalRef);
-    ArrayExpr otherValues = (ArrayExpr) typeSystem.getMapValues(otherRef);
-    List<BoolExpr> equalities = new ArrayList<>();
-    // Same size and same keys. Past the unroll limit, a map's presence isn't tied to its keys, so
-    // matching presence alone doesn't rule out extra keys (e.g. a 6-key map equal to {'a': 1}).
-    equalities.add(ctx.mkEq(ctx.mkLength(keys), ctx.mkLength(typeSystem.getMapKeys(otherRef))));
-    equalities.add(
-        ctx.mkEq(typeSystem.getMapPresence(literalRef), typeSystem.getMapPresence(otherRef)));
-    int size = (isLiteralA ? mapA : mapB).celExpr().get().map().entries().size();
-    for (int i = 0; i < size; i++) {
-      Expr<?> key = ctx.mkNth(keys, ctx.mkInt(i));
-      equalities.add(
-          ctx.mkImplies(
-              ctx.mkLt(ctx.mkInt(i), ctx.mkLength(keys)),
-              typeSystem.getStructuralEquality(
-                  ctx.mkSelect(values, key), ctx.mkSelect(otherValues, key))));
-    }
-    return CelZ3Exprs.mkAndFlattened(ctx, equalities);
-  }
-
-  // `in` on a list compares each element with lhs by CEL equality, unrolled over a literal's
-  // elements or else up to the unroll limit, past which a match is approximate.
-  private BoolExpr listMembership(
-      TranslatedValue lhs, TranslatedValue list, CelAbstractSyntaxTree ast, List<BoolExpr> taints) {
-    boolean isLiteral = isFixedLengthListLiteral(list);
-    SeqExpr<?> seq = typeSystem.getSeq(typeSystem.getListRef(list.z3Expr()));
-    ArithExpr length = ctx.mkLength(seq);
-    List<BoolExpr> matches = new ArrayList<>();
-    int size = isLiteral ? list.celExpr().get().list().elements().size() : comprehensionUnrollLimit;
-    for (int i = 0; i < size; i++) {
-      BoolExpr inBounds = ctx.mkLt(ctx.mkInt(i), length);
-      // The runtime compares each element with lhs, in that order.
-      TranslatedValue equality =
-          translateEquality(
-              listElement(list, seq, i, isLiteral, ast),
-              lhs,
-              ast,
-              /* isEquals= */ true,
-              /* shallow= */ !isLiteral);
-      matches.add(ctx.mkAnd(inBounds, typeSystem.isTrue(equality.z3Expr())));
-      taints.add(ctx.mkAnd(inBounds, equality.isApproximate()));
-    }
-    BoolExpr found = CelZ3Exprs.mkOrFlattened(ctx, matches);
-    if (isLiteral) {
-      return found;
-    }
-    CelType listType = guaranteedType(list, ast);
-    CelType elemType =
-        listType instanceof ListType ? ((ListType) listType).elemType() : SimpleType.DYN;
-    return approximateWhere(
-        context.recordUnrollLimitApproximation(
-            CelZ3Exprs.mkAndFlattened(
-                ctx,
-                ctx.mkGt(length, ctx.mkInt(comprehensionUnrollLimit)),
-                ctx.mkNot(found),
-                mayEqualElement(lhs.z3Expr(), elemType))),
-        uninterpreted(FUNC_APPROX_IN, lhs.z3Expr(), list.z3Expr()),
-        found,
-        taints);
-  }
-
-  // Whether lhs may equal an element of elemType: a number only across numeric types, and a list
-  // only another list (anything else conservatively).
-  private BoolExpr mayEqualElement(Expr<?> lhs, CelType elemType) {
-    if (isNumericType(elemType)) {
-      return isNumeric(lhs);
-    }
-    return elemType.kind() == CelKind.LIST ? typeSystem.isList(lhs) : ctx.mkTrue();
-  }
-
-  // Where the recorded approximation holds, the verifier doesn't model the result, so it's the
-  // given uninterpreted relation there.
-  private BoolExpr approximateWhere(
-      BoolExpr approximation, BoolExpr relation, BoolExpr exact, List<BoolExpr> taints) {
-    taints.add(approximation);
-    return (BoolExpr) ctx.mkITE(approximation, relation, exact);
-  }
-
-  private BoolExpr uninterpreted(String name, Expr<?> z3Expr0, Expr<?> z3Expr1) {
-    Sort sort = typeSystem.celValueSort();
-    FuncDecl<?> relation =
-        typeSystem.internFuncDecl(name, new Sort[] {sort, sort}, ctx.getBoolSort());
-    return (BoolExpr) ctx.mkApp(relation, z3Expr0, z3Expr1);
-  }
-
-  // Like approximateWhere, for CEL equality, which is symmetric.
-  private BoolExpr approximateEqualityWhere(
-      BoolExpr approximation,
-      Expr<?> z3Expr0,
-      Expr<?> z3Expr1,
-      BoolExpr exact,
-      List<BoolExpr> taints) {
-    // Ordered by term id (in either direction) so that x == y and y == x share one application.
-    // Asserting both orders instead doubles the applications, which made nested comparisons slow.
-    boolean swap = z3Expr0.getId() > z3Expr1.getId();
-    BoolExpr relation =
-        uninterpreted(FUNC_APPROX_EQ, swap ? z3Expr1 : z3Expr0, swap ? z3Expr0 : z3Expr1);
-    return approximateWhere(approximation, relation, exact, taints);
-  }
-
-  // Lists and maps compared up to the unroll limit may differ past it.
-  private BoolExpr approximatePastUnrollLimit(
-      ArithExpr length, Expr<?> z3Expr0, Expr<?> z3Expr1, List<BoolExpr> taints) {
-    return approximateEqualityWhere(
-        context.recordUnrollLimitApproximation(
-            ctx.mkGt(length, ctx.mkInt(comprehensionUnrollLimit))),
-        z3Expr0,
-        z3Expr1,
-        /* exact= */ ctx.mkTrue(),
-        taints);
-  }
-
-  private static boolean hasContainerLiteralValue(TranslatedValue map) {
-    return map.celExpr().get().map().entries().stream()
-        .anyMatch(e -> isContainerLiteral(e.value()));
-  }
-
-  private static boolean isContainerLiteral(CelExpr expr) {
-    return expr.getKind() == ExprKind.Kind.LIST || expr.getKind() == ExprKind.Kind.MAP;
-  }
-
-  private static boolean isContainerLiteral(TranslatedValue val) {
-    return val.isLiteral(ExprKind.Kind.LIST) || val.isLiteral(ExprKind.Kind.MAP);
-  }
-
-  // CEL equality. Values read out of lists and maps that aren't literals (shallow, unless either is
-  // a list or map literal) compare numbers numerically, but ints and doubles approximately, and
-  // lists, maps, messages and optionals approximately (performance only).
-  private TranslatedValue translateEquality(
-      TranslatedValue arg0,
-      TranslatedValue arg1,
-      CelAbstractSyntaxTree ast,
-      boolean isEquals,
-      boolean shallow) {
-    boolean isShallow = shallow && !isContainerLiteral(arg0) && !isContainerLiteral(arg1);
-    Expr<?> z3Arg0 = arg0.z3Expr();
-    Expr<?> z3Arg1 = arg1.z3Expr();
-
-    CelType type0 = extractAstTypeOrDefault(arg0, ast);
-    CelType type1 = extractAstTypeOrDefault(arg1, ast);
-
-    BoolExpr equality;
-    List<BoolExpr> taints = new ArrayList<>();
-    if (!isShallow) {
-      taints.add(mayObserveTruncatedTypeConstraint(ast, arg0, arg1));
-    }
-
-    if (isNumericType(type0) && isNumericType(type1)) {
-      equality = getNumericEquality(arg0, arg1, ast, taints, /* approximateIntDouble= */ false);
-    } else {
-      BoolExpr bothLists = ctx.mkAnd(typeSystem.isList(z3Arg0), typeSystem.isList(z3Arg1));
-      BoolExpr bothMaps = ctx.mkAnd(typeSystem.isMap(z3Arg0), typeSystem.isMap(z3Arg1));
-      BoolExpr bothOptionals =
-          ctx.mkAnd(typeSystem.isOptional(z3Arg0), typeSystem.isOptional(z3Arg1));
-      BoolExpr structuralEq;
-      if (isShallow) {
-        structuralEq =
-            approximateEqualityWhere(
-                context.recordApproximation(
-                    "comparisons of lists, maps, messages or optionals read out of lists and maps",
-                    CelZ3Exprs.mkOrFlattened(
-                        ctx,
-                        bothLists,
-                        bothMaps,
-                        ctx.mkAnd(typeSystem.isMessage(z3Arg0), typeSystem.isMessage(z3Arg1)),
-                        bothOptionals)),
-                z3Arg0,
-                z3Arg1,
-                /* exact= */ ctx.mkEq(z3Arg0, z3Arg1),
-                taints);
-      } else {
-        // Lists, maps and optionals compare by CEL equality, unless their guaranteed types make it
-        // their terms'.
-        structuralEq = typeSystem.getStructuralEquality(z3Arg0, z3Arg1);
-        if (!isExact(guaranteedType(arg0, ast), guaranteedType(arg1, ast))) {
-          if (type0.kind() == CelKind.LIST || type1.kind() == CelKind.LIST) {
-            structuralEq =
-                (BoolExpr)
-                    ctx.mkITE(bothLists, unrollListEquality(arg0, arg1, ast, taints), structuralEq);
-          } else if (type0.kind() == CelKind.MAP || type1.kind() == CelKind.MAP) {
-            BoolExpr mapEquality =
-                isExact(type0, type1)
-                        && (arg0.isLiteral(ExprKind.Kind.MAP) || arg1.isLiteral(ExprKind.Kind.MAP))
-                    ? mapEqualityAtLiteralKeys(arg0, arg1)
-                    : unrollMapEquality(arg0, arg1, ast, taints);
-            structuralEq = (BoolExpr) ctx.mkITE(bothMaps, mapEquality, structuralEq);
-          } else if (type0 instanceof OptionalType || type1 instanceof OptionalType) {
-            structuralEq =
-                (BoolExpr)
-                    ctx.mkITE(
-                        bothOptionals,
-                        optionalEquality(arg0, arg1, bothOptionals, ast, taints),
-                        structuralEq);
-          } else if (!isStaticallyKnown(type0) && !isStaticallyKnown(type1)) {
-            // Performance only: a side with a known type isn't a list, map or optional here.
-            structuralEq =
-                approximateEqualityWhere(
-                    context.recordApproximation(
-                        "comparisons of lists, maps or optionals typed dyn",
-                        ctx.mkOr(bothLists, bothMaps, bothOptionals)),
-                    z3Arg0,
-                    z3Arg1,
-                    structuralEq,
-                    taints);
-          }
-        }
-      }
-      equality =
-          (BoolExpr)
-              ctx.mkITE(
-                  ctx.mkAnd(isNumeric(z3Arg0), isNumeric(z3Arg1)),
-                  getNumericEquality(
-                      arg0, arg1, ast, taints, /* approximateIntDouble= */ isShallow),
-                  structuralEq);
-    }
-
-    if (!isEquals) {
-      equality = ctx.mkNot(equality);
-    }
-
-    Expr<?> equalityExpr = typeSystem.wrapBool(equality);
-    String opName = isEquals ? Operator.EQUALS.getFunction() : Operator.NOT_EQUALS.getFunction();
-
-    return TranslatedValue.propagateStrict(ctx, typeSystem, opName, equalityExpr, arg0, arg1)
-        .withApproximation(CelZ3Exprs.mkOrFlattened(ctx, taints));
-  }
-
-  // Both empty, or both holding CEL-equal values.
-  private BoolExpr optionalEquality(
-      TranslatedValue opt0,
-      TranslatedValue opt1,
-      BoolExpr bothOptionals,
-      CelAbstractSyntaxTree ast,
-      List<BoolExpr> taints) {
-    Expr<?> ref0 = typeSystem.getOptionalRef(opt0.z3Expr());
-    Expr<?> ref1 = typeSystem.getOptionalRef(opt1.z3Expr());
-    BoolExpr hasValue0 = typeSystem.optHasValue(ref0);
-    BoolExpr hasValue1 = typeSystem.optHasValue(ref1);
-    TranslatedValue valueEquality =
-        translateEquality(
-            optionalValue(opt0, ref0, ast),
-            optionalValue(opt1, ref1, ast),
-            ast,
-            /* isEquals= */ true,
-            /* shallow= */ false);
-    taints.add(ctx.mkAnd(bothOptionals, hasValue0, hasValue1, valueEquality.isApproximate()));
-    return ctx.mkAnd(
-        ctx.mkEq(hasValue0, hasValue1),
-        ctx.mkImplies(hasValue0, typeSystem.isTrue(valueEquality.z3Expr())));
-  }
-
-  // opt's value, typed by its argument if opt is an `optional.of` call.
-  private TranslatedValue optionalValue(
-      TranslatedValue opt, Expr<?> ref, CelAbstractSyntaxTree ast) {
-    Optional<CelExpr> arg =
-        opt.celExpr()
-            .filter(e ->
-                ast.getReference(e.id())
-                    .map(CelReference::overloadIds)
-                    .equals(Optional.of(ImmutableList.of("optional_of"))))
-            .map(e -> e.call().args().get(0));
-    // A variable keeps its own term, so its declared type is still trusted.
-    Expr<?> value =
-        arg.filter(e -> e.getKind() == ExprKind.Kind.IDENT)
-            .flatMap(e -> context.lookupSymbol(e.ident().name()))
-            .<Expr<?>>map(TranslatedValue::z3Expr)
-            .orElseGet(() -> typeSystem.getOptionalValue(ref));
-    return TranslatedValue.create(value, arg, typeSystem, /* isApproximate= */ ctx.mkFalse());
   }
 
   /** A list element or map value, read without regard to optionals. */
@@ -1180,7 +561,7 @@ final class CelZ3OperatorTranslator {
       List<TranslatedValue> args, CelAbstractSyntaxTree ast, Operator op) {
     TranslatedValue lhs = args.get(0);
     TranslatedValue rhs = args.get(1);
-    CelType lhsType = extractAstTypeOrDefault(lhs, ast);
+    CelType lhsType = lhs.staticType(ast);
     CelType containerType = lhsType instanceof OptionalType ? lhsType.parameters().get(0) : lhsType;
 
     Expr<?> lhsTrans = lhs.z3Expr();
@@ -1225,7 +606,7 @@ final class CelZ3OperatorTranslator {
     TranslatedValue cond = args.get(0);
     TranslatedValue trueBranch = args.get(1);
     TranslatedValue falseBranch = args.get(2);
-    CelType condType = extractAstTypeOrDefault(cond, ast);
+    CelType condType = cond.staticType(ast);
 
     BoolExpr condTrue = ctx.mkAnd(cond.isZ3Bool(), (BoolExpr) cond.unwrapZ3Bool());
 
@@ -1270,17 +651,6 @@ final class CelZ3OperatorTranslator {
         typeSystem.wrapBool(ctx.mkNot(isFalse)), typeSystem, arg.isApproximate());
   }
 
-  private static CelType extractAstTypeOrDefault(TranslatedValue val, CelAbstractSyntaxTree ast) {
-    return val.celExpr().map(node -> ast.getTypeOrThrow(node.id())).orElse(SimpleType.DYN);
-  }
-
-  /** Returns a constant's type, or an input variable's declared type, or else dyn. */
-  private CelType guaranteedType(TranslatedValue val, CelAbstractSyntaxTree ast) {
-    return val.isLiteral(ExprKind.Kind.CONSTANT)
-        ? extractAstTypeOrDefault(val, ast)
-        : context.guaranteedType(val.z3Expr());
-  }
-
   /**
    * Whether {@code type} itself is neither dyn nor a type parameter. Unlike {@link #isConcrete},
    * its type parameters may still be (e.g. {@code list(dyn)}).
@@ -1297,63 +667,13 @@ final class CelZ3OperatorTranslator {
   }
 
   /** Whether {@code type} and, recursively, its type parameters are statically known. */
-  private static boolean isConcrete(CelType type) {
+  static boolean isConcrete(CelType type) {
     if (type.kind() == CelKind.TYPE) {
       // A type value holds no value of its parameter.
       return true;
     }
     return isStaticallyKnown(type)
         && type.parameters().stream().allMatch(CelZ3OperatorTranslator::isConcrete);
-  }
-
-  private static boolean isExact(CelType type0, CelType type1) {
-    return type0.equals(type1) && hasStructuralEquality(type0);
-  }
-
-  /** Whether values of {@code type} are equal exactly when their terms are. */
-  private static boolean hasStructuralEquality(CelType type) {
-    switch (type.kind()) {
-      case BOOL:
-      case INT:
-      case UINT:
-      case STRING:
-      case BYTES:
-      case TIMESTAMP:
-      case DURATION:
-      case TYPE:
-        return true;
-      case LIST:
-      case MAP:
-        return type.parameters().stream().allMatch(CelZ3OperatorTranslator::hasStructuralEquality);
-      default:
-        // Doubles (NaN, -0.0), dyn, messages and the rest compare by CEL equality.
-        return false;
-    }
-  }
-
-  /** Excludes wrappers, whose kind is their value's but which may also be null. */
-  private static boolean isNumericType(CelType type) {
-    CelKind kind = type.kind();
-    return !(type instanceof NullableType)
-        && (kind == CelKind.INT || kind == CelKind.UINT || kind == CelKind.DOUBLE);
-  }
-
-  /**
-   * Whether observing {@code args} together may expose a value beyond a truncated type constraint
-   * in any of them. Type constraints at the point of observation rule this out only if every arg
-   * has a concrete static type (unlike e.g. {@code dyn(int_list)}).
-   */
-  private BoolExpr mayObserveTruncatedTypeConstraint(
-      CelAbstractSyntaxTree ast, TranslatedValue... args) {
-    if (Arrays.stream(args).allMatch(arg -> isConcrete(extractAstTypeOrDefault(arg, ast)))) {
-      return ctx.mkFalse();
-    }
-    return context.recordUnrollLimitApproximation(
-        CelZ3Exprs.mkOrFlattened(
-            ctx,
-            Arrays.stream(args)
-                .map(arg -> typeSystem.hasTruncatedTypeConstraint(arg.z3Expr()))
-                .collect(toImmutableList())));
   }
 
   CelZ3OperatorTranslator(CelZ3TranslationContext context, CelZ3FunctionRegistry functionRegistry) {
@@ -1363,5 +683,6 @@ final class CelZ3OperatorTranslator {
     this.typeConstraintGenerator = context.typeConstraintGenerator();
     this.functionRegistry = functionRegistry;
     this.comprehensionUnrollLimit = context.comprehensionUnrollLimit();
+    this.equality = new CelZ3Equality(context);
   }
 }
