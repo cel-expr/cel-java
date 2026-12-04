@@ -999,6 +999,8 @@ final class CelZ3OperatorTranslator {
     } else {
       BoolExpr bothLists = ctx.mkAnd(typeSystem.isList(z3Arg0), typeSystem.isList(z3Arg1));
       BoolExpr bothMaps = ctx.mkAnd(typeSystem.isMap(z3Arg0), typeSystem.isMap(z3Arg1));
+      BoolExpr bothOptionals =
+          ctx.mkAnd(typeSystem.isOptional(z3Arg0), typeSystem.isOptional(z3Arg1));
       BoolExpr structuralEq;
       if (isShallow) {
         structuralEq =
@@ -1010,14 +1012,14 @@ final class CelZ3OperatorTranslator {
                         bothLists,
                         bothMaps,
                         ctx.mkAnd(typeSystem.isMessage(z3Arg0), typeSystem.isMessage(z3Arg1)),
-                        ctx.mkAnd(typeSystem.isOptional(z3Arg0), typeSystem.isOptional(z3Arg1)))),
+                        bothOptionals)),
                 z3Arg0,
                 z3Arg1,
                 /* exact= */ ctx.mkEq(z3Arg0, z3Arg1),
                 taints);
       } else {
-        // Lists and maps compare by CEL equality, unless their guaranteed types make it their
-        // terms'.
+        // Lists, maps and optionals compare by CEL equality, unless their guaranteed types make it
+        // their terms'.
         structuralEq = typeSystem.getStructuralEquality(z3Arg0, z3Arg1);
         if (!isExact(guaranteedType(arg0, ast), guaranteedType(arg1, ast))) {
           if (type0.kind() == CelKind.LIST || type1.kind() == CelKind.LIST) {
@@ -1031,12 +1033,20 @@ final class CelZ3OperatorTranslator {
                     ? mapEqualityAtLiteralKeys(arg0, arg1)
                     : unrollMapEquality(arg0, arg1, ast, taints);
             structuralEq = (BoolExpr) ctx.mkITE(bothMaps, mapEquality, structuralEq);
+          } else if (type0 instanceof OptionalType || type1 instanceof OptionalType) {
+            structuralEq =
+                (BoolExpr)
+                    ctx.mkITE(
+                        bothOptionals,
+                        optionalEquality(arg0, arg1, bothOptionals, ast, taints),
+                        structuralEq);
           } else if (!isStaticallyKnown(type0) && !isStaticallyKnown(type1)) {
-            // Performance only: a side with a known type isn't a list or map here.
+            // Performance only: a side with a known type isn't a list, map or optional here.
             structuralEq =
                 approximateEqualityWhere(
                     context.recordApproximation(
-                        "comparisons of lists or maps typed dyn", ctx.mkOr(bothLists, bothMaps)),
+                        "comparisons of lists, maps or optionals typed dyn",
+                        ctx.mkOr(bothLists, bothMaps, bothOptionals)),
                     z3Arg0,
                     z3Arg1,
                     structuralEq,
@@ -1062,6 +1072,49 @@ final class CelZ3OperatorTranslator {
 
     return TranslatedValue.propagateStrict(ctx, typeSystem, opName, equalityExpr, arg0, arg1)
         .withApproximation(CelZ3Exprs.mkOrFlattened(ctx, taints));
+  }
+
+  // Both empty, or both holding CEL-equal values.
+  private BoolExpr optionalEquality(
+      TranslatedValue opt0,
+      TranslatedValue opt1,
+      BoolExpr bothOptionals,
+      CelAbstractSyntaxTree ast,
+      List<BoolExpr> taints) {
+    Expr<?> ref0 = typeSystem.getOptionalRef(opt0.z3Expr());
+    Expr<?> ref1 = typeSystem.getOptionalRef(opt1.z3Expr());
+    BoolExpr hasValue0 = typeSystem.optHasValue(ref0);
+    BoolExpr hasValue1 = typeSystem.optHasValue(ref1);
+    TranslatedValue valueEquality =
+        translateEquality(
+            optionalValue(opt0, ref0, ast),
+            optionalValue(opt1, ref1, ast),
+            ast,
+            /* isEquals= */ true,
+            /* shallow= */ false);
+    taints.add(ctx.mkAnd(bothOptionals, hasValue0, hasValue1, valueEquality.isApproximate()));
+    return ctx.mkAnd(
+        ctx.mkEq(hasValue0, hasValue1),
+        ctx.mkImplies(hasValue0, typeSystem.isTrue(valueEquality.z3Expr())));
+  }
+
+  // opt's value, typed by its argument if opt is an `optional.of` call.
+  private TranslatedValue optionalValue(
+      TranslatedValue opt, Expr<?> ref, CelAbstractSyntaxTree ast) {
+    Optional<CelExpr> arg =
+        opt.celExpr()
+            .filter(e ->
+                ast.getReference(e.id())
+                    .map(CelReference::overloadIds)
+                    .equals(Optional.of(ImmutableList.of("optional_of"))))
+            .map(e -> e.call().args().get(0));
+    // A variable keeps its own term, so its declared type is still trusted.
+    Expr<?> value =
+        arg.filter(e -> e.getKind() == ExprKind.Kind.IDENT)
+            .flatMap(e -> context.lookupSymbol(e.ident().name()))
+            .<Expr<?>>map(TranslatedValue::z3Expr)
+            .orElseGet(() -> typeSystem.getOptionalValue(ref));
+    return TranslatedValue.create(value, arg, typeSystem, /* isApproximate= */ ctx.mkFalse());
   }
 
   /** A list element or map value, read without regard to optionals. */

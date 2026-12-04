@@ -261,6 +261,10 @@ public final class CelVerifierZ3ImplTest {
     OR_VALUE_OF_DYN_NAN(
         "dyn_var.orValue(1) != dyn_var.orValue(1)",
         "dyn_var = optional\\.of\\(double\\(\"NaN\"\\)\\)"),
+    OPTIONAL_OF_NAN_NEQ_ITSELF(
+        "opt_dyn_var != opt_dyn_var", "opt_dyn_var = optional\\.of\\(double\\(\"NaN\"\\)\\)"),
+    OPTIONAL_PAST_UNROLL_LIMIT_NEQ_NONE(
+        "size(dyn_list) == 6 && optional.of(dyn_list) != optional.none()", "dyn_list = "),
     // Indexing and conditionals return existing values, so they do not inherit truncated type
     // constraints from their operands.
     DYN_ELEMENT_OF_LONG_NESTED_LIST_EQUALITY(
@@ -712,7 +716,13 @@ public final class CelVerifierZ3ImplTest {
         "comparisons of lists, maps, messages or optionals read out of lists and maps"),
     DYN_LIST_VARIABLES(
         "size(dyn_var) == 1 && dyn_var[0] == 1 && dyn_var == dyn_var2",
-        "comparisons of lists or maps typed dyn");
+        "comparisons of lists, maps or optionals typed dyn"),
+    DYN_OPTIONAL_VARIABLES(
+        "dyn_var.hasValue() && dyn_var == dyn_var2",
+        "comparisons of lists, maps or optionals typed dyn"),
+    OPTIONAL_VALUES_TYPED_DYN(
+        "size(dyn_var) == 1 && dyn_var[0] == 1 && opt_dyn_var == optional.of(dyn_var)",
+        "comparisons of lists, maps or optionals typed dyn");
 
     private final String expr;
     private final String expectedSources;
@@ -1334,6 +1344,22 @@ public final class CelVerifierZ3ImplTest {
     OPTIONAL_NONE_EQ_NONE("optional.none() == optional.none()"),
     OPTIONAL_OF_EQ_OF("optional.of(1) == optional.of(1)"),
     OPTIONAL_OF_NEQ_NONE("optional.of(1) != optional.none()"),
+    OPTIONAL_OF_NUMERICALLY_EQUAL("dyn(optional.of(1)) == optional.of(1.0)"),
+    OPTIONAL_OF_NAN_NEQ_ITSELF("optional.of(0.0 / 0.0) != optional.of(0.0 / 0.0)"),
+    OPTIONAL_OF_NEG_ZERO_EQ("optional.of(0.0) == optional.of(-0.0)"),
+    OPTIONAL_OF_LIST_NUMERICALLY_EQUAL("optional.of([dyn(1)]) == optional.of([dyn(1.0)])"),
+    OPTIONAL_NEQ_NON_OPTIONAL("dyn_var == 1 ? opt_var != dyn_var : true"),
+    OPTIONAL_OF_LIST_VAR_EQ_ITSELF("optional.of(int_list) == optional.of(int_list)"),
+    OPTIONAL_LIST_IN_LIST_LITERAL_NUMERICALLY_EQUAL(
+        "[optional.of([dyn(1)])] == [optional.of([dyn(1.0)])]"),
+    OPTIONAL_SELECT_NUMERICALLY_EQUAL("optional.of({'a': dyn(1)}).a == optional.of(1.0)"),
+    OPTIONAL_MAP_VAR_IN_MAP_LITERAL(
+        "string_int_map == {'k': 1}"
+            + " ? {'a': optional.of(string_int_map)} == {'a': optional.of({'k': 1})} : true"),
+    // `int_list` holds ints past the unroll limit too.
+    OPTIONAL_OF_LIST_VAR_PAST_UNROLL_LIMIT(
+        "optional.of(int_list) == optional.of([1, 2, 3, 4, 5, 6]) && int_list_2 == [1, 2, 3, 4, 5,"
+            + " 6] ? int_list == int_list_2 : true"),
     OPTIONAL_VALUE("optional.of('test').value() == 'test'"),
     OPTIONAL_HAS_VALUE_TRUE("optional.of(true).hasValue()"),
     OPTIONAL_HAS_VALUE_FALSE("!optional.none().hasValue()"),
@@ -2136,16 +2162,16 @@ public final class CelVerifierZ3ImplTest {
     NARROWED_TYPE_NUMERIC_EQUALITY(
         "dyn_var == optional.of(1) ? optional.ofNonZeroValue('').or(dyn_var).value() != dyn(1.0)"
             + " : true",
-        "dyn_var = optional\\.of\\(1\\)"),
+        "dyn_var = optional\\.of\\(1(u|\\.0)?\\)"),
     NARROWED_OPTIONAL_INDEX_NOT_CONTAINER(
         "dyn_var == optional.of(42) ? dyn_var.orValue(optional.of([1]))[0] in [42, optional.of(42)]"
             + " : true",
-        "dyn_var = optional\\.of\\(42\\)"),
+        "dyn_var = optional\\.of\\(42(u|\\.0)?\\)"),
     NARROWED_OPTIONAL_MAP_SELECTED(
         "dyn_var == optional.of(optional.of(42))"
             + " ? (dyn_var.orValue(optional.of({'a': 1})).a.hasValue()"
             + " || !dyn_var.orValue(optional.of({'a': 1})).a.hasValue()) : true",
-        "dyn_var = optional\\.of\\(optional\\.of\\(42\\)\\)"),
+        "dyn_var = optional\\.of\\(optional\\.of\\(42(u|\\.0)?\\)\\)"),
     // Map literal keys must be strings, ints, uints or bools, and can't repeat.
     MAP_LITERAL_RANGE_REPEATED_KEY("x == 1 ? {x: 'a', 1u: 'b'}.all(k, true) : true", "x = 1"),
     MAP_LITERAL_DOUBLE_KEY("{1.0: 'a'}[dyn(1)] == 'a'", "Condition is not always true\\."),
@@ -2603,6 +2629,10 @@ public final class CelVerifierZ3ImplTest {
         "{\"key\": request.matches('a') ? 1 : 2}.all(k, v, v == 1)"),
     BIND_APPROXIMATE_ACCU("cel.bind(x, request.matches('a') ? 1 : 2, x == 1)"),
     BIND_APPROXIMATE_BODY("cel.bind(x, 1, x == 1 && request.matches('a'))"),
+    // The optionals are typed dyn, and optional.of(1.0) equals optional.of(1).
+    OR_WITH_DYN_ALTERNATIVE(
+        "dyn_var == optional.of(optional.of(1)) && type(dyn_var.value().value()) == double"
+            + " ? optional.ofNonZeroValue('').or(dyn_var).value() != dyn(optional.of(1)) : true"),
     COMPREHENSION_OPTIONAL_MAP_ENTRY(
         "size(int_list) == 6 ? size(int_list.map(x, {? x: optional.of(1)})) == 6 : true"),
     COMPREHENSION_OPTIONAL_STRUCT_ENTRY(
@@ -2873,6 +2903,8 @@ public final class CelVerifierZ3ImplTest {
     OPTIONAL_NONE_HAS_VALUE_EQUIVALENCE("optional.none().hasValue()", "false"),
     OPTIONAL_OF_NON_ZERO_VALUE_ARITHMETIC_EQUIVALENCE(
         "[optional.ofNonZeroValue(1 + 2 + 3)]", "[optional.of(6)]"),
+    OPTIONAL_EQUAL_TO_LITERAL(
+        "opt_var == optional.of(1) ? opt_var : optional.of(1)", "optional.of(1)"),
     OPTIONAL_OF_NON_ZERO_VALUE_INT_ZERO_EQUIVALENCE(
         "optional.ofNonZeroValue(0)", "optional.none()"),
     OPTIONAL_OF_NON_ZERO_VALUE_INT_NON_ZERO_EQUIVALENCE(
@@ -3051,7 +3083,8 @@ public final class CelVerifierZ3ImplTest {
         "optional.of(TestAllTypes{repeated_string: ['foo']}).?repeated_string[0]",
         "optional.of('foo')"),
     OPTIONAL_CHAINING_DYN(
-        "dyn_var == optional.of({'a': [1]}) ? dyn_var.a[0] : optional.of(1)", "optional.of(1)"),
+        "dyn_var == optional.of({'a': ['x']}) ? dyn_var.a[0] : optional.of('x')",
+        "optional.of('x')"),
     OPTIONAL_CHAINING_DYN_NONE(
         "request == optional.none() ? request.l : optional.none()", "optional.none()"),
     JSON_VALUE_BOOL("google.protobuf.Value{bool_value: true}", "true"),

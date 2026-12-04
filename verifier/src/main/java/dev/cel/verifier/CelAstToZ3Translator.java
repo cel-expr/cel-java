@@ -144,11 +144,16 @@ final class CelAstToZ3Translator {
 
     CelZ3ExtensionalityAxioms.generateAxioms(ctx, typeSystem, listRefs, mapRefs, msgRefs)
         .forEach(context::addConstraint);
-    // A present optional holds a CEL value, even when the optional is held by a dyn.
+    // A present optional holds a CEL value, even when the optional is held by a dyn, and is the
+    // optional of that value.
     for (Expr<?> ref : optRefs) {
-      context.constrainValidValue(
-          ctx.mkAnd(typeSystem.isOptional(ref.getArgs()[0]), typeSystem.optHasValue(ref)),
-          typeSystem.getOptionalValue(ref));
+      BoolExpr isPresent =
+          ctx.mkAnd(typeSystem.isOptional(ref.getArgs()[0]), typeSystem.optHasValue(ref));
+      Expr<?> value = typeSystem.getOptionalValue(ref);
+      context.constrainValidValue(isPresent, value);
+      context.addConstraint(
+          ctx.mkImplies(
+              isPresent, ctx.mkEq(ctx.mkApp(typeSystem.optionalOfRefFunc(), value), ref)));
     }
 
     return result;
