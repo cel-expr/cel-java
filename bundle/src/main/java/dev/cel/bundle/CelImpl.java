@@ -354,10 +354,17 @@ final class CelImpl implements Cel, EnvVisitable {
 
     @Override
     public CelBuilder setTypeProvider(CelTypeProvider celTypeProvider) {
-      compilerBuilder.setTypeProvider(celTypeProvider);
-      if (runtimeBuilder instanceof CelRuntimeImpl.Builder) {
-        runtimeBuilder.setTypeProvider(celTypeProvider);
-      }
+      CelTypeProvider provider = checkNotNull(celTypeProvider);
+      compilerBuilder.setTypeProvider(provider);
+      runtimeBuilder.setTypeProvider(provider);
+      return this;
+    }
+
+    @Override
+    public CelBuilder addTypeProvider(CelTypeProvider celTypeProvider) {
+      CelTypeProvider provider = checkNotNull(celTypeProvider);
+      compilerBuilder.addTypeProvider(provider);
+      runtimeBuilder.addTypeProvider(provider);
       return this;
     }
 

@@ -237,9 +237,19 @@ public interface CelBuilder {
   @Deprecated
   CelBuilder setTypeProvider(TypeProvider typeProvider);
 
-  /** Set the {@code celTypeProvider} for use with type-checking expressions. */
+  /**
+   * Set the {@code celTypeProvider} for use with type-checking and evaluating expressions,
+   * replacing any previously configured type providers.
+   */
   @CanIgnoreReturnValue
   CelBuilder setTypeProvider(CelTypeProvider celTypeProvider);
+
+  /**
+   * Add a {@link CelTypeProvider} for use with type-checking and evaluating expressions, preserving
+   * any previously configured type providers.
+   */
+  @CanIgnoreReturnValue
+  CelBuilder addTypeProvider(CelTypeProvider celTypeProvider);
 
   /**
    * Add message {@link Descriptor}s to the use for type-checking and object creation at

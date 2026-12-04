@@ -81,15 +81,19 @@ import dev.cel.common.types.CelKind;
 import dev.cel.common.types.CelProtoMessageTypes;
 import dev.cel.common.types.CelProtoTypes;
 import dev.cel.common.types.CelType;
+import dev.cel.common.types.CelTypeProvider;
 import dev.cel.common.types.EnumType;
 import dev.cel.common.types.ListType;
 import dev.cel.common.types.MapType;
+import dev.cel.common.types.OpaqueType;
 import dev.cel.common.types.OptionalType;
 import dev.cel.common.types.ProtoMessageTypeProvider;
 import dev.cel.common.types.SimpleType;
 import dev.cel.common.types.StructTypeReference;
+import dev.cel.common.types.TypeType;
 import dev.cel.common.values.CelByteString;
 import dev.cel.common.values.NullValue;
+import dev.cel.common.values.OpaqueValue;
 import dev.cel.compiler.CelCompiler;
 import dev.cel.compiler.CelCompilerFactory;
 import dev.cel.compiler.CelCompilerImpl;
@@ -2197,6 +2201,69 @@ public final class CelImplTest {
     CelValidationException validationException =
         assertThrows(CelValidationException.class, () -> cel.compile("1 - 1").getAst());
     assertThat(validationException).hasMessageThat().contains("undeclared reference to '_-_'");
+  }
+
+  @Test
+  public void setAndAddTypeProvider_compileAndEval(@TestParameter CelRuntimeFlavor runtimeFlavor)
+      throws Exception {
+    CelBuilder celBuilder = runtimeFlavor.builder();
+    assertThrows(
+        NullPointerException.class, () -> celBuilder.setTypeProvider((CelTypeProvider) null));
+    assertThrows(NullPointerException.class, () -> celBuilder.addTypeProvider(null));
+
+    OpaqueType typeA = OpaqueType.create("custom.A", SimpleType.DYN);
+    OpaqueType typeB = OpaqueType.create("custom.B", SimpleType.DYN);
+    OpaqueType typeC = OpaqueType.create("custom.C", SimpleType.DYN);
+    Cel cel =
+        celBuilder
+            .addVar("x", SimpleType.DYN)
+            .addTypeProvider(typeProvider(typeA))
+            .setTypeProvider(typeProvider(typeB))
+            .addTypeProvider(typeProvider(typeC))
+            .build();
+
+    assertThat(cel.compile("type(x) == custom.A").hasError()).isTrue();
+    CelAbstractSyntaxTree typeAst = cel.compile("type(x)").getAst();
+    assertThat(cel.createProgram(typeAst).eval(ImmutableMap.of("x", opaqueValue("custom.A"))))
+        .isEqualTo(TypeType.create(OpaqueType.create("custom.A")));
+    assertThat(
+            cel.createProgram(cel.compile("type(x) == custom.B").getAst())
+                .eval(ImmutableMap.of("x", opaqueValue("custom.B"))))
+        .isEqualTo(true);
+    assertThat(
+            cel.createProgram(cel.compile("type(x) == custom.C").getAst())
+                .eval(ImmutableMap.of("x", opaqueValue("custom.C"))))
+        .isEqualTo(true);
+  }
+
+  private static OpaqueValue opaqueValue(String typeName) {
+    OpaqueType opaqueType = OpaqueType.create(typeName);
+    return new OpaqueValue() {
+      @Override
+      public Object value() {
+        return this;
+      }
+
+      @Override
+      public OpaqueType celType() {
+        return opaqueType;
+      }
+    };
+  }
+
+  private static CelTypeProvider typeProvider(CelType... celTypes) {
+    ImmutableList<CelType> types = ImmutableList.copyOf(celTypes);
+    return new CelTypeProvider() {
+      @Override
+      public ImmutableList<CelType> types() {
+        return types;
+      }
+
+      @Override
+      public Optional<CelType> findType(String typeName) {
+        return types.stream().filter(t -> t.name().equals(typeName)).findFirst();
+      }
+    };
   }
 
   private static CelBuilder plannerCelBuilderWithMacros() {

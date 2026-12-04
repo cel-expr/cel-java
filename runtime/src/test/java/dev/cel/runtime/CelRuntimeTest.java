@@ -43,10 +43,15 @@ import dev.cel.common.CelSource;
 import dev.cel.common.ast.CelConstant;
 import dev.cel.common.ast.CelExpr;
 import dev.cel.common.ast.CelExpr.ExprKind.Kind;
+import dev.cel.common.types.CelType;
+import dev.cel.common.types.CelTypeProvider;
 import dev.cel.common.types.CelV1AlphaTypes;
 import dev.cel.common.types.ListType;
+import dev.cel.common.types.OpaqueType;
 import dev.cel.common.types.SimpleType;
 import dev.cel.common.types.StructTypeReference;
+import dev.cel.common.types.TypeType;
+import dev.cel.common.values.OpaqueValue;
 import dev.cel.compiler.CelCompiler;
 import dev.cel.compiler.CelCompilerFactory;
 import dev.cel.expr.conformance.proto3.TestAllTypes;
@@ -57,6 +62,7 @@ import dev.cel.testing.CelRuntimeFlavor;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -466,7 +472,7 @@ public class CelRuntimeTest {
             .build();
     CelAbstractSyntaxTree ast = cel.compile("variable").getAst();
     CelVariableResolver resolver =
-        (name) -> name.equals("variable") ? Optional.of("hello") : Optional.empty();
+        name -> name.equals("variable") ? Optional.of("hello") : Optional.empty();
 
     String result = (String) cel.createProgram(ast).trace(resolver, listener);
 
@@ -1064,5 +1070,148 @@ public class CelRuntimeTest {
         .isEqualTo(CelUnknownSet.create(CelAttribute.create("attr_member")));
     assertThat(cel.createProgram(cel.compile("unkVarargs(1, 2, 3) + 1").getAst()).eval())
         .isEqualTo(CelUnknownSet.create(CelAttribute.create("attr_varargs")));
+  }
+
+  @Test
+  public void setAndAddTypeProvider_semanticsAndNullChecks() throws Exception {
+    CelRuntimeBuilder runtimeBuilder = runtimeFlavor.builder().build().toRuntimeBuilder();
+    assertThrows(NullPointerException.class, () -> runtimeBuilder.setTypeProvider(null));
+    assertThrows(NullPointerException.class, () -> runtimeBuilder.addTypeProvider(null));
+
+    OpaqueType typeA = OpaqueType.create("custom.A", SimpleType.DYN);
+    OpaqueType typeB = OpaqueType.create("custom.B", SimpleType.DYN);
+    OpaqueType typeC = OpaqueType.create("custom.C", SimpleType.DYN);
+    OpaqueType conflictB = OpaqueType.create("custom.Conflict", SimpleType.INT);
+    OpaqueType conflictC = OpaqueType.create("custom.Conflict", SimpleType.STRING);
+    Cel cel =
+        runtimeFlavor
+            .builder()
+            .addVar("x", SimpleType.DYN)
+            .addTypeProvider(typeProvider(typeA))
+            .setTypeProvider(typeProvider(typeB, conflictB))
+            .addTypeProvider(typeProvider(typeC, conflictC))
+            .build();
+    CelAbstractSyntaxTree ast = cel.compile("type(x)").getAst();
+
+    assertThat(evalType(cel, ast, "custom.A"))
+        .isEqualTo(TypeType.create(OpaqueType.create("custom.A")));
+    assertThat(evalType(cel, ast, "custom.B")).isEqualTo(TypeType.create(typeB));
+    assertThat(evalType(cel, ast, "custom.C")).isEqualTo(TypeType.create(typeC));
+    assertThat(evalType(cel, ast, "custom.Conflict")).isEqualTo(TypeType.create(conflictB));
+  }
+
+  @Test
+  public void addRuntimeLibraries_withUserTypeProviders_mergesAll(
+      @TestParameter boolean libraryRegisteredFirst) throws Exception {
+    OpaqueType userType = OpaqueType.create("custom.User", SimpleType.DYN);
+    OpaqueType libTypeA = OpaqueType.create("custom.LibA", SimpleType.DYN);
+    OpaqueType libTypeB = OpaqueType.create("custom.LibB", SimpleType.DYN);
+    CelRuntimeLibrary compositeLib =
+        builder -> {
+          builder.addTypeProvider(typeProvider(libTypeA));
+          builder.addTypeProvider(typeProvider(libTypeB));
+        };
+    Cel cel =
+        (libraryRegisteredFirst
+                ? runtimeFlavor
+                    .builder()
+                    .addRuntimeLibraries(compositeLib)
+                    .setTypeProvider(typeProvider(userType))
+                : runtimeFlavor
+                    .builder()
+                    .setTypeProvider(typeProvider(userType))
+                    .addRuntimeLibraries(compositeLib))
+            .addVar("x", SimpleType.DYN)
+            .build();
+    CelAbstractSyntaxTree ast = cel.compile("type(x)").getAst();
+
+    assertThat(evalType(cel, ast, "custom.User")).isEqualTo(TypeType.create(userType));
+    assertThat(evalType(cel, ast, "custom.LibA")).isEqualTo(TypeType.create(libTypeA));
+    assertThat(evalType(cel, ast, "custom.LibB")).isEqualTo(TypeType.create(libTypeB));
+  }
+
+  @Test
+  public void toRuntimeBuilder_preservesUserTypeProviders_excludesLibraryProviders()
+      throws Exception {
+    OpaqueType userA = OpaqueType.create("custom.UserA", SimpleType.DYN);
+    OpaqueType userB = OpaqueType.create("custom.UserB", SimpleType.DYN);
+    OpaqueType conflictA = OpaqueType.create("custom.Conflict", SimpleType.INT);
+    OpaqueType conflictB = OpaqueType.create("custom.Conflict", SimpleType.STRING);
+    OpaqueType persistentLib = OpaqueType.create("custom.PersistentLib", SimpleType.DYN);
+    OpaqueType oneShotLib = OpaqueType.create("custom.OneShotLib", SimpleType.DYN);
+    AtomicBoolean added = new AtomicBoolean(false);
+    CelRuntimeLibrary lib =
+        builder -> {
+          builder.addTypeProvider(typeProvider(persistentLib));
+          if (added.compareAndSet(false, true)) {
+            builder.addTypeProvider(typeProvider(oneShotLib));
+          }
+        };
+    Cel cel =
+        runtimeFlavor
+            .builder()
+            .addVar("x", SimpleType.DYN)
+            .addRuntimeLibraries(lib)
+            .setTypeProvider(typeProvider(userA, conflictA))
+            .build();
+    CelAbstractSyntaxTree ast = cel.compile("type(x)").getAst();
+    assertThat(evalType(cel, ast, "custom.OneShotLib")).isEqualTo(TypeType.create(oneShotLib));
+
+    CelRuntime rebuilt = cel.toRuntimeBuilder().build();
+    assertThat(evalType(rebuilt, ast, "custom.UserA")).isEqualTo(TypeType.create(userA));
+    assertThat(evalType(rebuilt, ast, "custom.PersistentLib"))
+        .isEqualTo(TypeType.create(persistentLib));
+    assertThat(evalType(rebuilt, ast, "custom.OneShotLib"))
+        .isEqualTo(TypeType.create(OpaqueType.create("custom.OneShotLib")));
+    assertThat(evalType(rebuilt.toRuntimeBuilder().build(), ast, "custom.UserA"))
+        .isEqualTo(TypeType.create(userA));
+
+    CelRuntime withAdded =
+        cel.toRuntimeBuilder().addTypeProvider(typeProvider(userB, conflictB)).build();
+    assertThat(evalType(withAdded, ast, "custom.UserA")).isEqualTo(TypeType.create(userA));
+    assertThat(evalType(withAdded, ast, "custom.UserB")).isEqualTo(TypeType.create(userB));
+    assertThat(evalType(withAdded, ast, "custom.Conflict")).isEqualTo(TypeType.create(conflictA));
+
+    CelRuntime withReplaced = cel.toRuntimeBuilder().setTypeProvider(typeProvider(userB)).build();
+    assertThat(evalType(withReplaced, ast, "custom.UserA"))
+        .isEqualTo(TypeType.create(OpaqueType.create("custom.UserA")));
+    assertThat(evalType(withReplaced, ast, "custom.UserB")).isEqualTo(TypeType.create(userB));
+    assertThat(evalType(withReplaced, ast, "custom.PersistentLib"))
+        .isEqualTo(TypeType.create(persistentLib));
+  }
+
+  private static Object evalType(CelRuntime runtime, CelAbstractSyntaxTree ast, String typeName)
+      throws Exception {
+    return runtime.createProgram(ast).eval(ImmutableMap.of("x", opaqueValue(typeName)));
+  }
+
+  private static OpaqueValue opaqueValue(String typeName) {
+    OpaqueType opaqueType = OpaqueType.create(typeName);
+    return new OpaqueValue() {
+      @Override
+      public Object value() {
+        return this;
+      }
+
+      @Override
+      public OpaqueType celType() {
+        return opaqueType;
+      }
+    };
+  }
+
+  private static CelTypeProvider typeProvider(CelType... celTypes) {
+    ImmutableList<CelType> types = ImmutableList.copyOf(celTypes);
+    return new CelTypeProvider() {
+      @Override
+      public ImmutableList<CelType> types() {
+        return types;
+      }
+
+      @Override
+      public Optional<CelType> findType(String typeName) {
+        return types.stream().filter(t -> t.name().equals(typeName)).findFirst();
+      }
+    };
   }
 }

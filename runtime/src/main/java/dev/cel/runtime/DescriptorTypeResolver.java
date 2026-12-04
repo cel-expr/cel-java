@@ -20,7 +20,7 @@ import com.google.errorprone.annotations.Immutable;
 import com.google.protobuf.MessageOrBuilder;
 import dev.cel.common.annotations.Internal;
 import dev.cel.common.types.CelType;
-import dev.cel.common.types.DefaultTypeProvider;
+import dev.cel.common.types.CelTypeProvider;
 import dev.cel.common.types.StructTypeReference;
 import dev.cel.common.types.TypeType;
 import dev.cel.common.values.CelValueConverter;
@@ -41,11 +41,12 @@ import java.util.Optional;
 final class DescriptorTypeResolver extends TypeResolver {
 
   /**
-   * Creates a {@code DescriptorTypeResolver}. All protobuf messages are resolved as a type of
-   * {@link StructTypeReference}.
+   * Creates a {@code DescriptorTypeResolver} using {@code celTypeProvider}. All protobuf messages
+   * are resolved as a type of {@link StructTypeReference}.
    */
-  static DescriptorTypeResolver create(CelValueConverter celValueConverter) {
-    return new DescriptorTypeResolver(celValueConverter);
+  public static DescriptorTypeResolver create(
+      CelTypeProvider celTypeProvider, CelValueConverter celValueConverter) {
+    return new DescriptorTypeResolver(celTypeProvider, celValueConverter);
   }
 
   @Override
@@ -66,7 +67,8 @@ final class DescriptorTypeResolver extends TypeResolver {
     return super.resolveObjectType(obj, typeCheckedType);
   }
 
-  private DescriptorTypeResolver(CelValueConverter celValueConverter) {
-    super(DefaultTypeProvider.getInstance(), celValueConverter);
+  private DescriptorTypeResolver(
+      CelTypeProvider celTypeProvider, CelValueConverter celValueConverter) {
+    super(celTypeProvider, celValueConverter);
   }
 }
