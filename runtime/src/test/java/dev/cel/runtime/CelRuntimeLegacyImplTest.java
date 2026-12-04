@@ -31,6 +31,7 @@ import dev.cel.common.CelAbstractSyntaxTree;
 import dev.cel.common.CelErrorCode;
 import dev.cel.common.CelException;
 import dev.cel.common.exceptions.CelDivideByZeroException;
+import dev.cel.common.types.DefaultTypeProvider;
 import dev.cel.common.types.SimpleType;
 import dev.cel.compiler.CelCompiler;
 import dev.cel.compiler.CelCompilerFactory;
@@ -276,5 +277,16 @@ public final class CelRuntimeLegacyImplTest {
     CelEvaluationException e = assertThrows(CelEvaluationException.class, program::eval);
 
     assertThat(e.getErrorCode()).isEqualTo(CelErrorCode.AMBIGUOUS_OVERLOAD);
+  }
+
+  @Test
+  public void typeProvider_throwsUnsupportedOperationException() {
+    CelRuntimeBuilder runtimeBuilder = CelRuntimeFactory.legacyCelRuntimeBuilder();
+    DefaultTypeProvider typeProvider = DefaultTypeProvider.getInstance();
+
+    assertThrows(
+        UnsupportedOperationException.class, () -> runtimeBuilder.addTypeProvider(typeProvider));
+    assertThrows(
+        UnsupportedOperationException.class, () -> runtimeBuilder.setTypeProvider(typeProvider));
   }
 }
