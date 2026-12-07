@@ -32,6 +32,7 @@ import com.google.testing.junit.testparameterinjector.TestParameter;
 import com.google.testing.junit.testparameterinjector.TestParameterInjector;
 import com.google.testing.junit.testparameterinjector.TestParameters;
 import dev.cel.bundle.Cel;
+import dev.cel.checker.CelCheckerBuilder;
 import dev.cel.common.CelAbstractSyntaxTree;
 import dev.cel.common.CelContainer;
 import dev.cel.common.CelErrorCode;
@@ -40,15 +41,22 @@ import dev.cel.common.CelOptions;
 import dev.cel.common.CelOverloadDecl;
 import dev.cel.common.CelProtoV1Alpha1AbstractSyntaxTree;
 import dev.cel.common.CelSource;
+import dev.cel.common.CelVarDecl;
 import dev.cel.common.ast.CelConstant;
 import dev.cel.common.ast.CelExpr;
 import dev.cel.common.ast.CelExpr.ExprKind.Kind;
+import dev.cel.common.types.CelType;
+import dev.cel.common.types.CelTypeProvider;
 import dev.cel.common.types.CelV1AlphaTypes;
 import dev.cel.common.types.ListType;
+import dev.cel.common.types.OpaqueType;
 import dev.cel.common.types.SimpleType;
 import dev.cel.common.types.StructTypeReference;
+import dev.cel.common.types.TypeType;
+import dev.cel.common.values.OpaqueValue;
 import dev.cel.compiler.CelCompiler;
 import dev.cel.compiler.CelCompilerFactory;
+import dev.cel.compiler.CelCompilerLibrary;
 import dev.cel.expr.conformance.proto3.TestAllTypes;
 import dev.cel.extensions.CelExtensions;
 import dev.cel.parser.CelStandardMacro;
@@ -58,6 +66,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicReference;
+import org.junit.Assume;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 
@@ -1064,5 +1073,325 @@ public class CelRuntimeTest {
         .isEqualTo(CelUnknownSet.create(CelAttribute.create("attr_member")));
     assertThat(cel.createProgram(cel.compile("unkVarargs(1, 2, 3) + 1").getAst()).eval())
         .isEqualTo(CelUnknownSet.create(CelAttribute.create("attr_varargs")));
+  }
+
+  @Test
+  public void setTypeProvider_null_throwsNullPointerException() {
+    Assume.assumeTrue(runtimeFlavor == CelRuntimeFlavor.PLANNER);
+    CelRuntimeBuilder runtimeBuilder = CelRuntimeFactory.plannerRuntimeBuilder();
+
+    assertThrows(NullPointerException.class, () -> runtimeBuilder.setTypeProvider(null));
+  }
+
+  @Test
+  public void evaluate_multipleLibrariesAndUserTypeProvider_userProviderBeforeLibraries_mergesAll()
+      throws Exception {
+    OpaqueType libTypeA = OpaqueType.create("custom.LibTypeA", SimpleType.DYN);
+    OpaqueType libTypeB = OpaqueType.create("custom.LibTypeB", SimpleType.DYN);
+    OpaqueType userType = OpaqueType.create("custom.UserType", SimpleType.DYN);
+    CelTypeProvider libProviderA = singleTypeProvider(libTypeA);
+    CelTypeProvider libProviderB = singleTypeProvider(libTypeB);
+    CelTypeProvider userProvider = singleTypeProvider(userType);
+    CelCompilerLibrary compilerLibA =
+        new CelCompilerLibrary() {
+          @Override
+          public void setCheckerOptions(CelCheckerBuilder checkerBuilder) {
+            checkerBuilder
+                .setTypeProvider(libProviderA)
+                .addVarDeclarations(
+                    CelVarDecl.newVarDeclaration("custom.LibTypeA", TypeType.create(libTypeA)));
+          }
+        };
+    CelCompilerLibrary compilerLibB =
+        new CelCompilerLibrary() {
+          @Override
+          public void setCheckerOptions(CelCheckerBuilder checkerBuilder) {
+            checkerBuilder
+                .setTypeProvider(libProviderB)
+                .addVarDeclarations(
+                    CelVarDecl.newVarDeclaration("custom.LibTypeB", TypeType.create(libTypeB)));
+          }
+        };
+    CelRuntimeLibrary runtimeLibA = runtimeBuilder -> runtimeBuilder.setTypeProvider(libProviderA);
+    CelRuntimeLibrary runtimeLibNoProvider = runtimeBuilder -> {};
+    CelRuntimeLibrary runtimeLibB = runtimeBuilder -> runtimeBuilder.setTypeProvider(libProviderB);
+    Cel cel =
+        runtimeFlavor
+            .builder()
+            .addVar("a", SimpleType.DYN)
+            .addVar("b", SimpleType.DYN)
+            .addVar("u", SimpleType.DYN)
+            .addVarDeclarations(
+                CelVarDecl.newVarDeclaration("custom.UserType", TypeType.create(userType)))
+            .setTypeProvider(userProvider)
+            .addCompilerLibraries(compilerLibA, compilerLibB)
+            .addRuntimeLibraries(runtimeLibA, runtimeLibNoProvider, runtimeLibB)
+            .build();
+    CelAbstractSyntaxTree ast =
+        cel.compile(
+                "type(a) == custom.LibTypeA && type(b) == custom.LibTypeB && type(u) =="
+                    + " custom.UserType")
+            .getAst();
+
+    Object result =
+        cel.createProgram(ast)
+            .eval(
+                ImmutableMap.of(
+                    "a", new TestOpaqueValue("custom.LibTypeA"),
+                    "b", new TestOpaqueValue("custom.LibTypeB"),
+                    "u", new TestOpaqueValue("custom.UserType")));
+
+    assertThat(result).isEqualTo(true);
+  }
+
+  @Test
+  public void evaluate_multipleLibrariesAndUserTypeProvider_librariesBeforeUserProvider_mergesAll()
+      throws Exception {
+    OpaqueType libTypeA = OpaqueType.create("custom.LibTypeA", SimpleType.DYN);
+    OpaqueType libTypeB = OpaqueType.create("custom.LibTypeB", SimpleType.DYN);
+    OpaqueType userType = OpaqueType.create("custom.UserType", SimpleType.DYN);
+    CelTypeProvider libProviderA = singleTypeProvider(libTypeA);
+    CelTypeProvider libProviderB = singleTypeProvider(libTypeB);
+    CelTypeProvider userProvider = singleTypeProvider(userType);
+    CelCompilerLibrary compilerLibA =
+        new CelCompilerLibrary() {
+          @Override
+          public void setCheckerOptions(CelCheckerBuilder checkerBuilder) {
+            checkerBuilder
+                .setTypeProvider(libProviderA)
+                .addVarDeclarations(
+                    CelVarDecl.newVarDeclaration("custom.LibTypeA", TypeType.create(libTypeA)));
+          }
+        };
+    CelCompilerLibrary compilerLibB =
+        new CelCompilerLibrary() {
+          @Override
+          public void setCheckerOptions(CelCheckerBuilder checkerBuilder) {
+            checkerBuilder
+                .setTypeProvider(libProviderB)
+                .addVarDeclarations(
+                    CelVarDecl.newVarDeclaration("custom.LibTypeB", TypeType.create(libTypeB)));
+          }
+        };
+    CelRuntimeLibrary runtimeLibA = runtimeBuilder -> runtimeBuilder.setTypeProvider(libProviderA);
+    CelRuntimeLibrary runtimeLibNoProvider = runtimeBuilder -> {};
+    CelRuntimeLibrary runtimeLibB = runtimeBuilder -> runtimeBuilder.setTypeProvider(libProviderB);
+    Cel cel =
+        runtimeFlavor
+            .builder()
+            .addVar("a", SimpleType.DYN)
+            .addVar("b", SimpleType.DYN)
+            .addVar("u", SimpleType.DYN)
+            .addVarDeclarations(
+                CelVarDecl.newVarDeclaration("custom.UserType", TypeType.create(userType)))
+            .addCompilerLibraries(compilerLibA, compilerLibB)
+            .addRuntimeLibraries(runtimeLibA, runtimeLibNoProvider, runtimeLibB)
+            .setTypeProvider(userProvider)
+            .build();
+    CelAbstractSyntaxTree ast =
+        cel.compile(
+                "type(a) == custom.LibTypeA && type(b) == custom.LibTypeB && type(u) =="
+                    + " custom.UserType")
+            .getAst();
+
+    Object result =
+        cel.createProgram(ast)
+            .eval(
+                ImmutableMap.of(
+                    "a", new TestOpaqueValue("custom.LibTypeA"),
+                    "b", new TestOpaqueValue("custom.LibTypeB"),
+                    "u", new TestOpaqueValue("custom.UserType")));
+
+    assertThat(result).isEqualTo(true);
+  }
+
+  @Test
+  public void evaluate_compositeLibraryRegistersMultipleTypeProviders_resolvesAll()
+      throws Exception {
+    OpaqueType libTypeA = OpaqueType.create("custom.LibTypeA", SimpleType.DYN);
+    OpaqueType libTypeB = OpaqueType.create("custom.LibTypeB", SimpleType.DYN);
+    CelTypeProvider libProviderA = singleTypeProvider(libTypeA);
+    CelTypeProvider libProviderB = singleTypeProvider(libTypeB);
+    CelCompilerLibrary compositeCompilerLib =
+        new CelCompilerLibrary() {
+          @Override
+          public void setCheckerOptions(CelCheckerBuilder checkerBuilder) {
+            checkerBuilder
+                .setTypeProvider(libProviderA)
+                .setTypeProvider(libProviderB)
+                .addVarDeclarations(
+                    CelVarDecl.newVarDeclaration("custom.LibTypeA", TypeType.create(libTypeA)),
+                    CelVarDecl.newVarDeclaration("custom.LibTypeB", TypeType.create(libTypeB)));
+          }
+        };
+    CelRuntimeLibrary compositeRuntimeLib =
+        runtimeBuilder ->
+            runtimeBuilder.setTypeProvider(libProviderA).setTypeProvider(libProviderB);
+    Cel cel =
+        runtimeFlavor
+            .builder()
+            .addVar("a", SimpleType.DYN)
+            .addVar("b", SimpleType.DYN)
+            .addCompilerLibraries(compositeCompilerLib)
+            .addRuntimeLibraries(compositeRuntimeLib)
+            .build();
+    CelAbstractSyntaxTree ast =
+        cel.compile("type(a) == custom.LibTypeA && type(b) == custom.LibTypeB").getAst();
+
+    Object result =
+        cel.createProgram(ast)
+            .eval(
+                ImmutableMap.of(
+                    "a", new TestOpaqueValue("custom.LibTypeA"),
+                    "b", new TestOpaqueValue("custom.LibTypeB")));
+
+    assertThat(result).isEqualTo(true);
+  }
+
+  @Test
+  public void build_libraryThrows_clearsCollectorAndAllowsSubsequentSetTypeProvider() {
+    Assume.assumeTrue(runtimeFlavor == CelRuntimeFlavor.PLANNER);
+    OpaqueType libType = OpaqueType.create("custom.LibType", SimpleType.DYN);
+    OpaqueType userType = OpaqueType.create("custom.UserType", SimpleType.DYN);
+    OpaqueType otherUserType = OpaqueType.create("custom.OtherUserType", SimpleType.DYN);
+    CelTypeProvider userProvider = singleTypeProvider(userType);
+    CelTypeProvider otherUserProvider = singleTypeProvider(otherUserType);
+    CelRuntimeLibrary throwingLib =
+        builder -> {
+          builder.setTypeProvider(singleTypeProvider(libType));
+          throw new IllegalStateException("library failure");
+        };
+    CelRuntimeImpl.Builder runtimeBuilder =
+        (CelRuntimeImpl.Builder)
+            CelRuntimeFactory.plannerRuntimeBuilder()
+                .setTypeProvider(userProvider)
+                .addLibraries(throwingLib);
+
+    assertThrows(IllegalStateException.class, runtimeBuilder::build);
+    assertThat(runtimeBuilder.typeProvider()).hasValue(userProvider);
+
+    runtimeBuilder.setTypeProvider(otherUserProvider);
+
+    assertThat(runtimeBuilder.typeProvider()).hasValue(otherUserProvider);
+  }
+
+  @Test
+  public void evaluate_typeProviderPrecedence_firstLibraryWinsOverLaterLibraryAndUser()
+      throws Exception {
+    OpaqueType firstLibType = OpaqueType.create("custom.Conflict", SimpleType.INT);
+    OpaqueType secondLibType = OpaqueType.create("custom.Conflict", SimpleType.STRING);
+    OpaqueType userType = OpaqueType.create("custom.Conflict", SimpleType.BOOL);
+    CelRuntimeLibrary firstLib =
+        builder -> builder.setTypeProvider(singleTypeProvider(firstLibType));
+    CelRuntimeLibrary secondLib =
+        builder -> builder.setTypeProvider(singleTypeProvider(secondLibType));
+    Cel cel =
+        runtimeFlavor
+            .builder()
+            .addVar("x", SimpleType.DYN)
+            .setTypeProvider(singleTypeProvider(userType))
+            .addRuntimeLibraries(firstLib, secondLib)
+            .build();
+    CelAbstractSyntaxTree ast = cel.compile("type(x)").getAst();
+
+    Object result =
+        cel.createProgram(ast).eval(ImmutableMap.of("x", new TestOpaqueValue("custom.Conflict")));
+
+    assertThat(result).isEqualTo(TypeType.create(firstLibType));
+  }
+
+  @Test
+  public void toRuntimeBuilder_libraryTypeProviderNotLeaked_userTypeProviderPreserved() {
+    Assume.assumeTrue(runtimeFlavor == CelRuntimeFlavor.PLANNER);
+    OpaqueType libType = OpaqueType.create("custom.LibType", SimpleType.DYN);
+    OpaqueType userType = OpaqueType.create("custom.UserType", SimpleType.DYN);
+    CelTypeProvider libProvider = singleTypeProvider(libType);
+    CelTypeProvider userProvider = singleTypeProvider(userType);
+    CelRuntimeLibrary runtimeLib = builder -> builder.setTypeProvider(libProvider);
+    CelRuntime runtimeWithLibraryOnly =
+        CelRuntimeFactory.plannerRuntimeBuilder().addLibraries(runtimeLib).build();
+    CelRuntime runtimeWithLibraryAndUser =
+        CelRuntimeFactory.plannerRuntimeBuilder()
+            .addLibraries(runtimeLib)
+            .setTypeProvider(userProvider)
+            .build();
+
+    CelRuntimeImpl.Builder rebuiltLibraryOnly =
+        (CelRuntimeImpl.Builder) runtimeWithLibraryOnly.toRuntimeBuilder();
+    CelRuntimeImpl.Builder rebuiltWithUser =
+        (CelRuntimeImpl.Builder) runtimeWithLibraryAndUser.toRuntimeBuilder();
+
+    assertThat(rebuiltLibraryOnly.typeProvider()).isEmpty();
+    assertThat(rebuiltWithUser.typeProvider()).hasValue(userProvider);
+  }
+
+  @Test
+  public void toRuntimeBuilder_replaceUserTypeProvider_preservesLibraryAndReplacesUserProvider()
+      throws Exception {
+    OpaqueType libType = OpaqueType.create("custom.LibType", SimpleType.DYN);
+    OpaqueType originalUserType = OpaqueType.create("custom.OriginalUserType", SimpleType.DYN);
+    OpaqueType replacementUserType =
+        OpaqueType.create("custom.ReplacementUserType", SimpleType.DYN);
+    CelRuntimeLibrary runtimeLib = builder -> builder.setTypeProvider(singleTypeProvider(libType));
+    Cel originalCel =
+        runtimeFlavor
+            .builder()
+            .addVar("x", SimpleType.DYN)
+            .addRuntimeLibraries(runtimeLib)
+            .setTypeProvider(singleTypeProvider(originalUserType))
+            .build();
+    Cel rebuiltCel =
+        originalCel.toCelBuilder().setTypeProvider(singleTypeProvider(replacementUserType)).build();
+    CelAbstractSyntaxTree ast = rebuiltCel.compile("type(x)").getAst();
+
+    Object libResult =
+        rebuiltCel
+            .createProgram(ast)
+            .eval(ImmutableMap.of("x", new TestOpaqueValue("custom.LibType")));
+    Object replacementResult =
+        rebuiltCel
+            .createProgram(ast)
+            .eval(ImmutableMap.of("x", new TestOpaqueValue("custom.ReplacementUserType")));
+    Object originalResult =
+        rebuiltCel
+            .createProgram(ast)
+            .eval(ImmutableMap.of("x", new TestOpaqueValue("custom.OriginalUserType")));
+
+    assertThat(libResult).isEqualTo(TypeType.create(libType));
+    assertThat(replacementResult).isEqualTo(TypeType.create(replacementUserType));
+    assertThat(originalResult)
+        .isEqualTo(TypeType.create(OpaqueType.create("custom.OriginalUserType")));
+  }
+
+  private static final class TestOpaqueValue extends OpaqueValue {
+    private final OpaqueType opaqueType;
+
+    private TestOpaqueValue(String typeName) {
+      this.opaqueType = OpaqueType.create(typeName);
+    }
+
+    @Override
+    public Object value() {
+      return this;
+    }
+
+    @Override
+    public OpaqueType celType() {
+      return opaqueType;
+    }
+  }
+
+  private static CelTypeProvider singleTypeProvider(CelType celType) {
+    return new CelTypeProvider() {
+      @Override
+      public ImmutableList<CelType> types() {
+        return ImmutableList.of(celType);
+      }
+
+      @Override
+      public Optional<CelType> findType(String typeName) {
+        return celType.name().equals(typeName) ? Optional.of(celType) : Optional.empty();
+      }
+    };
   }
 }

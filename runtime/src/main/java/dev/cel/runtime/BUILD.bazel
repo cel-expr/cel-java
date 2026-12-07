@@ -245,7 +245,6 @@ java_library(
         ":type_resolver",
         "//common/annotations",
         "//common/types",
-        "//common/types:default_type_provider",
         "//common/types:type_providers",
         "//common/values",
         "@maven//:com_google_errorprone_error_prone_annotations",
@@ -905,6 +904,7 @@ java_library(
         "//common/internal:dynamic_proto",
         "//common/internal:proto_message_factory",
         "//common/types:cel_types",
+        "//common/types:default_type_provider",
         "//common/types:type_providers",
         "//common/values",
         "//common/values:cel_value_provider",
@@ -1016,6 +1016,7 @@ java_library(
         "@maven//:com_google_code_findbugs_annotations",
         "@maven//:com_google_errorprone_error_prone_annotations",
         "@maven//:com_google_guava_guava",
+        "@maven//:org_jspecify_jspecify",
     ],
 )
 
@@ -1045,6 +1046,7 @@ cel_android_library(
         "@maven//:com_google_code_findbugs_annotations",
         "@maven//:com_google_errorprone_error_prone_annotations",
         "@maven//:com_google_guava_guava",
+        "@maven//:org_jspecify_jspecify",
         "@maven_android//:com_google_guava_guava",
     ],
 )

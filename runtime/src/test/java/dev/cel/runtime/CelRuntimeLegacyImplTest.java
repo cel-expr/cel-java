@@ -20,6 +20,7 @@ import static dev.cel.common.CelFunctionDecl.newFunctionDeclaration;
 import static dev.cel.common.CelOverloadDecl.newGlobalOverload;
 import static org.junit.Assert.assertThrows;
 
+import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
 import com.google.common.util.concurrent.ListeningExecutorService;
 import com.google.protobuf.Any;
@@ -31,7 +32,12 @@ import dev.cel.common.CelAbstractSyntaxTree;
 import dev.cel.common.CelErrorCode;
 import dev.cel.common.CelException;
 import dev.cel.common.exceptions.CelDivideByZeroException;
+import dev.cel.common.types.CelType;
+import dev.cel.common.types.CelTypeProvider;
+import dev.cel.common.types.OpaqueType;
 import dev.cel.common.types.SimpleType;
+import dev.cel.common.types.TypeType;
+import dev.cel.common.values.OpaqueValue;
 import dev.cel.compiler.CelCompiler;
 import dev.cel.compiler.CelCompilerFactory;
 import dev.cel.expr.conformance.proto3.TestAllTypes;
@@ -276,5 +282,252 @@ public final class CelRuntimeLegacyImplTest {
     CelEvaluationException e = assertThrows(CelEvaluationException.class, program::eval);
 
     assertThat(e.getErrorCode()).isEqualTo(CelErrorCode.AMBIGUOUS_OVERLOAD);
+  }
+
+  @Test
+  public void setTypeProvider_null_throwsNullPointerException() {
+    CelRuntimeBuilder runtimeBuilder = CelRuntimeFactory.legacyCelRuntimeBuilder();
+
+    assertThrows(NullPointerException.class, () -> runtimeBuilder.setTypeProvider(null));
+  }
+
+  @Test
+  public void eval_multipleLibrariesAndUserTypeProvider_userProviderBeforeLibraries_mergesAll()
+      throws Exception {
+    OpaqueType libTypeA = OpaqueType.create("custom.LibTypeA", SimpleType.DYN);
+    OpaqueType libTypeB = OpaqueType.create("custom.LibTypeB", SimpleType.DYN);
+    OpaqueType userType = OpaqueType.create("custom.UserType", SimpleType.DYN);
+    CelTypeProvider libProviderA = singleTypeProvider(libTypeA);
+    CelTypeProvider libProviderB = singleTypeProvider(libTypeB);
+    CelTypeProvider userProvider = singleTypeProvider(userType);
+    CelRuntimeLibrary runtimeLibA = builder -> builder.setTypeProvider(libProviderA);
+    CelRuntimeLibrary runtimeLibNoProvider = builder -> {};
+    CelRuntimeLibrary runtimeLibB = builder -> builder.setTypeProvider(libProviderB);
+    CelCompiler compiler =
+        CelCompilerFactory.standardCelCompilerBuilder().addVar("x", SimpleType.DYN).build();
+    CelRuntimeBuilder runtimeBuilder =
+        CelRuntimeFactory.legacyCelRuntimeBuilder()
+            .setTypeProvider(userProvider)
+            .addLibraries(runtimeLibA, runtimeLibNoProvider, runtimeLibB);
+    CelRuntime runtime = runtimeBuilder.build();
+    CelAbstractSyntaxTree ast = compiler.compile("type(x)").getAst();
+
+    Object resultA =
+        runtime
+            .createProgram(ast)
+            .eval(ImmutableMap.of("x", OpaqueValue.create("custom.LibTypeA", "va")));
+    Object resultB =
+        runtime
+            .createProgram(ast)
+            .eval(ImmutableMap.of("x", OpaqueValue.create("custom.LibTypeB", "vb")));
+    Object resultU =
+        runtime
+            .createProgram(ast)
+            .eval(ImmutableMap.of("x", OpaqueValue.create("custom.UserType", "vu")));
+
+    assertThat(resultA).isEqualTo(TypeType.create(libTypeA));
+    assertThat(resultB).isEqualTo(TypeType.create(libTypeB));
+    assertThat(resultU).isEqualTo(TypeType.create(userType));
+    assertThat(((CelRuntimeLegacyImpl.Builder) runtimeBuilder).celTypeProvider)
+        .isSameInstanceAs(userProvider);
+  }
+
+  @Test
+  public void eval_multipleLibrariesAndUserTypeProvider_librariesBeforeUserProvider_mergesAll()
+      throws Exception {
+    OpaqueType libTypeA = OpaqueType.create("custom.LibTypeA", SimpleType.DYN);
+    OpaqueType libTypeB = OpaqueType.create("custom.LibTypeB", SimpleType.DYN);
+    OpaqueType userType = OpaqueType.create("custom.UserType", SimpleType.DYN);
+    CelTypeProvider libProviderA = singleTypeProvider(libTypeA);
+    CelTypeProvider libProviderB = singleTypeProvider(libTypeB);
+    CelTypeProvider userProvider = singleTypeProvider(userType);
+    CelRuntimeLibrary runtimeLibA = builder -> builder.setTypeProvider(libProviderA);
+    CelRuntimeLibrary runtimeLibNoProvider = builder -> {};
+    CelRuntimeLibrary runtimeLibB = builder -> builder.setTypeProvider(libProviderB);
+    CelCompiler compiler =
+        CelCompilerFactory.standardCelCompilerBuilder().addVar("x", SimpleType.DYN).build();
+    CelRuntimeBuilder runtimeBuilder =
+        CelRuntimeFactory.legacyCelRuntimeBuilder()
+            .addLibraries(runtimeLibA, runtimeLibNoProvider, runtimeLibB)
+            .setTypeProvider(userProvider);
+    CelRuntime runtime = runtimeBuilder.build();
+    CelAbstractSyntaxTree ast = compiler.compile("type(x)").getAst();
+
+    Object resultA =
+        runtime
+            .createProgram(ast)
+            .eval(ImmutableMap.of("x", OpaqueValue.create("custom.LibTypeA", "va")));
+    Object resultB =
+        runtime
+            .createProgram(ast)
+            .eval(ImmutableMap.of("x", OpaqueValue.create("custom.LibTypeB", "vb")));
+    Object resultU =
+        runtime
+            .createProgram(ast)
+            .eval(ImmutableMap.of("x", OpaqueValue.create("custom.UserType", "vu")));
+
+    assertThat(resultA).isEqualTo(TypeType.create(libTypeA));
+    assertThat(resultB).isEqualTo(TypeType.create(libTypeB));
+    assertThat(resultU).isEqualTo(TypeType.create(userType));
+    assertThat(((CelRuntimeLegacyImpl.Builder) runtimeBuilder).celTypeProvider)
+        .isSameInstanceAs(userProvider);
+  }
+
+  @Test
+  public void eval_compositeLibraryRegistersMultipleTypeProviders_resolvesAll() throws Exception {
+    OpaqueType libTypeA = OpaqueType.create("custom.LibTypeA", SimpleType.DYN);
+    OpaqueType libTypeB = OpaqueType.create("custom.LibTypeB", SimpleType.DYN);
+    CelRuntimeLibrary compositeLib =
+        builder ->
+            builder
+                .setTypeProvider(singleTypeProvider(libTypeA))
+                .setTypeProvider(singleTypeProvider(libTypeB));
+    CelCompiler compiler =
+        CelCompilerFactory.standardCelCompilerBuilder().addVar("x", SimpleType.DYN).build();
+    CelRuntime runtime =
+        CelRuntimeFactory.legacyCelRuntimeBuilder().addLibraries(compositeLib).build();
+    CelAbstractSyntaxTree ast = compiler.compile("type(x)").getAst();
+
+    Object resultA =
+        runtime
+            .createProgram(ast)
+            .eval(ImmutableMap.of("x", OpaqueValue.create("custom.LibTypeA", "va")));
+    Object resultB =
+        runtime
+            .createProgram(ast)
+            .eval(ImmutableMap.of("x", OpaqueValue.create("custom.LibTypeB", "vb")));
+
+    assertThat(resultA).isEqualTo(TypeType.create(libTypeA));
+    assertThat(resultB).isEqualTo(TypeType.create(libTypeB));
+  }
+
+  @Test
+  public void build_libraryThrows_clearsCollectorAndAllowsSubsequentSetTypeProvider() {
+    OpaqueType libType = OpaqueType.create("custom.LibType", SimpleType.DYN);
+    OpaqueType userType = OpaqueType.create("custom.UserType", SimpleType.DYN);
+    OpaqueType otherUserType = OpaqueType.create("custom.OtherUserType", SimpleType.DYN);
+    CelTypeProvider userProvider = singleTypeProvider(userType);
+    CelTypeProvider otherUserProvider = singleTypeProvider(otherUserType);
+    CelRuntimeLibrary throwingLib =
+        builder -> {
+          builder.setTypeProvider(singleTypeProvider(libType));
+          throw new IllegalStateException("library failure");
+        };
+    CelRuntimeBuilder runtimeBuilder =
+        CelRuntimeFactory.legacyCelRuntimeBuilder()
+            .setTypeProvider(userProvider)
+            .addLibraries(throwingLib);
+
+    assertThrows(IllegalStateException.class, runtimeBuilder::build);
+    assertThat(((CelRuntimeLegacyImpl.Builder) runtimeBuilder).celTypeProvider)
+        .isSameInstanceAs(userProvider);
+
+    runtimeBuilder.setTypeProvider(otherUserProvider);
+
+    assertThat(((CelRuntimeLegacyImpl.Builder) runtimeBuilder).celTypeProvider)
+        .isSameInstanceAs(otherUserProvider);
+  }
+
+  @Test
+  public void eval_typeProviderPrecedence_firstLibraryWinsOverLaterLibraryAndUser()
+      throws Exception {
+    OpaqueType firstLibType = OpaqueType.create("custom.Conflict", SimpleType.INT);
+    OpaqueType secondLibType = OpaqueType.create("custom.Conflict", SimpleType.STRING);
+    OpaqueType userType = OpaqueType.create("custom.Conflict", SimpleType.BOOL);
+    CelCompiler compiler =
+        CelCompilerFactory.standardCelCompilerBuilder().addVar("x", SimpleType.DYN).build();
+    CelRuntime runtime =
+        CelRuntimeFactory.legacyCelRuntimeBuilder()
+            .setTypeProvider(singleTypeProvider(userType))
+            .addLibraries(
+                builder -> builder.setTypeProvider(singleTypeProvider(firstLibType)),
+                builder -> builder.setTypeProvider(singleTypeProvider(secondLibType)))
+            .build();
+    CelAbstractSyntaxTree ast = compiler.compile("type(x)").getAst();
+
+    Object result =
+        runtime
+            .createProgram(ast)
+            .eval(ImmutableMap.of("x", OpaqueValue.create("custom.Conflict", "v")));
+
+    assertThat(result).isEqualTo(TypeType.create(firstLibType));
+  }
+
+  @Test
+  public void toRuntimeBuilder_libraryTypeProviderNotLeaked_userTypeProviderPreserved() {
+    OpaqueType libType = OpaqueType.create("custom.LibType", SimpleType.DYN);
+    OpaqueType userType = OpaqueType.create("custom.UserType", SimpleType.DYN);
+    CelTypeProvider libProvider = singleTypeProvider(libType);
+    CelTypeProvider userProvider = singleTypeProvider(userType);
+    CelRuntimeLibrary runtimeLib = builder -> builder.setTypeProvider(libProvider);
+    CelRuntime runtimeWithLibraryOnly =
+        CelRuntimeFactory.legacyCelRuntimeBuilder().addLibraries(runtimeLib).build();
+    CelRuntime runtimeWithLibraryAndUser =
+        CelRuntimeFactory.legacyCelRuntimeBuilder()
+            .addLibraries(runtimeLib)
+            .setTypeProvider(userProvider)
+            .build();
+
+    CelRuntimeLegacyImpl.Builder rebuiltLibraryOnly =
+        (CelRuntimeLegacyImpl.Builder) runtimeWithLibraryOnly.toRuntimeBuilder();
+    CelRuntimeLegacyImpl.Builder rebuiltWithUser =
+        (CelRuntimeLegacyImpl.Builder) runtimeWithLibraryAndUser.toRuntimeBuilder();
+
+    assertThat(rebuiltLibraryOnly.celTypeProvider).isNull();
+    assertThat(rebuiltWithUser.celTypeProvider).isSameInstanceAs(userProvider);
+  }
+
+  @Test
+  public void toRuntimeBuilder_replaceUserTypeProvider_preservesLibraryAndReplacesUserProvider()
+      throws Exception {
+    OpaqueType libType = OpaqueType.create("custom.LibType", SimpleType.DYN);
+    OpaqueType originalUserType = OpaqueType.create("custom.OriginalUserType", SimpleType.DYN);
+    OpaqueType replacementUserType =
+        OpaqueType.create("custom.ReplacementUserType", SimpleType.DYN);
+    CelCompiler compiler =
+        CelCompilerFactory.standardCelCompilerBuilder().addVar("x", SimpleType.DYN).build();
+    CelRuntime originalRuntime =
+        CelRuntimeFactory.legacyCelRuntimeBuilder()
+            .addLibraries(builder -> builder.setTypeProvider(singleTypeProvider(libType)))
+            .setTypeProvider(singleTypeProvider(originalUserType))
+            .build();
+    CelRuntime rebuiltRuntime =
+        originalRuntime
+            .toRuntimeBuilder()
+            .setTypeProvider(singleTypeProvider(replacementUserType))
+            .build();
+    CelAbstractSyntaxTree ast = compiler.compile("type(x)").getAst();
+
+    Object libResult =
+        rebuiltRuntime
+            .createProgram(ast)
+            .eval(ImmutableMap.of("x", OpaqueValue.create("custom.LibType", "vl")));
+    Object replacementResult =
+        rebuiltRuntime
+            .createProgram(ast)
+            .eval(ImmutableMap.of("x", OpaqueValue.create("custom.ReplacementUserType", "vr")));
+    Object originalResult =
+        rebuiltRuntime
+            .createProgram(ast)
+            .eval(ImmutableMap.of("x", OpaqueValue.create("custom.OriginalUserType", "vo")));
+
+    assertThat(libResult).isEqualTo(TypeType.create(libType));
+    assertThat(replacementResult).isEqualTo(TypeType.create(replacementUserType));
+    assertThat(originalResult)
+        .isEqualTo(TypeType.create(OpaqueType.create("custom.OriginalUserType")));
+  }
+
+  private static CelTypeProvider singleTypeProvider(CelType celType) {
+    return new CelTypeProvider() {
+      @Override
+      public ImmutableList<CelType> types() {
+        return ImmutableList.of(celType);
+      }
+
+      @Override
+      public Optional<CelType> findType(String typeName) {
+        return celType.name().equals(typeName) ? Optional.of(celType) : Optional.empty();
+      }
+    };
   }
 }
