@@ -23,6 +23,7 @@ import dev.cel.expr.Type;
 import com.google.common.annotations.VisibleForTesting;
 import com.google.common.base.Optional;
 import com.google.common.collect.ImmutableList;
+import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.ImmutableSet;
 import com.google.errorprone.annotations.CanIgnoreReturnValue;
 import com.google.errorprone.annotations.CheckReturnValue;
@@ -91,6 +92,15 @@ public final class CelCheckerLegacyImpl implements CelChecker, EnvVisitable {
   private final ImmutableSet<FileDescriptor> fileDescriptors;
   private final ImmutableSet<ProtoTypeMask> protoTypeMasks;
   private final CelDescriptorPool descriptorPool;
+
+  // Standard declarations in effect, null when the standard environment is disabled.
+  private final @Nullable CelStandardDeclarations standardDeclarations;
+
+  // Identifier and function declarations added on top of the standard declarations, as found in
+  // the top-most scope of the environment. Null when adding them reported errors, in which case
+  // they are added on every check so that the errors are reported.
+  private final @Nullable ImmutableMap<String, CelVarDecl> identDeclarationsByName;
+  private final @Nullable ImmutableMap<String, CelFunctionDecl> functionDeclarationsByName;
 
   @Override
   public CelValidationResult check(CelAbstractSyntaxTree ast) {
@@ -173,16 +183,25 @@ public final class CelCheckerLegacyImpl implements CelChecker, EnvVisitable {
   }
 
   private Env getEnv(Errors errors) {
-    Env env;
-    if (overriddenStandardDeclarations != null) {
-      env =
-          Env.standard(
-              overriddenStandardDeclarations, errors, celTypeProvider, typeProvider, celOptions);
-    } else if (standardEnvironmentEnabled) {
-      env = Env.standard(errors, celTypeProvider, typeProvider, celOptions);
-    } else {
-      env = Env.unconfigured(errors, celTypeProvider, typeProvider, celOptions);
+    if (identDeclarationsByName != null && functionDeclarationsByName != null) {
+      return Env.withDeclarations(
+          standardDeclarations,
+          identDeclarationsByName,
+          functionDeclarationsByName,
+          errors,
+          celTypeProvider,
+          typeProvider,
+          celOptions);
     }
+    return newEnv(errors);
+  }
+
+  /** Creates an {@code Env} adding the identifier and function declarations to it. */
+  private Env newEnv(Errors errors) {
+    Env env =
+        standardDeclarations != null
+            ? Env.standard(standardDeclarations, errors, celTypeProvider, typeProvider, celOptions)
+            : Env.unconfigured(errors, celTypeProvider, typeProvider, celOptions);
     identDeclarations.forEach(env::add);
     functionDeclarations.forEach(env::add);
     return env;
@@ -536,6 +555,19 @@ public final class CelCheckerLegacyImpl implements CelChecker, EnvVisitable {
     this.fileDescriptors = fileDescriptors;
     this.protoTypeMasks = protoTypeMasks;
     this.descriptorPool = descriptorPool;
+    if (overriddenStandardDeclarations != null) {
+      this.standardDeclarations = overriddenStandardDeclarations;
+    } else if (standardEnvironmentEnabled) {
+      this.standardDeclarations = Env.newStandardDeclarations(celOptions);
+    } else {
+      this.standardDeclarations = null;
+    }
+
+    Errors errors = new Errors("", "");
+    Env.DeclGroup declGroup = newEnv(errors).getDeclGroup();
+    boolean valid = errors.getErrorCount() == 0;
+    this.identDeclarationsByName = valid ? declGroup.getIdents() : null;
+    this.functionDeclarationsByName = valid ? declGroup.getFunctions() : null;
   }
 
   private static ImmutableList<CelIssue> errorsToIssues(Errors errors) {

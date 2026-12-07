@@ -18,6 +18,7 @@ import static com.google.common.truth.Truth.assertThat;
 import static dev.cel.common.CelFunctionDecl.newFunctionDeclaration;
 import static org.junit.Assert.assertThrows;
 
+import com.google.testing.junit.testparameterinjector.TestParameter;
 import com.google.testing.junit.testparameterinjector.TestParameterInjector;
 import com.google.testing.junit.testparameterinjector.TestParameters;
 import dev.cel.checker.CelStandardDeclarations.StandardFunction;
@@ -27,6 +28,10 @@ import dev.cel.checker.CelStandardDeclarations.StandardFunction.Overload.Convers
 import dev.cel.checker.CelStandardDeclarations.StandardIdentifier;
 import dev.cel.common.CelOptions;
 import dev.cel.common.CelValidationException;
+import dev.cel.common.CelVarDecl;
+import dev.cel.common.internal.Errors;
+import dev.cel.common.types.CelTypeProvider;
+import dev.cel.common.types.SimpleType;
 import dev.cel.compiler.CelCompiler;
 import dev.cel.compiler.CelCompilerFactory;
 import org.junit.Test;
@@ -389,5 +394,98 @@ public class CelStandardDeclarationsTest {
         assertThrows(
             CelValidationException.class, () -> celCompiler.compile("timestamp(10000)").getAst());
     assertThat(e).hasMessageThat().contains("found no matching overload for");
+  }
+
+  private enum DeclarationsTestCase {
+    ALL(CelStandardDeclarations.newBuilder().build()),
+    INCLUDED_FUNCTIONS(
+        CelStandardDeclarations.newBuilder()
+            .includeFunctions(StandardFunction.ADD, StandardFunction.SIZE)
+            .build()),
+    FILTERED_OVERLOADS(
+        CelStandardDeclarations.newBuilder()
+            .filterFunctions((function, overload) ->
+                !(overload instanceof Comparison)
+                    || !((Comparison) overload).isHeterogeneousComparison())
+            .build()),
+    EXCLUDED_IDENTIFIERS(
+        CelStandardDeclarations.newBuilder()
+            .excludeIdentifiers(StandardIdentifier.INT, StandardIdentifier.DURATION)
+            .build());
+
+    private final CelStandardDeclarations declarations;
+
+    DeclarationsTestCase(CelStandardDeclarations declarations) {
+      this.declarations = declarations;
+    }
+  }
+
+  @Test
+  public void standardDeclarations_indexedDeclarations_matchDeclarationsAddedToEnv(
+      @TestParameter DeclarationsTestCase testCase) {
+    CelStandardDeclarations declarations = testCase.declarations;
+    Errors errors = new Errors("", "");
+    Env env = Env.unconfigured(errors, CelOptions.DEFAULT);
+    declarations.functionDecls().forEach(env::add);
+    declarations.identifierDecls().forEach(env::add);
+
+    assertThat(errors.getErrorCount()).isEqualTo(0);
+    assertThat(declarations.functionDeclsByName())
+        .isEqualTo(env.getDeclGroup(Env.ROOT_SCOPE).getFunctions());
+    assertThat(declarations.identifierDeclsByName())
+        .isEqualTo(env.getDeclGroup(Env.ROOT_SCOPE).getIdents());
+  }
+
+  @Test
+  public void newStandardDeclarations_unsignedLongsEnabled_returnsAll() {
+    CelOptions celOptions = CelOptions.current().enableUnsignedLongs(true).build();
+
+    assertThat(Env.newStandardDeclarations(celOptions))
+        .isSameInstanceAs(CelStandardDeclarations.all());
+    assertThat(
+            CelStandardDeclarations.newBuilder()
+                .filterFunctions((function, overload) -> true)
+                .build()
+                .functionDeclsByName())
+        .isEqualTo(CelStandardDeclarations.all().functionDeclsByName());
+  }
+
+  @Test
+  public void newStandardDeclarations_unsignedLongsDisabled_filtersOverloads() {
+    CelStandardDeclarations declarations =
+        Env.newStandardDeclarations(CelOptions.current().enableUnsignedLongs(false).build());
+
+    assertThat(declarations.functionDeclsByName().get("int").overloads())
+        .doesNotContain(Conversions.INT64_TO_INT64.celOverloadDecl());
+    assertThat(declarations.functionDeclsByName().get("_<_").overloads())
+        .doesNotContain(Comparison.LESS_INT64_DOUBLE.celOverloadDecl());
+  }
+
+  @Test
+  public void standardEnv_rootScopeWrites_notVisibleToOtherEnvs() {
+    CelStandardDeclarations declarations = CelStandardDeclarations.newBuilder().build();
+    CelTypeProvider typeProvider =
+        CelCompilerFactory.standardCelCheckerBuilder().build().getTypeProvider();
+    CelVarDecl ident = CelVarDecl.newVarDeclaration("x", SimpleType.INT);
+
+    Env env =
+        Env.standard(
+            declarations,
+            new Errors("", ""),
+            typeProvider,
+            /* legacyTypeProvider= */ null,
+            CelOptions.DEFAULT);
+    env.getDeclGroup(Env.ROOT_SCOPE).putIdent(ident);
+    Env otherEnv =
+        Env.standard(
+            declarations,
+            new Errors("", ""),
+            typeProvider,
+            /* legacyTypeProvider= */ null,
+            CelOptions.DEFAULT);
+
+    assertThat(env.getDeclGroup(Env.ROOT_SCOPE).getIdent("x")).isEqualTo(ident);
+    assertThat(otherEnv.getDeclGroup(Env.ROOT_SCOPE).getIdent("x")).isNull();
+    assertThat(declarations.identifierDeclsByName()).doesNotContainKey("x");
   }
 }
