@@ -30,6 +30,7 @@ java_library(
         "//common/resources/testdata/proto3:standalone_global_enum_java_proto",
         "//common/types",
         "//common/types:message_type_provider",
+        "//common/types:type_providers",
         "//compiler:compiler_builder",
         "//extensions",
         "//extensions:optional_library",

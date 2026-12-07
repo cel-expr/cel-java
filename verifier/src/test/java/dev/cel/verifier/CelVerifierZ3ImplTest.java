@@ -47,12 +47,15 @@ import dev.cel.common.Operator;
 import dev.cel.common.ast.CelConstant;
 import dev.cel.common.ast.CelExpr;
 import dev.cel.common.ast.CelExpr.CelCall;
+import dev.cel.common.types.CelType;
+import dev.cel.common.types.CelTypeProvider;
 import dev.cel.common.types.ListType;
 import dev.cel.common.types.MapType;
 import dev.cel.common.types.NullableType;
 import dev.cel.common.types.OptionalType;
 import dev.cel.common.types.ProtoMessageTypeProvider;
 import dev.cel.common.types.SimpleType;
+import dev.cel.common.types.StructType;
 import dev.cel.common.types.StructTypeReference;
 import dev.cel.common.types.TypeType;
 import dev.cel.compiler.CelCompiler;
@@ -181,6 +184,32 @@ public final class CelVerifierZ3ImplTest {
   private static void assertExact(CelVerificationResult result, VerificationStatus status) {
     assertWithMessage(result.message()).that(result.status()).isEqualTo(status);
     assertThat(result.message()).doesNotContain("CEL runtime");
+  }
+
+  @Immutable
+  private static final class SingleTypeProvider implements CelTypeProvider {
+    private final CelType type;
+
+    @Override
+    public ImmutableList<CelType> types() {
+      return ImmutableList.of(type);
+    }
+
+    @Override
+    public Optional<CelType> findType(String typeName) {
+      return Optional.of(type).filter(t -> t.name().equals(typeName));
+    }
+
+    private SingleTypeProvider(CelType type) {
+      this.type = type;
+    }
+  }
+
+  private static Cel celWithSingleType(CelType type) {
+    return CelFactory.plannerCelBuilder()
+        .setStandardMacros(CelStandardMacro.STANDARD_MACROS)
+        .setTypeProvider(new SingleTypeProvider(type))
+        .build();
   }
 
   @Before
@@ -5207,6 +5236,26 @@ public final class CelVerifierZ3ImplTest {
     assertWithMessage(result.message())
         .that(result.status())
         .isEqualTo(VerificationStatus.VERIFIED);
+  }
+
+  @Test
+  public void isAlwaysTrue_customStructOptionalFieldUnset_readsAsOptionalNone() throws Exception {
+    CelType customStruct =
+        StructType.create(
+            "custom.Msg",
+            ImmutableSet.of("opt"),
+            field -> Optional.of(OptionalType.create(SimpleType.INT)));
+    Cel cel =
+        celWithSingleType(customStruct)
+            .toCelBuilder()
+            .addCompilerLibraries(CelOptionalLibrary.INSTANCE)
+            .addRuntimeLibraries(CelOptionalLibrary.INSTANCE)
+            .build();
+    CelAbstractSyntaxTree ast = cel.compile("custom.Msg{}.opt == optional.none()").getAst();
+
+    CelVerificationResult result = checkedVerifier(cel).build().isAlwaysTrue(ast);
+
+    assertExact(result, VerificationStatus.VERIFIED);
   }
 
   // `list.first_elem()` folds with a loop condition that stops once the accumulator is set.

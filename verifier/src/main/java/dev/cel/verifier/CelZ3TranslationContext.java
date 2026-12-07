@@ -24,6 +24,7 @@ import com.microsoft.z3.Model;
 import dev.cel.common.CelAbstractSyntaxTree;
 import dev.cel.common.ast.CelExpr.ExprKind;
 import dev.cel.common.types.CelType;
+import dev.cel.common.types.CelTypeProvider;
 import dev.cel.common.types.SimpleType;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -45,6 +46,7 @@ final class CelZ3TranslationContext {
   private final CelZ3TypeSystem typeSystem;
   private final CelZ3TypeConstraintGenerator typeConstraintGenerator;
   private final int comprehensionUnrollLimit;
+  private final CelTypeProvider typeProvider;
   private final Set<BoolExpr> constraints;
   private final Map<Expr<?>, CelType> inputVariableTypes;
   private final List<BoolExpr> unmodeledResults;
@@ -66,6 +68,10 @@ final class CelZ3TranslationContext {
 
   int comprehensionUnrollLimit() {
     return comprehensionUnrollLimit;
+  }
+
+  CelTypeProvider typeProvider() {
+    return typeProvider;
   }
 
   /** Returns the constraints asserted so far, in insertion order. */
@@ -221,12 +227,17 @@ final class CelZ3TranslationContext {
     }
   }
 
-  CelZ3TranslationContext(Context ctx, CelZ3TypeSystem typeSystem, int comprehensionUnrollLimit) {
+  CelZ3TranslationContext(
+      Context ctx,
+      CelZ3TypeSystem typeSystem,
+      int comprehensionUnrollLimit,
+      CelTypeProvider typeProvider) {
     this.ctx = ctx;
     this.typeSystem = typeSystem;
     this.typeConstraintGenerator =
         new CelZ3TypeConstraintGenerator(ctx, typeSystem, comprehensionUnrollLimit);
     this.comprehensionUnrollLimit = comprehensionUnrollLimit;
+    this.typeProvider = typeProvider;
     this.constraints = new LinkedHashSet<>();
     this.inputVariableTypes = new LinkedHashMap<>();
     this.unmodeledResults = new ArrayList<>();

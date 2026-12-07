@@ -83,6 +83,7 @@ final class CelAstToZ3Translator {
   private final CelZ3OperatorTranslator operatorTranslator;
   private final CelZ3ComprehensionTranslator comprehensionTranslator;
   private final CelZ3StructTranslator structTranslator;
+  private final SelectTranslator selectTranslator;
   private final ImmutableSet<String> unknownIdentifiers;
   private final Map<SeqExpr<?>, Expr<?>> listLiteralCache;
 
@@ -197,7 +198,7 @@ final class CelAstToZ3Translator {
       case IDENT:
         return translateIdent(celExpr, ast);
       case SELECT:
-        return structTranslator.translateSelect(celExpr, ast);
+        return selectTranslator.translateSelect(celExpr, ast);
       case CALL:
         return translateCall(celExpr, ast);
       case LIST:
@@ -470,7 +471,7 @@ final class CelAstToZ3Translator {
               && argsAst.get(1).constantOrDefault().getKind() == CelConstant.Kind.STRING_VALUE,
           "Malformed AST: operator %s expects an operand and a field name",
           Operator.OPTIONAL_SELECT);
-      return structTranslator.translateSelect(expr, ast);
+      return selectTranslator.translateSelect(expr, ast);
     }
 
     List<TranslatedValue> args = new ArrayList<>();
@@ -567,11 +568,14 @@ final class CelAstToZ3Translator {
                             t -> t instanceof StructType && !CelTypes.isWellKnownType(t.name())))
                 .map(CelType::name)
                 .collect(toImmutableSet()));
-    this.context = new CelZ3TranslationContext(ctx, typeSystem, comprehensionUnrollLimit);
+    this.context =
+        new CelZ3TranslationContext(ctx, typeSystem, comprehensionUnrollLimit, typeProvider);
     this.typeConstraintGenerator = context.typeConstraintGenerator();
     this.operatorTranslator = new CelZ3OperatorTranslator(context, functionRegistry);
     this.comprehensionTranslator = new CelZ3ComprehensionTranslator(context, this::translateExpr);
-    this.structTranslator = new CelZ3StructTranslator(context, typeProvider, this::translateExpr);
+    DefaultValues defaultValues = new DefaultValues(context);
+    this.structTranslator = new CelZ3StructTranslator(context, this::translateExpr, defaultValues);
+    this.selectTranslator = new SelectTranslator(context, this::translateExpr, defaultValues);
     this.unknownIdentifiers = unknownIdentifiers;
     this.listLiteralCache = new HashMap<>();
   }
