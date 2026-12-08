@@ -132,7 +132,7 @@ public final class CelCheckerLegacyImpl implements CelChecker, EnvVisitable {
   @Override
   public CelCheckerBuilder toCheckerBuilder() {
     CelCheckerBuilder builder =
-        new Builder()
+        new Builder(this)
             .addVarDeclarations(identDeclarations)
             .setOptions(celOptions)
             .setTypeProvider(celTypeProvider)
@@ -196,6 +196,36 @@ public final class CelCheckerLegacyImpl implements CelChecker, EnvVisitable {
     return newEnv(errors);
   }
 
+  /**
+   * Creates an {@code Env} from the declarations of {@code parent}, as found in the top-most scope
+   * of its environment, adding the declarations that follow them. The declarations of {@code
+   * parent} come first in the ones of this checker, as copied by {@link #toCheckerBuilder}.
+   */
+  private Env extendEnv(
+      CelCheckerLegacyImpl parent,
+      ImmutableMap<String, CelVarDecl> parentIdentDeclarationsByName,
+      ImmutableMap<String, CelFunctionDecl> parentFunctionDeclarationsByName,
+      Errors errors) {
+    Env env =
+        Env.withDeclarations(
+            standardDeclarations,
+            parentIdentDeclarationsByName,
+            parentFunctionDeclarationsByName,
+            errors,
+            celTypeProvider,
+            typeProvider,
+            celOptions);
+    identDeclarations
+        .asList()
+        .subList(parent.identDeclarations.size(), identDeclarations.size())
+        .forEach(env::add);
+    functionDeclarations
+        .asList()
+        .subList(parent.functionDeclarations.size(), functionDeclarations.size())
+        .forEach(env::add);
+    return env;
+  }
+
   /** Creates an {@code Env} adding the identifier and function declarations to it. */
   private Env newEnv(Errors errors) {
     Env env =
@@ -228,6 +258,9 @@ public final class CelCheckerLegacyImpl implements CelChecker, EnvVisitable {
     private CelTypeProvider celTypeProvider;
     private boolean standardEnvironmentEnabled;
     private CelStandardDeclarations standardDeclarations;
+
+    // Checker this builder was created from, whose resolved declarations the built checker extends.
+    private final @Nullable CelCheckerLegacyImpl parent;
 
     @Override
     public CelCheckerBuilder setOptions(CelOptions celOptions) {
@@ -512,10 +545,16 @@ public final class CelCheckerLegacyImpl implements CelChecker, EnvVisitable {
           checkerLibraries,
           fileTypeSet,
           protoTypeMaskSet,
-          DefaultDescriptorPool.create(celDescriptors));
+          DefaultDescriptorPool.create(celDescriptors),
+          parent);
     }
 
     private Builder() {
+      this(null);
+    }
+
+    private Builder(@Nullable CelCheckerLegacyImpl parent) {
+      this.parent = parent;
       this.celOptions = CelOptions.newBuilder().build();
       this.identDeclarations = ImmutableSet.builder();
       this.functionDeclarations = ImmutableSet.builder();
@@ -540,7 +579,8 @@ public final class CelCheckerLegacyImpl implements CelChecker, EnvVisitable {
       ImmutableSet<CelCheckerLibrary> checkerLibraries,
       ImmutableSet<FileDescriptor> fileDescriptors,
       ImmutableSet<ProtoTypeMask> protoTypeMasks,
-      CelDescriptorPool descriptorPool) {
+      CelDescriptorPool descriptorPool,
+      @Nullable CelCheckerLegacyImpl parent) {
 
     this.celOptions = celOptions;
     this.container = container;
@@ -564,7 +604,17 @@ public final class CelCheckerLegacyImpl implements CelChecker, EnvVisitable {
     }
 
     Errors errors = new Errors("", "");
-    Env.DeclGroup declGroup = newEnv(errors).getDeclGroup();
+    Env env =
+        parent != null
+                && parent.identDeclarationsByName != null
+                && parent.functionDeclarationsByName != null
+            ? extendEnv(
+                parent,
+                parent.identDeclarationsByName,
+                parent.functionDeclarationsByName,
+                errors)
+            : newEnv(errors);
+    Env.DeclGroup declGroup = env.getDeclGroup();
     boolean valid = errors.getErrorCount() == 0;
     this.identDeclarationsByName = valid ? declGroup.getIdents() : null;
     this.functionDeclarationsByName = valid ? declGroup.getFunctions() : null;

@@ -357,6 +357,127 @@ public class CelCheckerLegacyImplTest {
   }
 
   @Test
+  public void toCheckerBuilder_addedDeclarations_checkedAlongParentDeclarations()
+      throws Exception {
+    CelChecker parent =
+        CelCompilerFactory.standardCelCheckerBuilder()
+            .addFunctionDeclarations(
+                CelFunctionDecl.newFunctionDeclaration(
+                    "f",
+                    CelOverloadDecl.newGlobalOverload("f_int", SimpleType.INT, SimpleType.INT)))
+            .build();
+    CelChecker derived =
+        parent
+            .toCheckerBuilder()
+            .addVarDeclarations(CelVarDecl.newVarDeclaration("x", SimpleType.INT))
+            .addFunctionDeclarations(
+                CelFunctionDecl.newFunctionDeclaration(
+                    "f",
+                    CelOverloadDecl.newGlobalOverload(
+                        "f_string", SimpleType.INT, SimpleType.STRING)))
+            .build();
+    CelCompiler parser = CelCompilerFactory.standardCelCompilerBuilder().build();
+
+    assertThat(derived.check(parser.parse("f(x) + f('a')").getAst()).hasError()).isFalse();
+    assertThat(parent.check(parser.parse("f(1)").getAst()).hasError()).isFalse();
+    assertThat(parent.check(parser.parse("x").getAst()).hasError()).isTrue();
+    assertThat(parent.check(parser.parse("f('a')").getAst()).hasError()).isTrue();
+  }
+
+  @Test
+  public void toCheckerBuilder_addedOverloadOverlappingParentOverload_reported() throws Exception {
+    CelChecker parent =
+        CelCompilerFactory.standardCelCheckerBuilder()
+            .addFunctionDeclarations(
+                CelFunctionDecl.newFunctionDeclaration(
+                    "f",
+                    CelOverloadDecl.newGlobalOverload("f_int", SimpleType.INT, SimpleType.INT)))
+            .build();
+    CelChecker derived =
+        parent
+            .toCheckerBuilder()
+            .addFunctionDeclarations(
+                CelFunctionDecl.newFunctionDeclaration(
+                    "f",
+                    CelOverloadDecl.newGlobalOverload("f_dyn", SimpleType.INT, SimpleType.DYN)))
+            .build();
+    CelCompiler parser = CelCompilerFactory.standardCelCompilerBuilder().build();
+    CelAbstractSyntaxTree ast = parser.parse("1").getAst();
+
+    assertThat(derived.check(ast).getErrorString()).contains("overlapping overload for name 'f'");
+    assertThat(parent.check(ast).hasError()).isFalse();
+  }
+
+  @Test
+  public void toCheckerBuilder_parentWithOverlappingDeclarations_reportedOnEveryCheck()
+      throws Exception {
+    CelChecker parent =
+        CelCompilerFactory.standardCelCheckerBuilder()
+            .addFunctionDeclarations(
+                CelFunctionDecl.newFunctionDeclaration(
+                    "f",
+                    CelOverloadDecl.newGlobalOverload("f_int", SimpleType.INT, SimpleType.INT)),
+                CelFunctionDecl.newFunctionDeclaration(
+                    "f",
+                    CelOverloadDecl.newGlobalOverload("f_dyn", SimpleType.INT, SimpleType.DYN)))
+            .build();
+    CelChecker derived =
+        parent
+            .toCheckerBuilder()
+            .addVarDeclarations(CelVarDecl.newVarDeclaration("x", SimpleType.INT))
+            .build();
+    CelCompiler parser = CelCompilerFactory.standardCelCompilerBuilder().build();
+    CelAbstractSyntaxTree ast = parser.parse("x").getAst();
+
+    assertThat(derived.check(ast).getErrorString()).contains("overlapping overload for name 'f'");
+    assertThat(derived.check(ast).getErrorString()).contains("overlapping overload for name 'f'");
+  }
+
+  @Test
+  public void toCheckerBuilder_declarations_sameAsCheckerBuiltWithAllDeclarations() {
+    CelVarDecl x = CelVarDecl.newVarDeclaration("x", SimpleType.INT);
+    CelFunctionDecl fInt =
+        CelFunctionDecl.newFunctionDeclaration(
+            "f", CelOverloadDecl.newGlobalOverload("f_int", SimpleType.INT, SimpleType.INT));
+    CelFunctionDecl fString =
+        CelFunctionDecl.newFunctionDeclaration(
+            "f", CelOverloadDecl.newGlobalOverload("f_string", SimpleType.INT, SimpleType.STRING));
+    CelCheckerLegacyImpl derived =
+        (CelCheckerLegacyImpl)
+            CelCompilerFactory.standardCelCheckerBuilder()
+                .addFunctionDeclarations(fInt)
+                .build()
+                .toCheckerBuilder()
+                .addVarDeclarations(x)
+                .addFunctionDeclarations(fString)
+                .build();
+    CelCheckerLegacyImpl direct =
+        (CelCheckerLegacyImpl)
+            CelCompilerFactory.standardCelCheckerBuilder()
+                .addFunctionDeclarations(fInt)
+                .addVarDeclarations(x)
+                .addFunctionDeclarations(fString)
+                .build();
+
+    assertThat(declarations(derived)).isEqualTo(declarations(direct));
+  }
+
+  private static ImmutableList<Decl> declarations(CelCheckerLegacyImpl celChecker) {
+    ImmutableList.Builder<Decl> declarations = ImmutableList.builder();
+    celChecker.accept(
+        new EnvVisitor() {
+          @Override
+          public void visitDecl(String name, List<Decl> decls) {
+            declarations.addAll(decls);
+          }
+
+          @Override
+          public void visitMacro(CelMacro macro) {}
+        });
+    return declarations.build();
+  }
+
+  @Test
   public void check_wellKnownTypeStructCreation_withLegacyTypeProvider_success() throws Exception {
     TypeProvider legacyTypeProvider =
         new DescriptorTypeProvider(ImmutableList.of(Duration.getDescriptor()));
