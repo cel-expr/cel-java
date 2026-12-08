@@ -190,7 +190,13 @@ final class CelVerifierZ3Impl implements CelVerifier {
               tvB.isApproximate(),
               translator.recordApproximation(
                   "unknown results, which are compared only by their origin",
-                  ctx.mkAnd(tvA.isZ3Unknown(), tvB.isZ3Unknown())));
+                  ctx.mkAnd(
+                      tvA.isZ3Unknown(),
+                      tvB.isZ3Unknown(),
+                      // Only exact unknowns: an approximate one is recorded by its own
+                      // approximation.
+                      ctx.mkNot(tvA.isApproximate()),
+                      ctx.mkNot(tvB.isApproximate()))));
 
       // Divergent parameterized unknowns are caught by Pass 2; identical ones mean the ASTs are
       // alpha-equivalent, so there's no unmodeled result to look for.

@@ -212,6 +212,18 @@ public final class CelVerifierZ3ImplTest {
         .build();
   }
 
+  private static void assertInconclusive(
+      CelVerificationResult result, String candidate, String expectedSources) {
+    assertThat(result.status()).isEqualTo(VerificationStatus.INCONCLUSIVE);
+    assertThat(result.reason())
+        .isEqualTo(
+            "Inconclusive: "
+                + candidate
+                + " may exist, but it depends on what the verifier doesn't model exactly: "
+                + expectedSources
+                + ".");
+  }
+
   @Before
   public void setUp() {
     System.setProperty("z3.skipLibraryLoad", "true");
@@ -555,6 +567,25 @@ public final class CelVerifierZ3ImplTest {
   }
 
   @Test
+  @TestParameters({
+    "{exprA: 'a && (type(x) == dyn || type(x) != dyn)', exprB: 'a'}",
+    "{exprA: 'a', exprB: 'a && (type(x) == dyn || type(x) != dyn)'}",
+  })
+  public void verifyEquivalence_mixedApproximateAndExactUnknown_omitsUnknownOriginSource(
+      String exprA, String exprB) throws Exception {
+    CelVerifier verifier = CelVerifierFactory.newVerifier(CEL).addUnknownIdentifier("a").build();
+    CelAbstractSyntaxTree astA = CEL.compile(exprA).getAst();
+    CelAbstractSyntaxTree astB = CEL.compile(exprB).getAst();
+
+    CelVerificationResult result = verifier.verifyEquivalence(astA, astB);
+
+    assertInconclusive(
+        result,
+        /* candidate= */ "a divergence",
+        /* expectedSources= */ "the `dyn` type as a value");
+  }
+
+  @Test
   public void verifyEquivalence_unknownOptionalStructEntry_notEquivalentToError() throws Exception {
     CelVerifier verifier =
         CelVerifierFactory.newVerifier(CEL).addUnknownIdentifier("opt_dyn_var").build();
@@ -817,13 +848,7 @@ public final class CelVerifierZ3ImplTest {
 
     CelVerificationResult result = UNCHECKED_VERIFIER.isSatisfiable(ast);
 
-    assertThat(result.status()).isEqualTo(VerificationStatus.INCONCLUSIVE);
-    assertThat(result.reason())
-        .isEqualTo(
-            "Inconclusive: a satisfying input may exist, but it depends on what the verifier"
-                + " doesn't model exactly: "
-                + testCase.expectedSources
-                + ".");
+    assertInconclusive(result, /* candidate= */ "a satisfying input", testCase.expectedSources);
   }
 
   private enum UninterpretedFunctionSourceTestCase {
@@ -857,13 +882,7 @@ public final class CelVerifierZ3ImplTest {
 
     CelVerificationResult result = UNCHECKED_VERIFIER.isSatisfiable(ast);
 
-    assertThat(result.status()).isEqualTo(VerificationStatus.INCONCLUSIVE);
-    assertThat(result.reason())
-        .isEqualTo(
-            "Inconclusive: a satisfying input may exist, but it depends on what the verifier"
-                + " doesn't model exactly: "
-                + testCase.expectedSources
-                + ".");
+    assertInconclusive(result, /* candidate= */ "a satisfying input", testCase.expectedSources);
   }
 
   @Test
@@ -4735,18 +4754,21 @@ public final class CelVerifierZ3ImplTest {
     assertThat(requestedTranslations).containsExactly("spy_func_int");
   }
 
+  private static CelAstToZ3Translator newTranslator(Context ctx) {
+    return new CelAstToZ3Translator(
+        ctx,
+        /* comprehensionUnrollLimit= */ 3,
+        /* unknownIdentifiers= */ ImmutableSet.of(),
+        /* functionRegistry= */ CelZ3FunctionRegistry.create(ImmutableList.of()),
+        /* typeProvider= */ CEL.getTypeProvider(),
+        /* parameterizeUnknowns= */ false);
+  }
+
   @Test
   public void getNumericEqualityWithConstant_skipsIntForDouble() throws Exception {
     CelAbstractSyntaxTree ast = CEL.compile("d == 5.0").getAst();
     try (Context ctx = new Context()) {
-      CelAstToZ3Translator translator =
-          new CelAstToZ3Translator(
-              ctx,
-              /* comprehensionUnrollLimit= */ 3,
-              /* unknownIdentifiers= */ ImmutableSet.of(),
-              /* functionRegistry= */ CelZ3FunctionRegistry.create(ImmutableList.of()),
-              /* typeProvider= */ CEL.getTypeProvider(),
-              /* parameterizeUnknowns= */ false);
+      CelAstToZ3Translator translator = newTranslator(ctx);
 
       Expr<?> result = translator.translate(ast).z3Expr();
       String resultString = result.toString();
@@ -4761,19 +4783,24 @@ public final class CelVerifierZ3ImplTest {
   public void getNumericEqualityWithConstant_skipsDoubleForInt() throws Exception {
     CelAbstractSyntaxTree ast = CEL.compile("x == 5").getAst();
     try (Context ctx = new Context()) {
-      CelAstToZ3Translator translator =
-          new CelAstToZ3Translator(
-              ctx,
-              /* comprehensionUnrollLimit= */ 3,
-              /* unknownIdentifiers= */ ImmutableSet.of(),
-              /* functionRegistry= */ CelZ3FunctionRegistry.create(ImmutableList.of()),
-              /* typeProvider= */ CEL.getTypeProvider(),
-              /* parameterizeUnknowns= */ false);
+      CelAstToZ3Translator translator = newTranslator(ctx);
 
       Expr<?> result = translator.translate(ast).z3Expr();
       String resultString = result.toString();
 
       assertThat(resultString).contains("getInt");
+    }
+  }
+
+  @Test
+  public void recordApproximation_falseCondition_returnsFalseDirectly() {
+    try (Context ctx = new Context()) {
+      CelAstToZ3Translator translator = newTranslator(ctx);
+
+      BoolExpr term = translator.recordApproximation("test", ctx.mkFalse());
+
+      assertThat(term.isFalse()).isTrue();
+      assertThat(translator.getTypeConstraints()).isEmpty();
     }
   }
 

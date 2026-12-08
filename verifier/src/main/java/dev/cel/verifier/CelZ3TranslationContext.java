@@ -135,12 +135,13 @@ final class CelZ3TranslationContext {
    * and returns the term to use for {@code condition}, so that it can be told apart in a taint.
    */
   BoolExpr recordApproximation(String description, BoolExpr condition) {
-    BoolExpr term = condition;
-    if (condition.isTrue()) {
-      // A literal `true` is shared by every other unconditional approximation.
-      term = (BoolExpr) ctx.mkFreshConst("!approx", ctx.getBoolSort());
-      constraints.add(term);
+    if (condition.isFalse()) {
+      return condition;
     }
+    // Bind every condition to a fresh constant so terms never alias subexpressions or
+    // get flipped under negation when checking individual approximation sources.
+    BoolExpr term = (BoolExpr) ctx.mkFreshConst("!approx", ctx.getBoolSort());
+    constraints.add(ctx.mkEq(term, condition));
     approximationTerms.computeIfAbsent(description, k -> new ArrayList<>()).add(term);
     return term;
   }
