@@ -242,6 +242,25 @@ public class CelStandardDeclarationsTest {
   }
 
   @Test
+  public void standardEnvironment_dynIdentifier_compilationFails(
+      @TestParameter({"dyn", "type(dyn) == type", "type(1) == dyn"}) String expression) {
+    CelCompiler celCompiler = CelCompilerFactory.standardCelCompilerBuilder().build();
+
+    CelValidationException e =
+        assertThrows(CelValidationException.class, () -> celCompiler.compile(expression).getAst());
+
+    assertThat(e).hasMessageThat().contains("undeclared reference to 'dyn'");
+  }
+
+  @Test
+  public void standardEnvironment_dynFunction_compiles() throws Exception {
+    CelCompiler celCompiler = CelCompilerFactory.standardCelCompilerBuilder().build();
+
+    assertThat(celCompiler.compile("dyn(1) == 1.0").getAst().getResultType())
+        .isEqualTo(SimpleType.BOOL);
+  }
+
+  @Test
   public void standardEnvironment_excludeDurationIdentifier_compilationFails() {
     CelCompiler celCompiler =
         CelCompilerFactory.standardCelCompilerBuilder()

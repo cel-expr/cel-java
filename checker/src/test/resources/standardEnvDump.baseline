@@ -176,9 +176,6 @@ declare duration {
   function string_to_duration (string) -> google.protobuf.Duration
 }
 declare dyn {
-  value type(dyn)
-}
-declare dyn {
   function to_dyn (A) -> dyn
 }
 declare endsWith {

@@ -268,15 +268,6 @@ final class CelAstToZ3Translator {
                       typeSystem,
                       /* isApproximate= */ ctx.mkFalse());
                 }
-                // `dyn` and variables holding a type check as type(dyn).
-                if (n.equals("dyn")) {
-                  // The spec says `dyn` has no value at runtime.
-                  return TranslatedValue.create(
-                      ctx.mkConst("!dyn", typeSystem.celValueSort()),
-                      typeSystem,
-                      context.recordApproximation(
-                          "the `dyn` type as a value", /* condition= */ ctx.mkTrue()));
-                }
               }
               Expr<?> v = ctx.mkConst(n, typeSystem.celValueSort());
               context.addInputVariable(v, type);
