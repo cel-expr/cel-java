@@ -14,8 +14,6 @@
 
 package dev.cel.verifier;
 
-import static dev.cel.verifier.CelZ3StructTranslator.extractAstTypeOrDefault;
-
 import com.google.common.collect.ImmutableList;
 import com.microsoft.z3.ArrayExpr;
 import com.microsoft.z3.BoolExpr;
@@ -29,6 +27,7 @@ import dev.cel.common.types.CelType;
 import dev.cel.common.types.CelTypes;
 import dev.cel.common.types.MapType;
 import dev.cel.common.types.OptionalType;
+import dev.cel.common.types.SimpleType;
 import dev.cel.common.types.StructType;
 import java.util.ArrayList;
 import java.util.List;
@@ -224,6 +223,10 @@ final class SelectTranslator {
         : result.withApproximation(
             CelZ3Exprs.mkOrFlattened(
                 ctx, ctx.mkAnd(shouldEvaluate, context.isTruncatedMap(operand)), unmodeledMessage));
+  }
+
+  private static CelType extractAstTypeOrDefault(CelAbstractSyntaxTree ast, long id) {
+    return ast.getType(id).orElse(SimpleType.DYN);
   }
 
   private TranslatedValue translateExpr(CelExpr expr, CelAbstractSyntaxTree ast) {

@@ -140,8 +140,18 @@ abstract class TranslatedValue {
       Expr<?> baseResult,
       CelExpr celExpr,
       Collection<TranslatedValue> args) {
+    return propagateStrict(ctx, ts, baseResult, celExpr, /* baseTaint= */ ctx.mkFalse(), args);
+  }
+
+  static TranslatedValue propagateStrict(
+      Context ctx,
+      CelZ3TypeSystem ts,
+      Expr<?> baseResult,
+      CelExpr celExpr,
+      BoolExpr baseTaint,
+      Collection<TranslatedValue> args) {
     return propagateStrict(
-        ctx, ts, extractOpName(celExpr), baseResult, Optional.of(celExpr), ctx.mkFalse(), args);
+        ctx, ts, extractOpName(celExpr), baseResult, Optional.of(celExpr), baseTaint, args);
   }
 
   static TranslatedValue propagateStrict(

@@ -115,6 +115,7 @@ final class CelVerifierZ3Impl implements CelVerifier {
 
     @Override
     public CelVerifier build() {
+      ProtoStructModel.requireDescriptors(cel.getTypeProvider(), cel.getDescriptorPool());
       ImmutableList<CelZ3FunctionAxiom> allFunctionAxioms =
           ImmutableList.<CelZ3FunctionAxiom>builder()
               .addAll(CelZ3StandardAxioms.functionAxioms())
@@ -500,6 +501,7 @@ final class CelVerifierZ3Impl implements CelVerifier {
         unknownIdentifiers,
         functionRegistry,
         cel.getTypeProvider(),
+        cel.getDescriptorPool(),
         parameterizeUnknowns);
   }
 

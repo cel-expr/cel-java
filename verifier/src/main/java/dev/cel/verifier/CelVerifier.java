@@ -27,6 +27,9 @@ public interface CelVerifier {
    * satisfying model (witness) with concrete variable assignments.
    *
    * @param ast The input expression to verify. Must be a type-checked AST.
+   * @throws IllegalArgumentException if {@code ast} is not type-checked, or constructs a
+   *     non-well-known struct type or field not declared by the verifier, or a protobuf message
+   *     type or field without a descriptor.
    */
   CelVerificationResult isSatisfiable(CelAbstractSyntaxTree ast) throws CelVerificationException;
 
@@ -34,6 +37,9 @@ public interface CelVerifier {
    * Returns verified if the AST evaluates to true for ALL possible inputs.
    *
    * @param ast The input expression to verify. Must be a type-checked AST.
+   * @throws IllegalArgumentException if {@code ast} is not type-checked, or constructs a
+   *     non-well-known struct type or field not declared by the verifier, or a protobuf message
+   *     type or field without a descriptor.
    */
   CelVerificationResult isAlwaysTrue(CelAbstractSyntaxTree ast) throws CelVerificationException;
 
@@ -42,6 +48,9 @@ public interface CelVerifier {
    *
    * @param astA The first input expression to verify. Must be a type-checked AST.
    * @param astB The second input expression to verify. Must be a type-checked AST.
+   * @throws IllegalArgumentException if either AST is not type-checked, or constructs a
+   *     non-well-known struct type or field not declared by the verifier, or a protobuf message
+   *     type or field without a descriptor.
    */
   CelVerificationResult verifyEquivalence(CelAbstractSyntaxTree astA, CelAbstractSyntaxTree astB)
       throws CelVerificationException;

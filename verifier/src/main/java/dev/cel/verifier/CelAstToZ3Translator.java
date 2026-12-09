@@ -37,6 +37,7 @@ import dev.cel.common.ast.CelExpr;
 import dev.cel.common.ast.CelExpr.CelList;
 import dev.cel.common.ast.CelExpr.ExprKind;
 import dev.cel.common.ast.CelReference;
+import dev.cel.common.internal.CelDescriptorPool;
 import dev.cel.common.types.CelKind;
 import dev.cel.common.types.CelType;
 import dev.cel.common.types.CelTypeProvider;
@@ -555,6 +556,7 @@ final class CelAstToZ3Translator {
       ImmutableSet<String> unknownIdentifiers,
       CelZ3FunctionRegistry functionRegistry,
       CelTypeProvider typeProvider,
+      CelDescriptorPool descriptorPool,
       boolean parameterizeUnknowns) {
     this.ctx = ctx;
     this.typeSystem =
@@ -574,7 +576,13 @@ final class CelAstToZ3Translator {
     this.operatorTranslator = new CelZ3OperatorTranslator(context, functionRegistry);
     this.comprehensionTranslator = new CelZ3ComprehensionTranslator(context, this::translateExpr);
     DefaultValues defaultValues = new DefaultValues(context);
-    this.structTranslator = new CelZ3StructTranslator(context, this::translateExpr, defaultValues);
+    this.structTranslator =
+        new CelZ3StructTranslator(
+            context,
+            this::translateExpr,
+            defaultValues,
+            new ProtoStructModel(context, descriptorPool, defaultValues),
+            new DefaultStructModel(context, defaultValues));
     this.selectTranslator = new SelectTranslator(context, this::translateExpr, defaultValues);
     this.unknownIdentifiers = unknownIdentifiers;
     this.listLiteralCache = new HashMap<>();

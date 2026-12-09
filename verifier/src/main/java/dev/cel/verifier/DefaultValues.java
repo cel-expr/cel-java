@@ -14,14 +14,17 @@
 
 package dev.cel.verifier;
 
+import com.microsoft.z3.BoolExpr;
 import com.microsoft.z3.Context;
 import com.microsoft.z3.Expr;
+import com.microsoft.z3.SeqExpr;
 import dev.cel.common.types.CelKind;
 import dev.cel.common.types.CelType;
 import dev.cel.common.types.NullableType;
 import dev.cel.common.types.OptionalType;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.Optional;
 
 /** Builds the Z3 value a CEL field of a given type reads as when unset. */
 final class DefaultValues {
@@ -118,6 +121,21 @@ final class DefaultValues {
       default:
         return typeSystem.mkUnknown();
     }
+  }
+
+  /** Returns when {@code val} (valid per {@code isValid}) is zero or empty. */
+  Optional<BoolExpr> zeroOrEmptyMatch(CelType fieldType, Expr<?> val, BoolExpr isValid) {
+    if (fieldType.kind().isPrimitive()) {
+      return Optional.of(ctx.mkEq(val, getDefaultValueForType(fieldType)));
+    }
+    if (fieldType.kind() == CelKind.LIST || fieldType.kind() == CelKind.MAP) {
+      SeqExpr<?> elements =
+          fieldType.kind() == CelKind.LIST
+              ? typeSystem.getSeq(typeSystem.getListRef(val))
+              : typeSystem.getMapKeys(typeSystem.getMapRef(val));
+      return Optional.of(ctx.mkAnd(isValid, ctx.mkEq(ctx.mkLength(elements), ctx.mkInt(0))));
+    }
+    return Optional.empty();
   }
 
   DefaultValues(CelZ3TranslationContext context) {

@@ -14,6 +14,7 @@
 
 package dev.cel.verifier;
 
+import static com.google.common.collect.ImmutableList.toImmutableList;
 import static com.google.common.truth.Truth.assertThat;
 import static com.google.common.truth.Truth.assertWithMessage;
 import static java.util.stream.Collectors.joining;
@@ -36,6 +37,7 @@ import com.microsoft.z3.SeqExpr;
 import com.microsoft.z3.Solver;
 import com.microsoft.z3.Status;
 import dev.cel.bundle.Cel;
+import dev.cel.bundle.CelBuilder;
 import dev.cel.bundle.CelFactory;
 import dev.cel.common.CelAbstractSyntaxTree;
 import dev.cel.common.CelContainer;
@@ -78,6 +80,7 @@ import dev.cel.verifier.axioms.CelZ3OverloadResult;
 import dev.cel.verifier.axioms.CelZ3OverloadTranslator;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Optional;
 import java.util.function.BiFunction;
@@ -161,6 +164,44 @@ public final class CelVerifierZ3ImplTest {
   // functions it has no bindings for, and for verifyImplication.
   private static final CelVerifier UNCHECKED_VERIFIER = CelVerifierFactory.newVerifier(CEL).build();
 
+  // Declares the test messages in its type provider without adding their descriptors.
+  private static final Cel CEL_WITHOUT_DESCRIPTORS =
+      CelFactory.plannerCelBuilder().setTypeProvider(TYPE_PROVIDER).build();
+
+  private static final ImmutableMap<String, CelType> CUSTOM_MSG_FIELDS =
+      ImmutableMap.of(
+          "bool_f",
+          SimpleType.BOOL,
+          "dyn_f",
+          SimpleType.DYN,
+          "msg_f",
+          StructTypeReference.create("custom.Msg"),
+          "opt",
+          OptionalType.create(SimpleType.INT));
+
+  private static final StructType CUSTOM_MSG =
+      StructType.create(
+          "custom.Msg",
+          CUSTOM_MSG_FIELDS.keySet(),
+          field -> Optional.ofNullable(CUSTOM_MSG_FIELDS.get(field)));
+
+  private static final Cel CEL_WITH_CUSTOM_MSG =
+      CEL.toCelBuilder()
+          .setTypeProvider(
+              new CelTypeProvider.CombinedCelTypeProvider(
+                  ImmutableList.of(CEL.getTypeProvider(), new SingleTypeProvider(CUSTOM_MSG))))
+          .build();
+
+  private static final Cel PROTO2_CEL =
+      CelFactory.plannerCelBuilder()
+          .setStandardMacros(CelStandardMacro.STANDARD_MACROS)
+          .setContainer(CelContainer.ofName("cel.expr.conformance.proto2"))
+          .addFileTypes(TestAllTypesExtensions.getDescriptor())
+          .addVar("dyn_var", SimpleType.DYN)
+          .build();
+
+  private static final CelVerifier PROTO2_VERIFIER = checkedVerifier(PROTO2_CEL).build();
+
   private static final CelFunctionDecl ZERO_DECL =
       CelFunctionDecl.newFunctionDeclaration(
           "zero", CelOverloadDecl.newGlobalOverload("zero_int", SimpleType.INT, SimpleType.INT));
@@ -205,10 +246,12 @@ public final class CelVerifierZ3ImplTest {
     }
   }
 
-  private static Cel celWithSingleType(CelType type) {
+  private static Cel celWithTypes(CelType... types) {
     return CelFactory.plannerCelBuilder()
         .setStandardMacros(CelStandardMacro.STANDARD_MACROS)
-        .setTypeProvider(new SingleTypeProvider(type))
+        .setTypeProvider(
+            new CelTypeProvider.CombinedCelTypeProvider(
+                Arrays.stream(types).map(SingleTypeProvider::new).collect(toImmutableList())))
         .build();
   }
 
@@ -567,6 +610,77 @@ public final class CelVerifierZ3ImplTest {
   }
 
   @Test
+  public void build_protoMessageWithoutDescriptor_throws() {
+    CelVerifierBuilder withoutDescriptors = CelVerifierFactory.newVerifier(CEL_WITHOUT_DESCRIPTORS);
+
+    IllegalArgumentException e =
+        assertThrows(IllegalArgumentException.class, withoutDescriptors::build);
+
+    assertThat(e)
+        .hasMessageThat()
+        .contains(
+            "Missing descriptors for protobuf message types:"
+                + " cel.expr.conformance.proto3.NestedTestAllTypes,"
+                + " cel.expr.conformance.proto3.TestAllTypes,"
+                + " cel.expr.conformance.proto3.TestAllTypes.NestedMessage.");
+    assertThat(e).hasMessageThat().contains("setTypeProvider");
+  }
+
+  @Test
+  public void build_partialProtoDescriptors_throwsOnlyMissingType() {
+    CelVerifierBuilder partialDescriptors =
+        CelVerifierFactory.newVerifier(
+            CelFactory.plannerCelBuilder()
+                .addMessageTypes(TestAllTypes.getDescriptor())
+                .setTypeProvider(
+                    ProtoMessageTypeProvider.newBuilder()
+                        .addDescriptors(
+                            ImmutableList.of(
+                                TestAllTypes.getDescriptor(),
+                                dev.cel.expr.conformance.proto2.TestAllTypes.getDescriptor()))
+                        .build())
+                .build());
+
+    IllegalArgumentException e =
+        assertThrows(IllegalArgumentException.class, partialDescriptors::build);
+
+    assertThat(e).hasMessageThat().contains("cel.expr.conformance.proto2.");
+    assertThat(e).hasMessageThat().doesNotContain("cel.expr.conformance.proto3.");
+  }
+
+  @Test
+  public void isAlwaysTrue_lazyProtoTypeProviderWithoutDescriptor_throws() throws Exception {
+    @Immutable
+    final class LazyTypeProvider implements CelTypeProvider {
+      @Override
+      public ImmutableList<CelType> types() {
+        return ImmutableList.of();
+      }
+
+      @Override
+      public Optional<CelType> findType(String typeName) {
+        return TYPE_PROVIDER.findType(typeName);
+      }
+    }
+
+    CelVerifier verifier =
+        CelVerifierFactory.newVerifier(
+                CelFactory.plannerCelBuilder().setTypeProvider(new LazyTypeProvider()).build())
+            .build();
+    CelAbstractSyntaxTree ast =
+        CEL.compile("has(TestAllTypes{single_bool: true}.single_bool)").getAst();
+
+    IllegalArgumentException e =
+        assertThrows(IllegalArgumentException.class, () -> verifier.isAlwaysTrue(ast));
+
+    assertThat(e)
+        .hasMessageThat()
+        .contains(
+            "Missing descriptors for protobuf message types:"
+                + " cel.expr.conformance.proto3.TestAllTypes.");
+  }
+
+  @Test
   @TestParameters({
     "{exprA: 'a && (type(x) == dyn || type(x) != dyn)', exprB: 'a'}",
     "{exprA: 'a', exprB: 'a && (type(x) == dyn || type(x) != dyn)'}",
@@ -586,6 +700,277 @@ public final class CelVerifierZ3ImplTest {
   }
 
   @Test
+  public void isSatisfiable_customStructSchemaKeys_doNotCollideAcrossTypes() throws Exception {
+    Cel cel =
+        celWithTypes(
+            StructType.create(
+                "custom.Msg", ImmutableSet.of("a.b"), field -> Optional.of(SimpleType.BOOL)),
+            StructType.create(
+                "custom.Msg.a", ImmutableSet.of("b"), field -> Optional.of(SimpleType.BOOL)));
+    CelAbstractSyntaxTree ast =
+        cel.compile(
+                "(custom.Msg{`a.b`: false} == custom.Msg{})"
+                    + " && !(custom.Msg.a{b: false} == custom.Msg.a{})")
+            .getAst();
+
+    CelVerificationResult result = CelVerifierFactory.newVerifier(cel).build().isSatisfiable(ast);
+
+    assertInconclusive(
+        result,
+        /* candidate= */ "a satisfying input",
+        /* expectedSources= */ "field presence of struct types");
+  }
+
+  @Test
+  public void isSatisfiable_customStructAbsentOptionalEntry_skipsPresenceApproximation()
+      throws Exception {
+    CelAbstractSyntaxTree ast =
+        CEL_WITH_CUSTOM_MSG
+            .compile("custom.Msg{?bool_f: optional.none()} == custom.Msg{} && int(string_var) == 5")
+            .getAst();
+
+    CelVerificationResult result =
+        CelVerifierFactory.newVerifier(CEL_WITH_CUSTOM_MSG).build().isSatisfiable(ast);
+
+    assertInconclusive(
+        result, /* candidate= */ "a satisfying input", /* expectedSources= */ "calls to `int`");
+  }
+
+  @Test
+  public void isAlwaysTrue_customStructInProtoEnv_returnsVerified(
+      @TestParameter({
+            "custom.Msg{bool_f: true} == custom.Msg{bool_f: true}",
+            "custom.Msg{bool_f: false} == custom.Msg{bool_f: false}",
+            "has(custom.Msg{bool_f: true}.bool_f)",
+          })
+          String expr)
+      throws Exception {
+    CelAbstractSyntaxTree ast = CEL_WITH_CUSTOM_MSG.compile(expr).getAst();
+
+    CelVerificationResult result =
+        CelVerifierFactory.newVerifier(CEL_WITH_CUSTOM_MSG).build().isAlwaysTrue(ast);
+
+    assertExact(result, VerificationStatus.VERIFIED);
+  }
+
+  @Test
+  public void undeclaredStructType_throws(
+      @TestParameter({
+            "has(TestAllTypes{single_bool: true}.single_bool)",
+            "TestAllTypes{} == TestAllTypes{}",
+          })
+          String expr)
+      throws Exception {
+    CelVerifier verifier =
+        CelVerifierFactory.newVerifier(CelFactory.plannerCelBuilder().build()).build();
+    CelAbstractSyntaxTree ast = CEL.compile(expr).getAst();
+
+    IllegalArgumentException isAlwaysTrueError =
+        assertThrows(IllegalArgumentException.class, () -> verifier.isAlwaysTrue(ast));
+    IllegalArgumentException verifyEquivalenceError =
+        assertThrows(IllegalArgumentException.class, () -> verifier.verifyEquivalence(ast, ast));
+
+    String expectedMessage =
+        "Struct type cel.expr.conformance.proto3.TestAllTypes is not declared by the type"
+            + " provider. Add it to the verifier's Cel environment.";
+    assertThat(isAlwaysTrueError).hasMessageThat().isEqualTo(expectedMessage);
+    assertThat(verifyEquivalenceError).hasMessageThat().isEqualTo(expectedMessage);
+  }
+
+  @Test
+  public void isAlwaysTrue_undeclaredNestedStructType_throws() throws Exception {
+    StructType outerType =
+        StructType.create(
+            "custom.Outer",
+            ImmutableSet.of("nested"),
+            f ->
+                Optional.of(
+                    StructTypeReference.create("cel.expr.conformance.proto3.TestAllTypes")));
+    Cel compileCel =
+        CEL.toCelBuilder()
+            .setTypeProvider(
+                new CelTypeProvider.CombinedCelTypeProvider(
+                    ImmutableList.of(CEL.getTypeProvider(), new SingleTypeProvider(outerType))))
+            .build();
+    CelAbstractSyntaxTree ast =
+        compileCel.compile("has(custom.Outer{nested: TestAllTypes{}}.nested)").getAst();
+    CelVerifier verifier = CelVerifierFactory.newVerifier(celWithTypes(outerType)).build();
+
+    IllegalArgumentException e =
+        assertThrows(IllegalArgumentException.class, () -> verifier.isAlwaysTrue(ast));
+
+    assertThat(e)
+        .hasMessageThat()
+        .isEqualTo(
+            "Struct type cel.expr.conformance.proto3.TestAllTypes is not declared by the type"
+                + " provider. Add it to the verifier's Cel environment.");
+  }
+
+  @Test
+  public void isAlwaysTrue_undeclaredField_throws() throws Exception {
+    CelVerifier verifier =
+        CelVerifierFactory.newVerifier(
+                celWithTypes(
+                    StructType.create(
+                        "cel.expr.conformance.proto3.TestAllTypes",
+                        ImmutableSet.of("single_bool"),
+                        field -> Optional.of(SimpleType.BOOL))))
+            .build();
+    CelAbstractSyntaxTree ast =
+        CEL.compile("has(TestAllTypes{single_int64: 1}.single_int64)").getAst();
+
+    IllegalArgumentException e =
+        assertThrows(IllegalArgumentException.class, () -> verifier.isAlwaysTrue(ast));
+
+    assertThat(e)
+        .hasMessageThat()
+        .isEqualTo(
+            "Field single_int64 is not declared by struct type"
+                + " cel.expr.conformance.proto3.TestAllTypes. Declare the verifier with the same"
+                + " struct type as the compiler.");
+  }
+
+  @Test
+  public void isAlwaysTrue_customStructUnmodeledPresence_inconclusive(
+      @TestParameter({
+            "!has(custom.Msg{bool_f: false}.bool_f)",
+            "custom.Msg{bool_f: false} == custom.Msg{}",
+            "custom.Msg{dyn_f: 1} == custom.Msg{dyn_f: 1}",
+            "has(custom.Msg{dyn_f: 0}.dyn_f)",
+            "has(custom.Msg{dyn_f: dyn(null)}.dyn_f)",
+            "has(custom.Msg{msg_f: null}.msg_f)",
+            "!has(custom.Msg{msg_f: null}.msg_f)",
+            "has(custom.Msg{msg_f: null}.msg_f) == has(custom.Msg{msg_f: custom.Msg{}}.msg_f)",
+          })
+          String expr)
+      throws Exception {
+    CelAbstractSyntaxTree ast = CEL_WITH_CUSTOM_MSG.compile(expr).getAst();
+
+    CelVerificationResult result =
+        CelVerifierFactory.newVerifier(CEL_WITH_CUSTOM_MSG).build().isAlwaysTrue(ast);
+
+    assertInconclusive(
+        result,
+        /* candidate= */ "a counterexample",
+        /* expectedSources= */ "field presence of struct types");
+  }
+
+  @Test
+  public void isSatisfiable_customStructUnmodeledPresence_inconclusive() throws Exception {
+    CelAbstractSyntaxTree ast =
+        CEL_WITH_CUSTOM_MSG.compile("has(custom.Msg{bool_f: false}.bool_f)").getAst();
+
+    CelVerificationResult result =
+        CelVerifierFactory.newVerifier(CEL_WITH_CUSTOM_MSG).build().isSatisfiable(ast);
+
+    assertInconclusive(
+        result,
+        /* candidate= */ "a satisfying input",
+        /* expectedSources= */ "field presence of struct types");
+  }
+
+  @Test
+  public void isSatisfiable_customStructNonDefaultScalar_returnsVerified() throws Exception {
+    CelAbstractSyntaxTree ast =
+        CEL_WITH_CUSTOM_MSG.compile("has(custom.Msg{bool_f: x > 0}.bool_f)").getAst();
+
+    CelVerificationResult result =
+        CelVerifierFactory.newVerifier(CEL_WITH_CUSTOM_MSG).build().isSatisfiable(ast);
+
+    assertExact(result, VerificationStatus.VERIFIED);
+    Long witnessX =
+        result
+            .witness()
+            .flatMap(w -> Optional.ofNullable(w.variables().get("x")))
+            .flatMap(CelWitness.Variable::value)
+            .filter(Long.class::isInstance)
+            .map(Long.class::cast)
+            .orElse(0L);
+    assertThat(witnessX).isGreaterThan(0L);
+  }
+
+  private enum CompilerOnlyCelConfig {
+    PLANNER_LEGACY(
+        CelFactory.plannerCelBuilder()
+            .setOptions(CelOptions.LEGACY)
+            .addMessageTypes(TestAllTypes.getDescriptor())),
+    @SuppressWarnings("deprecation") // Explicitly covers compiler-only legacy CelValue config.
+    STANDARD_CEL_VALUE(
+        CelFactory.standardCelBuilder()
+            .setOptions(CelOptions.newBuilder().enableCelValue(true).build())
+            .addMessageTypes(TestAllTypes.getDescriptor()));
+
+    private final Cel cel;
+
+    CompilerOnlyCelConfig(CelBuilder builder) {
+      this.cel =
+          builder
+              .setStandardMacros(CelStandardMacro.STANDARD_MACROS)
+              .setContainer(CelContainer.ofName("cel.expr.conformance.proto3"))
+              .addVar("x", SimpleType.INT)
+              .build();
+    }
+  }
+
+  @Test
+  public void isAlwaysTrue_compilerOnlyCelConfigs_returnsVerified(
+      @TestParameter CompilerOnlyCelConfig config) throws Exception {
+    CelAbstractSyntaxTree ast =
+        config
+            .cel
+            .compile(
+                "(x > 0 || x <= 0) && has(TestAllTypes{oneof_bool: false}.oneof_bool)"
+                    + " && TestAllTypes{single_int64: 1}.single_int64 == 1")
+            .getAst();
+
+    CelVerificationResult result =
+        CelVerifierFactory.newVerifier(config.cel).build().isAlwaysTrue(ast);
+
+    assertExact(result, VerificationStatus.VERIFIED);
+  }
+
+  @Test
+  public void isAlwaysTrue_proto2FieldsAndExtensions_isExact(
+      @TestParameter({
+            "has(TestAllTypes{single_sint64: 0}.single_sint64)",
+            "TestAllTypes{single_sint64: 0} != TestAllTypes{}",
+            "has(TestAllTypes{single_bool: false}.single_bool)",
+            "has(TestAllTypes{standalone_enum: 0}.standalone_enum)",
+            "TestAllTypes{`cel.expr.conformance.proto2.int32_ext`: 0} != TestAllTypes{}",
+          })
+          String expr)
+      throws Exception {
+    CelAbstractSyntaxTree ast = PROTO2_CEL.compile(expr).getAst();
+
+    CelVerificationResult result = PROTO2_VERIFIER.isAlwaysTrue(ast);
+
+    assertExact(result, VerificationStatus.VERIFIED);
+  }
+
+  @Test
+  public void isAlwaysTrue_jsonFieldNamesPresenceAndOneof_returnsVerified() throws Exception {
+    Cel cel =
+        CelFactory.plannerCelBuilder()
+            .setStandardMacros(CelStandardMacro.STANDARD_MACROS)
+            .setOptions(CelOptions.current().enableJsonFieldNames(true).build())
+            .setContainer(CelContainer.ofName("cel.expr.conformance.proto3"))
+            .addMessageTypes(
+                TestAllTypes.getDescriptor(), TestAllTypes.NestedMessage.getDescriptor())
+            .build();
+    CelAbstractSyntaxTree ast =
+        cel.compile(
+                "has(TestAllTypes{oneofBool: false}.oneofBool)"
+                    + " && !has(TestAllTypes{singleBool: false}.singleBool)"
+                    + " && TestAllTypes{oneofBool: false, oneofMsg: TestAllTypes.NestedMessage{}}"
+                    + " == TestAllTypes{oneofMsg: TestAllTypes.NestedMessage{}}")
+            .getAst();
+
+    CelVerificationResult result = checkedVerifier(cel).build().isAlwaysTrue(ast);
+
+    assertExact(result, VerificationStatus.VERIFIED);
+  }
+
+  @Test
   public void verifyEquivalence_unknownOptionalStructEntry_notEquivalentToError() throws Exception {
     CelVerifier verifier =
         CelVerifierFactory.newVerifier(CEL).addUnknownIdentifier("opt_dyn_var").build();
@@ -600,19 +985,14 @@ public final class CelVerifierZ3ImplTest {
 
   @Test
   public void isAlwaysTrue_proto2ExtensionFieldOfOtherKind_returnsViolated() throws Exception {
-    Cel cel =
-        CelFactory.plannerCelBuilder()
-            .setContainer(CelContainer.ofName("cel.expr.conformance.proto2"))
-            .addFileTypes(TestAllTypesExtensions.getDescriptor())
-            .addVar("dyn_var", SimpleType.DYN)
-            .build();
     CelAbstractSyntaxTree ast =
-        cel.compile(
+        PROTO2_CEL
+            .compile(
                 "dyn_var != 1.5 || !(TestAllTypes{`cel.expr.conformance.proto2.int32_ext`:"
                     + " dyn_var} == TestAllTypes{})")
             .getAst();
 
-    CelVerificationResult result = checkedVerifier(cel).build().isAlwaysTrue(ast);
+    CelVerificationResult result = PROTO2_VERIFIER.isAlwaysTrue(ast);
 
     assertExact(result, VerificationStatus.VIOLATED);
     assertThat(result.message()).contains("dyn_var = 1.5");
@@ -769,13 +1149,6 @@ public final class CelVerifierZ3ImplTest {
   private enum ApproximationSourceTestCase {
     PARTIALLY_MODELED_FUNCTION("int(string_var) == 5", "calls to `int`"),
     DYN_TYPE_VALUE("type(x) == dyn", "the `dyn` type as a value"),
-    EMPTY_LIST_DYN_FIELD(
-        "has(TestAllTypes{list_value: []}.list_value)",
-        "whether empty `list(dyn)` and `map(string, dyn)` fields are set"),
-    // An absent optional entry's value is never read.
-    ABSENT_OPTIONAL_LIST_DYN_FIELD(
-        "TestAllTypes{?list_value: optional.none()} == TestAllTypes{} && int(string_var) == 5",
-        "calls to `int`"),
     // `type` is exact; only its argument is approximate.
     APPROXIMATE_ARGUMENT("type(int(string_var)) == int", "calls to `int`"),
     APPROXIMATE_ARGUMENT_OF_UNCONDITIONAL_SOURCE(
@@ -1233,6 +1606,66 @@ public final class CelVerifierZ3ImplTest {
             + " : true"),
     WRAPPER_ABSENT_OPTIONAL_CLEARS_DUPLICATE(
         "google.protobuf.Int64Value{value: dyn_var, ?value: optional.none()} == 0"),
+    STRUCT_LITERAL_ONEOF_DEFAULT_SCALAR_PRESENT(
+        "has(TestAllTypes{oneof_bool: false}.oneof_bool)"
+            + " && TestAllTypes{oneof_bool: false} != TestAllTypes{}"
+            + " && has(TestAllTypes{optional_null_value: 0}.optional_null_value)"
+            + " && !has(TestAllTypes{null_value: 0}.null_value)"),
+    STRUCT_LITERAL_PROTO3_IMPLICIT_DEFAULT_UNSET(
+        "!has(TestAllTypes{single_bool: false}.single_bool)"
+            + " && TestAllTypes{single_int64: 0} == TestAllTypes{}"),
+    STRUCT_LITERAL_EMPTY_LIST_AND_STRUCT_WKT_PRESENT(
+        "has(TestAllTypes{list_value: []}.list_value) && TestAllTypes{list_value: []} !="
+            + " TestAllTypes{} && has(TestAllTypes{single_struct: {}}.single_struct)"
+            + " && TestAllTypes{single_struct: {}} != TestAllTypes{}"),
+    STRUCT_LITERAL_EMPTY_REPEATED_AND_MAP_VALUE_UNSET(
+        "!has(TestAllTypes{repeated_value: []}.repeated_value)"
+            + " && TestAllTypes{repeated_value: []} == TestAllTypes{}"
+            + " && !has(TestAllTypes{map_string_value: {}}.map_string_value)"
+            + " && TestAllTypes{map_string_value: {}} == TestAllTypes{}"),
+    STRUCT_LITERAL_WRAPPER_AND_MESSAGE_NULL_UNSET(
+        "has(TestAllTypes{single_int64_wrapper: 0}.single_int64_wrapper)"
+            + " && !has(TestAllTypes{single_int64_wrapper: null}.single_int64_wrapper)"
+            + " && TestAllTypes{standalone_message: dyn(null)} == TestAllTypes{}"
+            + " && TestAllTypes{single_timestamp: dyn(null)} == TestAllTypes{}"
+            + " && TestAllTypes{single_duration: dyn(null)} == TestAllTypes{}"
+            + " && has(TestAllTypes{single_value: null}.single_value)"
+            + " && has(TestAllTypes{single_any: null}.single_any)"),
+    STRUCT_LITERAL_ONEOF_LAST_WINS(
+        "TestAllTypes{oneof_bool: false, oneof_msg: TestAllTypes.NestedMessage{}}"
+            + " == TestAllTypes{oneof_msg: TestAllTypes.NestedMessage{}}"
+            + " && TestAllTypes{oneof_msg: TestAllTypes.NestedMessage{}, oneof_bool: false}"
+            + " == TestAllTypes{oneof_bool: false}"
+            + " && TestAllTypes{oneof_bool: false, ?oneof_msg: optional.none()}"
+            + " == TestAllTypes{oneof_bool: false}"
+            + " && TestAllTypes{oneof_bool: true, oneof_msg: dyn(null)}"
+            + " == TestAllTypes{oneof_bool: true}"
+            + " && TestAllTypes{oneof_msg: dyn(null), oneof_bool: true, oneof_msg:"
+            + " TestAllTypes.NestedMessage{}} == TestAllTypes{oneof_bool: true}"
+            + " && TestAllTypes{oneof_bool: true, ?oneof_bool: optional.none(), oneof_msg:"
+            + " TestAllTypes.NestedMessage{}, oneof_bool: false} == TestAllTypes{oneof_bool:"
+            + " false}"
+            + " && has(TestAllTypes{oneof_bool: true, oneof_msg: TestAllTypes.NestedMessage{},"
+            + " oneof_msg: dyn(null)}.oneof_bool)"),
+    STRUCT_LITERAL_INDEPENDENT_ONEOFS(
+        "has(TestAllTypes{single_nested_enum: 0, oneof_bool: false}.single_nested_enum)"
+            + " && has(TestAllTypes{oneof_bool: false, single_nested_enum: 0}.oneof_bool)"
+            + " && has(TestAllTypes{optional_bool: false, optional_string: ''}.optional_bool)"
+            + " && has(TestAllTypes{optional_bool: false, optional_string: ''}.optional_string)"),
+    STRUCT_LITERAL_ONEOF_DYNAMIC_OPTIONAL_ORDER(
+        "(opt_dyn_var == optional.of(true) || opt_dyn_var == optional.none())"
+            + " ? TestAllTypes{?oneof_bool: opt_dyn_var, oneof_msg: TestAllTypes.NestedMessage{},"
+            + " oneof_bool: false} == (opt_dyn_var.hasValue()"
+            + " ? TestAllTypes{oneof_msg: TestAllTypes.NestedMessage{}}"
+            + " : TestAllTypes{oneof_bool: false}) : true"),
+    STRUCT_LITERAL_ONEOF_DYNAMIC_OPTIONAL_FOUR_ENTRIES(
+        "cel.bind(m, TestAllTypes{oneof_msg: TestAllTypes.NestedMessage{}, ?oneof_bool: x > 0 ?"
+            + " optional.of(false) : optional.none(), ?oneof_msg: x > 1 ? optional.none() :"
+            + " optional.of(TestAllTypes.NestedMessage{}), ?oneof_bool: x > 2 ? optional.none() :"
+            + " optional.of(true)}, has(m.oneof_bool) == (x <= 2) && !has(m.oneof_msg))"),
+    STRUCT_LITERAL_ONEOF_ERROR_OVERRIDE_SHORT_CIRCUITED(
+        "x <= 0 || has(TestAllTypes{oneof_bool: true, oneof_msg: x > 0 ?"
+            + " TestAllTypes.NestedMessage{} : dyn(1 / 0)}.oneof_msg)"),
     LOGICAL_OR_CONSTANTS("true || false"),
     TYPE_NOT_STRING("dyn('int') != int && type(x) != dyn('int')"),
     TYPE_OF_TYPE(
@@ -2149,6 +2582,10 @@ public final class CelVerifierZ3ImplTest {
             + " || !{'null_key': dyn(null)}.?null_key.invalid.hasValue()"),
     COLLECTION_ERROR("{'a': 1 / 0} == {'a': 1 / 0}"),
     LIST_ERROR("[1 / 0] == [1 / 0]"),
+    LIST_VALUE_FIELD_NULL(
+        "TestAllTypes{list_value: dyn(null)} == TestAllTypes{list_value: dyn(null)}"),
+    STRUCT_FIELD_NULL(
+        "TestAllTypes{single_struct: dyn(null)} == TestAllTypes{single_struct: dyn(null)}"),
     STRICT_LITERAL_ERROR("{'a': 1/0}.exists(k, k == 'a') == {'a': 1/0}.exists(k, k == 'a')"),
     STRICT_LITERAL_ERROR_KEY("{1/0: 'a'}.exists(k, k == 1) == {1/0: 'a'}.exists(k, k == 1)"),
     // TODO: Handle nanos as well (proto)
@@ -2304,13 +2741,20 @@ public final class CelVerifierZ3ImplTest {
     STRUCT_LITERAL_ENUM_FIELD_UNDERFLOW(
         "x != -2147483649 || has(TestAllTypes{standalone_enum: x}.standalone_enum)",
         "x = -2147483649"),
+    STRUCT_LITERAL_ONEOF_DEFAULT_SCALAR_NOT_UNSET(
+        "!has(TestAllTypes{oneof_bool: false}.oneof_bool)", "Condition is not always true\\."),
+    STRUCT_LITERAL_ONEOF_DUPLICATE_KEY_KEEPS_FIRST_POSITION(
+        "has(TestAllTypes{oneof_bool: true, oneof_msg: TestAllTypes.NestedMessage{}, oneof_bool:"
+            + " false}.oneof_bool)",
+        "Condition is not always true\\."),
     STRUCT_LITERAL_INVALID_FIELD_OVERRIDES_APPROXIMATION(
-        "dyn_var != 1.5 || TestAllTypes{repeated_value: [], single_int64: dyn_var} =="
+        "dyn_var != 1.5 || TestAllTypes{single_int32: int('1'), single_int64: dyn_var} =="
             + " TestAllTypes{}",
         "dyn_var = 1\\.5"),
-    STRUCT_LITERAL_DUPLICATE_INVALID_OVERRIDES_EMPTY_DYN_LIST(
-        "dyn_var != 1 || TestAllTypes{list_value: [], list_value: dyn_var} == TestAllTypes{}",
-        "dyn_var = 1"),
+    STRUCT_LITERAL_DUPLICATE_INVALID_OVERRIDES_APPROXIMATE_FIELD(
+        "dyn_var != 1.5 || TestAllTypes{single_int64: int('1'), single_int64: dyn_var} =="
+            + " TestAllTypes{}",
+        "dyn_var = 1\\.5"),
     JSON_VALUE_SCALAR_FIELD_OF_OTHER_KIND(
         "dyn_var != 1.5 || google.protobuf.Value{string_value: dyn_var} == 1.5", "dyn_var = 1\\.5"),
     JSON_VALUE_OPTIONAL_FIELD_OF_OTHER_KIND(
@@ -2373,9 +2817,9 @@ public final class CelVerifierZ3ImplTest {
         "size({?1: optional.of('a'), 1: 'b'}) == 1", "Condition is not always true\\."),
     MAP_LITERAL_VARIABLE_KEY_REPEATED(
         "x == 1 ? size({x: 'a', 1u: 'b'}) == 2 : true", "Condition is not always true\\."),
-    // The exact error wins over whether the empty list(dyn) field is set.
-    STRUCT_EMPTY_LIST_DYN_FIELD_WITH_ERROR(
-        "TestAllTypes{repeated_value: [], single_int64: 1 / 0} == TestAllTypes{}",
+    // The exact error wins over the sibling approximation.
+    STRUCT_APPROXIMATE_FIELD_WITH_ERROR(
+        "TestAllTypes{single_int32: int('1'), single_int64: 1 / 0} == TestAllTypes{}",
         "Condition is not always true\\."),
     NOT_ALWAYS_TRUE(
         "x > 5", "Condition is not always true\\.", "Counterexample input:", "x = -?\\d+"),
@@ -2741,11 +3185,9 @@ public final class CelVerifierZ3ImplTest {
 
   private enum IsInconclusiveTestCase {
     STRUCT_LITERAL_APPROXIMATE_FIELD_INVALID(
-        "TestAllTypes{single_int64: (TestAllTypes{list_value: []} == TestAllTypes{} ? dyn(1.5) :"
-            + " dyn(1))}.single_int64 == 1"),
+        "TestAllTypes{single_int64: (int('1') == 1 ? dyn(1) : dyn(1.5))}.single_int64 == 1"),
     JSON_VALUE_APPROXIMATE_FIELD_INVALID(
-        "google.protobuf.Value{string_value: (TestAllTypes{list_value: []} == TestAllTypes{} ?"
-            + " dyn(1.5) : dyn('ok'))} == 'ok'"),
+        "google.protobuf.Value{string_value: (int('1') == 1 ? dyn('ok') : dyn(1.5))} == 'ok'"),
     // int('5') == 5 is approximate and may really be true, which absorbs the 1 / 0 error.
     APPROXIMATE_MATCH_BEFORE_ERROR(
         "int_list == [1, 0] ? int_list.exists(x, x == 1 ? int('5') == 5 : 1 / x == 1) : true"),
@@ -2845,11 +3287,6 @@ public final class CelVerifierZ3ImplTest {
     // The approximate operand may really be false, which absorbs the error.
     LOGICAL_AND_APPROXIMATE_OPERAND_WITH_ERROR(
         "size(int_list) < 6 || !(dyn(int_list)[5] == 'x' && 1 / 0 == 1)"),
-    // An empty list(dyn) or map(string, dyn) field is set if it's a ListValue or Struct, and unset
-    // if it's repeated or a map.
-    EMPTY_REPEATED_VALUE_FIELD("TestAllTypes{repeated_value: []} != TestAllTypes{}"),
-    EMPTY_MAP_VALUE_FIELD("TestAllTypes{map_string_value: {}} != TestAllTypes{}"),
-    EMPTY_LIST_VALUE_FIELD("!has(TestAllTypes{list_value: []}.list_value)"),
     ;
 
     private final String expr;
@@ -4761,6 +5198,7 @@ public final class CelVerifierZ3ImplTest {
         /* unknownIdentifiers= */ ImmutableSet.of(),
         /* functionRegistry= */ CelZ3FunctionRegistry.create(ImmutableList.of()),
         /* typeProvider= */ CEL.getTypeProvider(),
+        /* descriptorPool= */ CEL.getDescriptorPool(),
         /* parameterizeUnknowns= */ false);
   }
 
@@ -5267,20 +5705,10 @@ public final class CelVerifierZ3ImplTest {
 
   @Test
   public void isAlwaysTrue_customStructOptionalFieldUnset_readsAsOptionalNone() throws Exception {
-    CelType customStruct =
-        StructType.create(
-            "custom.Msg",
-            ImmutableSet.of("opt"),
-            field -> Optional.of(OptionalType.create(SimpleType.INT)));
-    Cel cel =
-        celWithSingleType(customStruct)
-            .toCelBuilder()
-            .addCompilerLibraries(CelOptionalLibrary.INSTANCE)
-            .addRuntimeLibraries(CelOptionalLibrary.INSTANCE)
-            .build();
-    CelAbstractSyntaxTree ast = cel.compile("custom.Msg{}.opt == optional.none()").getAst();
+    CelAbstractSyntaxTree ast =
+        CEL_WITH_CUSTOM_MSG.compile("custom.Msg{}.opt == optional.none()").getAst();
 
-    CelVerificationResult result = checkedVerifier(cel).build().isAlwaysTrue(ast);
+    CelVerificationResult result = checkedVerifier(CEL_WITH_CUSTOM_MSG).build().isAlwaysTrue(ast);
 
     assertExact(result, VerificationStatus.VERIFIED);
   }

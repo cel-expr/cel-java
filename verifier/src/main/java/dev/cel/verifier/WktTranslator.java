@@ -27,6 +27,7 @@ import dev.cel.common.types.CelType;
 import dev.cel.common.types.CelTypes;
 import dev.cel.common.types.EnumType;
 import dev.cel.common.types.NullableType;
+import dev.cel.common.types.StructType;
 import dev.cel.verifier.CelZ3StructTranslator.StructEntry;
 import dev.cel.verifier.SelectTranslator.FieldAccess;
 import java.util.ArrayList;
@@ -61,6 +62,7 @@ final class WktTranslator {
     Expr<?> fallback =
         defaultValues.getDefaultValueForType(
             CelTypes.getWellKnownCelType(createStruct.messageName()).get());
+    StructType wktType = structTranslator.declaredStructType(createStruct.messageName());
 
     ImmutableList<CelExpr.CelStruct.Entry> entries = createStruct.entries();
     List<TranslatedValue> elementsTv = new ArrayList<>();
@@ -72,7 +74,7 @@ final class WktTranslator {
       StructEntry entry = structTranslator.translateEntry(entryAst, ast);
       elementsTv.add(entry.valueTv());
 
-      CelType fieldType = structTranslator.findFieldType(createStruct.messageName(), entryAst, ast);
+      CelType fieldType = CelZ3StructTranslator.declaredFieldType(wktType, entryAst.fieldKey());
       BoolExpr isValid = structTranslator.fieldKindConstraint(fieldType, entry.value());
       structTranslator.recordFieldValidity(invalidFields, entryAst.fieldKey(), isValid, entry);
 
