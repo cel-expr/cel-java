@@ -29,8 +29,13 @@ import com.google.testing.junit.testparameterinjector.TestParameterInjector;
 import dev.cel.common.CelAbstractSyntaxTree;
 import dev.cel.common.CelContainer;
 import dev.cel.common.CelFunctionDecl;
+import dev.cel.common.CelOptions;
 import dev.cel.common.CelOverloadDecl;
+import dev.cel.common.CelSource;
 import dev.cel.common.CelValidationException;
+import dev.cel.common.Operator;
+import dev.cel.common.ast.CelExpr;
+import dev.cel.common.ast.CelExprFactory;
 import dev.cel.common.types.CelKind;
 import dev.cel.common.types.CelProtoTypes;
 import dev.cel.common.types.CelType;
@@ -59,11 +64,33 @@ import org.junit.runner.RunWith;
 @RunWith(TestParameterInjector.class)
 public class TypesTest {
 
-  private static final CelType CUSTOM_INT = new CustomCelType();
+  private static final CelType CUSTOM_INT =
+      new CustomCelType(CelKind.INT, "customInt", SimpleType.INT);
+  private static final CelType CUSTOM_TYPE =
+      new CustomCelType(CelKind.TYPE, "customType", TypeType.create(SimpleType.INT));
   private static final CelType NULLABLE_INT = NullableType.create(SimpleType.INT);
+  private static final CelOverloadDecl OVERLOAD_GENERIC_LIST =
+      CelOverloadDecl.newGlobalOverload(
+          "f_list_int",
+          ListType.create(TypeParamType.create("A")),
+          ListType.create(TypeParamType.create("A")),
+          SimpleType.INT);
+  private static final CelOverloadDecl OVERLOAD_STRING_LIST =
+      CelOverloadDecl.newGlobalOverload(
+          "f_list_string",
+          ListType.create(SimpleType.STRING),
+          ListType.create(SimpleType.STRING),
+          SimpleType.STRING);
+  private static final CelOverloadDecl OVERLOAD_INT_TO_ANY =
+      CelOverloadDecl.newGlobalOverload("f_int_to_any", SimpleType.ANY, SimpleType.INT);
+  private static final CelOverloadDecl OVERLOAD_STRING_TO_INT =
+      CelOverloadDecl.newGlobalOverload("f_string_to_int", SimpleType.INT, SimpleType.STRING);
+  private static final CelOverloadDecl OVERLOAD_STRING_TO_ANY =
+      CelOverloadDecl.newGlobalOverload("f_string_to_any", SimpleType.ANY, SimpleType.STRING);
   private static final CelCompiler CEL_COMPILER = newCelCompiler();
 
   @Test
+  @SuppressWarnings("deprecation") // Testing deprecated proto Type overload.
   public void isAssignable_usingProtoTypes() {
     Map<Type, Type> subs = new HashMap<>();
     Type typeParamA = CelProtoTypes.createTypeParam("A");
@@ -75,15 +102,28 @@ public class TypesTest {
   }
 
   @Test
+  @SuppressWarnings("deprecation") // Testing deprecated proto Type overload.
+  public void isAssignable_usingProtoTypes_incompatible_returnsNull() {
+    Map<Type, Type> subs = new HashMap<>();
+
+    Map<Type, Type> result =
+        Types.isAssignable(
+            subs,
+            CelProtoTypes.create(PrimitiveType.STRING),
+            CelProtoTypes.create(PrimitiveType.INT64));
+
+    assertThat(result).isNull();
+  }
+
+  @Test
   public void isAssignable_usingCustomTypes() {
     Map<CelType, CelType> subs = new HashMap<>();
     CelType intType = SimpleType.INT;
-    CelType customType = new CustomCelType();
 
     // A curated example where a CEL's int type can be assigned to a custom type.
-    assertThat(Types.isAssignable(subs, intType, customType)).isEqualTo(subs);
+    assertThat(Types.isAssignable(subs, intType, CUSTOM_INT)).isEqualTo(subs);
     // But not the other way around.
-    assertThat(Types.isAssignable(subs, customType, intType)).isNull();
+    assertThat(Types.isAssignable(subs, CUSTOM_INT, intType)).isNull();
   }
 
   @Test
@@ -719,8 +759,122 @@ public class TypesTest {
     LIST_OPTIONAL_OF_AND_NONE(
         "[optional.of(1), optional.none()]", ListType.create(OptionalType.create(SimpleType.INT))),
     TYPE_PARAM_IN_TYPE_TYPE_DYN_ARG("first_elem_type('data', dyn(int))", SimpleType.DYN),
+    TYPE_PARAM_IN_TYPE_TYPE_TYPE_DYN_ARG("first_elem_type('data', type(dyn(1)))", SimpleType.DYN),
     DYN_PARAM_UPCAST_PRESERVES_INNER_TYPE(
-        "[[], [1]].map(xs, first_elem_type(xs, type(xs)))", ListType.create(SimpleType.INT));
+        "[[], [1]].map(xs, first_elem_type(xs, type(xs)))", ListType.create(SimpleType.INT)),
+    TYPE_FREE_PARAM_LIST_CONCAT_REVERSE(
+        "[[type([])]] + ([] + [[type(1)]])",
+        ListType.create(ListType.create(TypeType.create(SimpleType.DYN)))),
+    TYPE_FREE_PARAM_EQ_INT("type([]) == int", SimpleType.BOOL),
+    TYPE_FREE_PARAM_EQ_INT_REVERSE("int == type([])", SimpleType.BOOL),
+    TYPE_FREE_PARAM_TERNARY("b ? type([]) : type(1)", TypeType.create(SimpleType.DYN)),
+    TYPE_FREE_PARAM_TERNARY_REVERSE("b ? type(1) : type([])", TypeType.create(SimpleType.DYN)),
+    TYPE_FREE_PARAM_TERNARY_LIST(
+        "b ? [type([])] : [type(1u)]", ListType.create(TypeType.create(SimpleType.DYN))),
+    TYPE_FREE_PARAM_TERNARY_LIST_REVERSE(
+        "b ? [type(1u)] : [type([])]", ListType.create(TypeType.create(SimpleType.DYN))),
+    TYPE_FREE_PARAM_MAP_LIST(
+        "[{1: type([])}, {1: type(1u)}]",
+        ListType.create(MapType.create(SimpleType.INT, TypeType.create(SimpleType.DYN)))),
+    TYPE_FREE_PARAM_MAP_LIST_REVERSE(
+        "[{1: type(1u)}, {1: type([])}]",
+        ListType.create(MapType.create(SimpleType.INT, TypeType.create(SimpleType.DYN)))),
+    TYPE_LIST_CONCRETE_DECAY(
+        "[type([1]), type(['a'])]", ListType.create(TypeType.create(SimpleType.DYN))),
+    TYPE_MAP_CONCRETE_DECAY(
+        "[type({1: 'a'}), type({1: 2})]", ListType.create(TypeType.create(SimpleType.DYN))),
+    TYPE_OPTIONAL_NESTED_DECAY(
+        "[optional.of(type([])), optional.of(int)]",
+        ListType.create(OptionalType.create(TypeType.create(SimpleType.DYN)))),
+    TYPE_MAP_KEY_DECAY(
+        "{type([]): 1, int: 2}", MapType.create(TypeType.create(SimpleType.DYN), SimpleType.INT)),
+    TYPE_DEEP_NESTED_DECAY(
+        "[[[type([])]], [[int]]]",
+        ListType.create(ListType.create(ListType.create(TypeType.create(SimpleType.DYN))))),
+    TYPE_TERNARY_MAP_DECAY(
+        "b ? {1: type([])} : {1: int}",
+        MapType.create(SimpleType.INT, TypeType.create(SimpleType.DYN))),
+    TYPE_FREE_PARAM_OCCURS_CHECK(
+        "[].map(x, type(x) == type([x]))", ListType.create(SimpleType.BOOL)),
+    TYPE_FREE_PARAM_OCCURS_CHECK_REVERSE(
+        "[].map(x, type([x]) == type(x))", ListType.create(SimpleType.BOOL)),
+    TYPE_FREE_PARAM_ROLLBACK_ON_DECAY(
+        "[].map(x, (type({x: 1}) == type({1: 'a'}) && x == 'ok') ? x : x)",
+        ListType.create(SimpleType.STRING)),
+    JOIN_ROLLBACK_ON_MAP_FAILURE(
+        "[].map(x, ([{x: 1}, {1: 'a'}].size() > 0 && x == 'ok') ? x : x)",
+        ListType.create(SimpleType.STRING)),
+    TYPE_FREE_PARAM_PICK_FIRST_THREE_ARGS(
+        "pick_first([type([])], [type([1])], [type(['a'])])",
+        ListType.create(TypeType.create(SimpleType.DYN))),
+    TYPE_DYN_EQ_AFTER_INFER(
+        "[type([])].map(t, (t == type([1]) && t == type(dyn(1))) ? t : t)",
+        ListType.create(TypeType.create(ListType.create(SimpleType.INT)))),
+    TYPE_DYN_EQ_BEFORE_INFER(
+        "[type([])].map(t, (t == type(dyn(1)) && t == type([1])) ? t : t)",
+        ListType.create(TypeType.create(ListType.create(SimpleType.INT)))),
+    TYPE_DYN_EQ_BEFORE_INFER_REVERSE(
+        "[type([])].map(t, (type(dyn(1)) == t && t == type([1])) ? t : t)",
+        ListType.create(TypeType.create(ListType.create(SimpleType.INT)))),
+    TYPE_DYN_FREE_PARAM_EQ(
+        "[].map(x, (type(x) == type(dyn(1)) && x == 1) ? x : x)", ListType.create(SimpleType.INT)),
+    TYPE_DYN_FREE_PARAM_EQ_REVERSE(
+        "[].map(x, (type(dyn(1)) == type(x) && x == 1) ? x : x)", ListType.create(SimpleType.INT)),
+    TYPE_DYN_LIST_BEFORE_INFER(
+        "[type([])].map(t, ([type(dyn(1)), t].size() > 0 && t == type([1])) ? t : t)",
+        ListType.create(TypeType.create(ListType.create(SimpleType.INT)))),
+    TYPE_DYN_LIST_BEFORE_INFER_REVERSE(
+        "[type([])].map(t, ([t, type(dyn(1))].size() > 0 && t == type([1])) ? t : t)",
+        ListType.create(TypeType.create(ListType.create(SimpleType.INT)))),
+    TYPE_ANY_HOMOGENEOUS(
+        "[type(msg.single_any), type(msg.single_any)]",
+        ListType.create(TypeType.create(SimpleType.ANY))),
+    TYPE_ANY_MIXED_INT(
+        "[type(msg.single_any), type(1)]", ListType.create(TypeType.create(SimpleType.DYN))),
+    TYPE_ANY_MIXED_INT_REVERSE(
+        "[type(1), type(msg.single_any)]", ListType.create(TypeType.create(SimpleType.DYN))),
+    TYPE_NESTED_WRAPPER_JOIN(
+        "[type(null), type(msg.single_int64_wrapper)]",
+        ListType.create(TypeType.create(NULLABLE_INT))),
+    TYPE_NESTED_WRAPPER_JOIN_REVERSE(
+        "[type(msg.single_int64_wrapper), type(null)]",
+        ListType.create(TypeType.create(NULLABLE_INT))),
+    LIST_CONCAT_EMPTY_AND_ANY("[] + [msg.single_any]", ListType.create(SimpleType.ANY)),
+    LIST_CONCAT_ANY_AND_EMPTY("[msg.single_any] + []", ListType.create(SimpleType.ANY)),
+    FREE_PARAM_LIST_DYN_BINDS(
+        "[].exists(x, [x, dyn_var].size() > 0 && x == 1 && x == 'a')", SimpleType.BOOL),
+    FREE_PARAM_LIST_DYN_BINDS_REVERSE(
+        "[].exists(x, [dyn_var, x].size() > 0 && x == 1 && x == 'a')", SimpleType.BOOL),
+    FREE_PARAM_NESTED_LIST_DYN_BINDS(
+        "[[]].exists(xs, [[dyn_var], xs].size() > 0 && xs == [1] && xs[0] == 'bad')",
+        SimpleType.BOOL),
+    FREE_PARAM_NESTED_LIST_DYN_BINDS_REVERSE(
+        "[[]].exists(xs, [xs, [dyn_var]].size() > 0 && xs == [1] && xs[0] == 'bad')",
+        SimpleType.BOOL),
+    FREE_PARAM_EQ_LIST_DYN_BINDS(
+        "[[]].exists(xs, xs == [dyn_var] && xs == [1] && xs[0] == 'bad')", SimpleType.BOOL),
+    FREE_PARAM_EQ_LIST_DYN_BINDS_REVERSE(
+        "[[]].exists(xs, [dyn_var] == xs && xs == [1] && xs[0] == 'bad')", SimpleType.BOOL),
+    FREE_PARAM_LIST_DYN_RESULT(
+        "[].map(x, ([x, dyn_var].size() > 0 && x == 1) ? x : x)", ListType.create(SimpleType.DYN)),
+    FREE_PARAM_LIST_DYN_RESULT_REVERSE(
+        "[].map(x, ([dyn_var, x].size() > 0 && x == 1) ? x : x)", ListType.create(SimpleType.DYN)),
+    FREE_PARAM_LIST_ANY_RESULT(
+        "[].map(x, ([x, msg.single_any].size() > 0 && x == 1) ? x : x)",
+        ListType.create(SimpleType.ANY)),
+    FREE_PARAM_EQ_DYN(
+        "[].map(x, (x == dyn_var && x == 1) ? x : x)", ListType.create(SimpleType.DYN)),
+    FREE_PARAM_EQ_ANY("[].map(x, (x == msg.single_any) ? x : x)", ListType.create(SimpleType.ANY)),
+    FREE_PARAM_NESTED_LIST_DYN_RESULT(
+        "[[]].map(xs, (xs == [dyn_var] && xs == [1]) ? xs : xs)",
+        ListType.create(ListType.create(SimpleType.DYN))),
+    FREE_PARAM_DEEP_LIST_DYN_RESULT(
+        "[[[]]].map(xss, (xss == [[dyn_var]] && xss == [[1]]) ? xss : xss)",
+        ListType.create(ListType.create(ListType.create(SimpleType.DYN)))),
+    BOUND_ARG_UPCAST_TO_DYN_PRESERVES_TYPE(
+        "[].map(x, takes_int_and_dyn(x, x) ? x : x)", ListType.create(SimpleType.INT)),
+    LIST_JOIN_PROPAGATES_TYPE_PARAM_BINDING(
+        "[].map(x, [x, 1].size() > 0 ? x : x)", ListType.create(SimpleType.INT));
 
     private final String expression;
     private final CelType expectedType;
@@ -775,68 +929,243 @@ public class TypesTest {
         .contains("found no matching overload for '_==_' applied to '(int, string)'");
   }
 
-  private enum MostGeneralTestCase {
-    IDENTICAL_STRING(SimpleType.STRING, SimpleType.STRING, SimpleType.STRING),
-    IDENTICAL_ANY(SimpleType.ANY, SimpleType.ANY, SimpleType.ANY),
-    ERROR_RECOVERY(SimpleType.ERROR, SimpleType.INT, SimpleType.INT),
-    ERROR_AND_ANY(SimpleType.ERROR, SimpleType.ANY, SimpleType.ANY),
-    DYN_WIDENS(SimpleType.DYN, SimpleType.INT, SimpleType.DYN),
-    ANY_WIDENS(SimpleType.ANY, SimpleType.INT, SimpleType.DYN),
-    ANY_AND_DYN(SimpleType.ANY, SimpleType.DYN, SimpleType.DYN),
-    DYN_OVERRIDES_TYPE_PARAM(SimpleType.DYN, TypeParamType.create("T"), SimpleType.DYN),
-    ANY_OVERRIDES_TYPE_PARAM(SimpleType.ANY, TypeParamType.create("T"), SimpleType.DYN),
-    TYPE_PARAM_PRESERVED(TypeParamType.create("T"), SimpleType.INT, TypeParamType.create("T")),
-    TYPE_PARAM_AND_NULLABLE(TypeParamType.create("T"), NULLABLE_INT, TypeParamType.create("T")),
-    NULLABLE_AND_PRIMITIVE(NULLABLE_INT, SimpleType.INT, NULLABLE_INT),
-    NULLABLE_AND_NULL(NULLABLE_INT, SimpleType.NULL_TYPE, NULLABLE_INT),
-    NULLABLE_AND_MISMATCHED_PRIMITIVE(NULLABLE_INT, SimpleType.STRING, SimpleType.DYN),
+  @Test
+  public void compiler_incompatibleTypeJoins_rejected(
+      @TestParameter({
+            "first_elem_type('data', int)",
+            "b ? type([]) : 1",
+            "b ? 1 : type([])",
+            "b ? msg.single_int64_wrapper : 'a'",
+            "b ? 'a' : msg.single_int64_wrapper",
+            "b ? null : 1",
+            "b ? 1 : null"
+          })
+          String expression) {
+    CelValidationException thrown =
+        assertThrows(CelValidationException.class, () -> CEL_COMPILER.compile(expression).getAst());
+
+    assertThat(thrown).hasMessageThat().contains("found no matching overload");
+  }
+
+  @Test
+  public void compiler_homogeneousLiterals_typeDecay_succeeds() throws Exception {
+    CelCompiler homogeneousCompiler = newHomogeneousCompiler();
+
+    CelAbstractSyntaxTree ast = homogeneousCompiler.compile("[type([]), int]").getAst();
+
+    assertThat(ast.getResultType()).isEqualTo(ListType.create(TypeType.create(SimpleType.DYN)));
+  }
+
+  @Test
+  public void compiler_homogeneousLiterals_specializesExpectedTypeInError() {
+    CelCompiler homogeneousCompiler = newHomogeneousCompiler();
+
+    CelValidationException thrown =
+        assertThrows(
+            CelValidationException.class,
+            () -> homogeneousCompiler.compile("[].map(x, [x, (x == 1 ? 'bad' : 'bad')])").getAst());
+
+    assertThat(thrown).hasMessageThat().contains("expected type 'int' but found 'string'");
+  }
+
+  @Test
+  public void compiler_assertIsAssignable_specializesActualAndExpectedInError() {
+    CelValidationException thrown =
+        assertThrows(
+            CelValidationException.class,
+            () -> CEL_COMPILER.compile("[].map(x, x == 1 && [?x].size() > 0)").getAst());
+
+    assertThat(thrown)
+        .hasMessageThat()
+        .contains("expected type 'optional_type(int)' but found 'int'");
+  }
+
+  private enum ResolveOverloadTestCase {
+    RE_SPECIALIZE_GENERIC_FIRST(
+        "[].map(x, f(x, dyn_var))",
+        ListType.create(ListType.create(SimpleType.STRING)),
+        OVERLOAD_GENERIC_LIST,
+        OVERLOAD_STRING_LIST),
+    RE_SPECIALIZE_SPECIFIC_FIRST(
+        "[].map(x, f(x, dyn_var))",
+        ListType.create(ListType.create(SimpleType.STRING)),
+        OVERLOAD_STRING_LIST,
+        OVERLOAD_GENERIC_LIST),
+    MIXED_ANY_FIRST("f(dyn_var)", SimpleType.DYN, OVERLOAD_INT_TO_ANY, OVERLOAD_STRING_TO_INT),
+    MIXED_CONCRETE_FIRST("f(dyn_var)", SimpleType.DYN, OVERLOAD_STRING_TO_INT, OVERLOAD_INT_TO_ANY),
+    HOMOGENEOUS_ANY("f(dyn_var)", SimpleType.ANY, OVERLOAD_INT_TO_ANY, OVERLOAD_STRING_TO_ANY);
+
+    private final String expression;
+    private final CelType expectedType;
+    private final ImmutableList<CelOverloadDecl> overloads;
+
+    ResolveOverloadTestCase(String expression, CelType expectedType, CelOverloadDecl... overloads) {
+      this.expression = expression;
+      this.expectedType = expectedType;
+      this.overloads = ImmutableList.copyOf(overloads);
+    }
+  }
+
+  @Test
+  public void compiler_resolveOverload_multiMatchResultType(
+      @TestParameter ResolveOverloadTestCase testCase) throws Exception {
+    CelCompiler compiler =
+        CEL_COMPILER
+            .toCompilerBuilder()
+            .addFunctionDeclarations(
+                CelFunctionDecl.newFunctionDeclaration("f", testCase.overloads))
+            .build();
+
+    CelAbstractSyntaxTree ast = compiler.compile(testCase.expression).getAst();
+
+    assertThat(ast.getResultType()).isEqualTo(testCase.expectedType);
+  }
+
+  @Test
+  public void compiler_comprehensionLoopStepDyn_preservesBoundAccuType() throws Exception {
+    CelExprFactory factory = CelExprFactory.newInstance();
+    CelExpr loopStep =
+        factory.newGlobalCall(
+            Operator.CONDITIONAL.getFunction(),
+            factory.newGlobalCall(
+                Operator.EQUALS.getFunction(),
+                factory.newIdentifier("acc"),
+                factory.newList(factory.newIntLiteral(1L))),
+            factory.newIdentifier("dyn_var"),
+            factory.newIdentifier("dyn_var"));
+    CelExpr comprehension =
+        factory.fold(
+            "x",
+            factory.newList(factory.newIntLiteral(1L)),
+            "acc",
+            factory.newList(),
+            factory.newBoolLiteral(true),
+            loopStep,
+            factory.newIdentifier("acc"));
+    CelAbstractSyntaxTree parsedAst =
+        CelAbstractSyntaxTree.newParsedAst(comprehension, CelSource.newBuilder().build());
+
+    CelAbstractSyntaxTree checkedAst = CEL_COMPILER.check(parsedAst).getAst();
+
+    assertThat(checkedAst.getResultType()).isEqualTo(ListType.create(SimpleType.INT));
+  }
+
+  @Test
+  public void isAssignable_dynWithParameterizedType_onlyWidensTargetTypeParam() {
+    TypeParamType typeParamT0 = TypeParamType.create("T0");
+    TypeParamType typeParamT1 = TypeParamType.create("T1");
+    ImmutableMap<CelType, CelType> subs = ImmutableMap.of(typeParamT0, SimpleType.INT);
+    ImmutableMap<CelType, CelType> chainedSubs =
+        ImmutableMap.of(typeParamT1, typeParamT0, typeParamT0, SimpleType.INT);
+
+    Map<CelType, CelType> dynToTarget =
+        Types.isAssignable(
+            subs,
+            ImmutableList.of(OptionalType.create(typeParamT0), SimpleType.DYN),
+            ImmutableList.of(OptionalType.create(typeParamT1), OptionalType.create(typeParamT1)));
+    Map<CelType, CelType> upcastToDyn =
+        Types.isAssignable(chainedSubs, OptionalType.create(typeParamT1), SimpleType.DYN);
+
+    assertThat(dynToTarget)
+        .containsExactly(typeParamT0, SimpleType.INT, typeParamT1, SimpleType.DYN);
+    assertThat(upcastToDyn).isEqualTo(chainedSubs);
+  }
+
+  @Test
+  public void isAssignable_dynToPriorBoundTypeParam_preservesPriorBinding() {
+    TypeParamType typeParamT0 = TypeParamType.create("T0");
+    ImmutableMap<CelType, CelType> subs = ImmutableMap.of(typeParamT0, SimpleType.INT);
+
+    Map<CelType, CelType> directTarget = Types.isAssignable(subs, SimpleType.DYN, typeParamT0);
+    Map<CelType, CelType> parameterizedTarget =
+        Types.isAssignable(subs, SimpleType.DYN, OptionalType.create(typeParamT0));
+
+    assertThat(directTarget).containsExactly(typeParamT0, SimpleType.INT);
+    assertThat(parameterizedTarget).containsExactly(typeParamT0, SimpleType.INT);
+  }
+
+  @Test
+  public void isAssignable_boundTypeParamWithError_doesNotCreateCycle() {
+    TypeParamType typeParamT = TypeParamType.create("T");
+
+    Map<CelType, CelType> result =
+        Types.isAssignable(
+            ImmutableMap.of(),
+            ImmutableList.of(SimpleType.ERROR, ListType.create(typeParamT)),
+            ImmutableList.of(typeParamT, typeParamT));
+
+    assertThat(result).containsExactly(typeParamT, SimpleType.ERROR);
+    assertThat(Types.substitute(result, typeParamT, /* typeParamToDyn= */ true))
+        .isEqualTo(SimpleType.ERROR);
+  }
+
+  private enum JoinTestCase {
+    IDENTICAL_STRING(SimpleType.STRING, SimpleType.STRING, Optional.of(SimpleType.STRING)),
+    IDENTICAL_ANY(SimpleType.ANY, SimpleType.ANY, Optional.of(SimpleType.ANY)),
+    ERROR_RECOVERY(SimpleType.ERROR, SimpleType.INT, Optional.of(SimpleType.INT)),
+    ERROR_AND_ANY(SimpleType.ERROR, SimpleType.ANY, Optional.of(SimpleType.ANY)),
+    DYN_WIDENS(SimpleType.DYN, SimpleType.INT, Optional.of(SimpleType.DYN)),
+    ANY_WIDENS(SimpleType.ANY, SimpleType.INT, Optional.of(SimpleType.DYN)),
+    ANY_AND_DYN(SimpleType.ANY, SimpleType.DYN, Optional.of(SimpleType.DYN)),
+    NULLABLE_AND_PRIMITIVE(NULLABLE_INT, SimpleType.INT, Optional.of(NULLABLE_INT)),
+    NULLABLE_AND_NULL(NULLABLE_INT, SimpleType.NULL_TYPE, Optional.of(NULLABLE_INT)),
+    NULLABLE_AND_MISMATCHED_PRIMITIVE(NULLABLE_INT, SimpleType.STRING, Optional.empty()),
     NULLABLE_AND_NULLABLE_MISMATCH(
-        NULLABLE_INT, NullableType.create(SimpleType.STRING), SimpleType.DYN),
-    NULL_AND_STRUCT(SimpleType.NULL_TYPE, StructTypeReference.create("Foo"), SimpleType.DYN),
-    DIFFERENT_KINDS(SimpleType.INT, SimpleType.STRING, SimpleType.DYN),
-    UNPARAMETERIZED_LIST(ListType.create(), ListType.create(SimpleType.INT), SimpleType.DYN),
+        NULLABLE_INT, NullableType.create(SimpleType.STRING), Optional.empty()),
+    NULL_AND_STRUCT(
+        SimpleType.NULL_TYPE, StructTypeReference.create("Foo"), Optional.of(SimpleType.DYN)),
+    DIFFERENT_KINDS(SimpleType.INT, SimpleType.STRING, Optional.empty()),
+    UNPARAMETERIZED_LIST(ListType.create(), ListType.create(SimpleType.INT), Optional.empty()),
     NESTED_LIST_OF_MAPS(
         ListType.create(MapType.create(SimpleType.DYN, SimpleType.INT)),
         ListType.create(MapType.create(SimpleType.STRING, SimpleType.DYN)),
-        ListType.create(MapType.create(SimpleType.DYN, SimpleType.DYN))),
+        Optional.of(ListType.create(MapType.create(SimpleType.DYN, SimpleType.DYN)))),
     OPAQUE_AND_OPTIONAL(
         OpaqueType.create(OptionalType.NAME, SimpleType.DYN),
         OptionalType.create(SimpleType.INT),
-        OptionalType.create(SimpleType.DYN)),
+        Optional.of(OptionalType.create(SimpleType.DYN))),
     OPAQUE_ASYMMETRIC_JOIN(
         OpaqueType.create("pair", SimpleType.DYN, SimpleType.INT),
         OpaqueType.create("pair", SimpleType.STRING, SimpleType.DYN),
-        OpaqueType.create("pair", SimpleType.DYN, SimpleType.DYN)),
+        Optional.of(OpaqueType.create("pair", SimpleType.DYN, SimpleType.DYN))),
     OPAQUE_DIFFERENT_NAMES(
         OpaqueType.create("foo", SimpleType.INT),
         OpaqueType.create("bar", SimpleType.INT),
-        SimpleType.DYN),
+        Optional.empty()),
     OPAQUE_DIFFERENT_ARITY(
         OpaqueType.create("tuple", SimpleType.INT),
         OpaqueType.create("tuple", SimpleType.INT, SimpleType.STRING),
-        SimpleType.DYN),
+        Optional.empty()),
     OPAQUE_AND_LIST_SAME_NAME(
-        OpaqueType.create("list", SimpleType.INT), ListType.create(SimpleType.INT), SimpleType.DYN),
+        OpaqueType.create("list", SimpleType.INT),
+        ListType.create(SimpleType.INT),
+        Optional.empty()),
     TYPE_DECAY(
         TypeType.create(SimpleType.INT),
         TypeType.create(SimpleType.STRING),
-        TypeType.create(SimpleType.DYN)),
+        Optional.of(TypeType.create(SimpleType.DYN))),
+    TYPE_AND_INT(TypeType.create(SimpleType.INT), SimpleType.INT, Optional.empty()),
+    CUSTOM_TYPE_AND_TYPE_TYPE(
+        CUSTOM_TYPE, TypeType.create(SimpleType.INT), Optional.of(CUSTOM_TYPE)),
     STRUCT_AND_STRUCT_REF(
         StructType.create("Foo", ImmutableSet.of(), f -> Optional.empty()),
         StructTypeReference.create("Foo"),
-        StructTypeReference.create("Foo")),
+        Optional.of(StructTypeReference.create("Foo"))),
     STRUCT_DIFFERENT_NAMES(
-        StructTypeReference.create("Foo"), StructTypeReference.create("Bar"), SimpleType.DYN),
+        StructTypeReference.create("Foo"), StructTypeReference.create("Bar"), Optional.empty()),
     ENUM_AND_INT(
-        EnumType.create("MyEnum", ImmutableMap.of("A", 1)), SimpleType.INT, SimpleType.INT),
-    CUSTOM_INT_AND_INT(CUSTOM_INT, SimpleType.INT, CUSTOM_INT),
-    INCOMPATIBLE_CUSTOM_INTS(CUSTOM_INT, new CustomCelType(), SimpleType.DYN);
+        EnumType.create("MyEnum", ImmutableMap.of("A", 1)),
+        SimpleType.INT,
+        Optional.of(SimpleType.INT)),
+    CUSTOM_INT_AND_INT(CUSTOM_INT, SimpleType.INT, Optional.of(CUSTOM_INT)),
+    INCOMPATIBLE_CUSTOM_INTS(
+        CUSTOM_INT, new CustomCelType(CelKind.INT, "customInt", SimpleType.INT), Optional.empty());
 
     private final CelType type1;
     private final CelType type2;
-    private final CelType expected;
+    private final Optional<CelType> expected;
 
-    MostGeneralTestCase(CelType type1, CelType type2, CelType expected) {
+    JoinTestCase(CelType type1, CelType type2, Optional<CelType> expected) {
       this.type1 = type1;
       this.type2 = type2;
       this.expected = expected;
@@ -844,29 +1173,46 @@ public class TypesTest {
   }
 
   @Test
-  public void mostGeneral_isCommutative(@TestParameter MostGeneralTestCase testCase) {
-    CelType forward = Types.mostGeneral(testCase.type1, testCase.type2);
-    CelType reverse = Types.mostGeneral(testCase.type2, testCase.type1);
+  public void join_isCommutative(@TestParameter JoinTestCase testCase) {
+    Optional<CelType> forward =
+        Optional.ofNullable(Types.join(new HashMap<>(), testCase.type1, testCase.type2));
+    Optional<CelType> reverse =
+        Optional.ofNullable(Types.join(new HashMap<>(), testCase.type2, testCase.type1));
 
     assertThat(forward).isEqualTo(testCase.expected);
     assertThat(reverse).isEqualTo(testCase.expected);
   }
 
   @Test
-  public void isAssignable_dynWithParameterizedType_onlyWidensTargetTypeParam() {
-    TypeParamType typeParamT0 = TypeParamType.create("T0");
+  public void join_followsMultiHopSubstitutionChain() {
     TypeParamType typeParamT1 = TypeParamType.create("T1");
-    ImmutableMap<CelType, CelType> subs =
-        ImmutableMap.of(typeParamT1, typeParamT0, typeParamT0, SimpleType.INT);
+    TypeParamType typeParamT2 = TypeParamType.create("T2");
+    ImmutableMap<CelType, CelType> baseSubs =
+        ImmutableMap.of(typeParamT2, typeParamT1, typeParamT1, SimpleType.INT);
 
-    Map<CelType, CelType> dynToTarget =
-        Types.isAssignable(subs, SimpleType.DYN, OptionalType.create(typeParamT1));
-    Map<CelType, CelType> upcastToDyn =
-        Types.isAssignable(subs, OptionalType.create(typeParamT1), SimpleType.DYN);
+    CelType mismatch = Types.join(new HashMap<>(baseSubs), typeParamT2, SimpleType.STRING);
+    CelType match = Types.join(new HashMap<>(baseSubs), typeParamT2, SimpleType.INT);
 
-    assertThat(dynToTarget)
-        .containsExactly(typeParamT0, SimpleType.INT, typeParamT1, SimpleType.DYN);
-    assertThat(upcastToDyn).isEqualTo(subs);
+    assertThat(mismatch).isNull();
+    assertThat(match).isEqualTo(SimpleType.INT);
+  }
+
+  @Test
+  public void join_typeOfBoundDyn_doesNotConstrainOtherTypeParam() {
+    TypeParamType typeParamT1 = TypeParamType.create("T1");
+    TypeParamType typeParamT2 = TypeParamType.create("T2");
+    Map<CelType, CelType> forwardSubs = new HashMap<>(ImmutableMap.of(typeParamT1, SimpleType.DYN));
+    Map<CelType, CelType> reverseSubs = new HashMap<>(ImmutableMap.of(typeParamT1, SimpleType.DYN));
+
+    CelType forward =
+        Types.join(forwardSubs, TypeType.create(typeParamT1), TypeType.create(typeParamT2));
+    CelType reverse =
+        Types.join(reverseSubs, TypeType.create(typeParamT2), TypeType.create(typeParamT1));
+
+    assertThat(forward).isEqualTo(TypeType.create(SimpleType.DYN));
+    assertThat(reverse).isEqualTo(TypeType.create(SimpleType.DYN));
+    assertThat(forwardSubs).containsExactly(typeParamT1, SimpleType.DYN);
+    assertThat(reverseSubs).containsExactly(typeParamT1, SimpleType.DYN);
   }
 
   @Test
@@ -880,6 +1226,14 @@ public class TypesTest {
 
     assertThat(result1).isEmpty();
     assertThat(result2).isEmpty();
+  }
+
+  @SuppressWarnings("deprecation") // Testing deprecated enableHomogeneousLiterals option.
+  private static CelCompiler newHomogeneousCompiler() {
+    return CEL_COMPILER
+        .toCompilerBuilder()
+        .setOptions(CelOptions.current().enableHomogeneousLiterals(true).build())
+        .build();
   }
 
   private static CelCompiler newCelCompiler() {
@@ -907,25 +1261,38 @@ public class TypesTest {
                 CelOverloadDecl.newGlobalOverload(
                     "pick_first_overload",
                     typeParamT,
-                    ImmutableList.of(typeParamT, typeParamT, typeParamT))))
+                    ImmutableList.of(typeParamT, typeParamT, typeParamT))),
+            CelFunctionDecl.newFunctionDeclaration(
+                "takes_int_and_dyn",
+                CelOverloadDecl.newGlobalOverload(
+                    "takes_int_and_dyn_overload", SimpleType.BOOL, SimpleType.INT, SimpleType.DYN)))
         .build();
   }
 
   private static final class CustomCelType extends CelType {
+    private final CelKind kind;
+    private final String name;
+    private final CelType assignableFrom;
 
     @Override
     public CelKind kind() {
-      return CelKind.INT;
+      return kind;
     }
 
     @Override
     public String name() {
-      return "customInt";
+      return name;
     }
 
     @Override
     public boolean isAssignableFrom(CelType other) {
-      return super.isAssignableFrom(other) || other.equals(SimpleType.INT);
+      return super.isAssignableFrom(other) || other.equals(assignableFrom);
+    }
+
+    private CustomCelType(CelKind kind, String name, CelType assignableFrom) {
+      this.kind = kind;
+      this.name = name;
+      this.assignableFrom = assignableFrom;
     }
   }
 }

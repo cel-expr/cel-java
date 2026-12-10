@@ -145,7 +145,6 @@ _TESTS_TO_SKIP_COMMON = [
     "type_deductions/legacy_nullable_types/null_assignable_to_abstract_parameter_candidate",
     "type_deductions/legacy_nullable_types/null_assignable_to_duration_parameter_candidate",
     "type_deductions/legacy_nullable_types/null_assignable_to_timestamp_parameter_candidate",
-    "type_deductions/type_decay/type_free_param_list_decay,type_free_param_list_decay_order_independent,type_free_param_list_concat",
 
     # Future features for CEL 1.0
     # TODO: Strong typing support for enums, specified but not implemented.

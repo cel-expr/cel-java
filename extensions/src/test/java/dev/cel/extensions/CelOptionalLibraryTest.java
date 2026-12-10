@@ -1995,7 +1995,7 @@ public class CelOptionalLibraryTest {
   @TestParameters("{expression: '[int, type(optional.none()), type([])]'}")
   @TestParameters("{expression: '[type(optional.none()), type([]), int]'}")
   @TestParameters("{expression: '[type(optional.none()), int, type([])]'}")
-  public void listType_heterogeneousTypePermutations_resolvesToListDyn(String expression)
+  public void listType_heterogeneousTypePermutations_resolvesToListTypeDyn(String expression)
       throws Exception {
     assumeFalse(testMode.isParseOnly());
 
@@ -2004,7 +2004,7 @@ public class CelOptionalLibraryTest {
     CelAbstractSyntaxTree ast = compile(cel, expression);
     CelList list = ast.getExpr().listOrDefault();
 
-    assertThat(ast.getResultType()).isEqualTo(ListType.create(SimpleType.DYN));
+    assertThat(ast.getResultType()).isEqualTo(ListType.create(TypeType.create(SimpleType.DYN)));
     assertThat(
             list.elements().stream()
                 .map(elem -> ast.getType(elem.id()).map(CelType::kind))

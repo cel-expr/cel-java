@@ -35,6 +35,7 @@ java_library(
         "//common:proto_ast",
         "//common:source_location",
         "//common/ast",
+        "//common/ast:expr_factory",
         "//common/internal:env_visitor",
         "//common/internal:errors",
         "//common/resources/testdata/proto3:standalone_global_enum_java_proto",

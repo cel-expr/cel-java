@@ -39,6 +39,7 @@ import dev.cel.common.types.TypeType;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.stream.Collectors;
 import org.jspecify.annotations.Nullable;
 
@@ -219,51 +220,100 @@ public final class Types {
     return false;
   }
 
-  /** Returns the least upper bound of two types. */
-  public static CelType mostGeneral(CelType type1, CelType type2) {
-    if (type1.equals(type2)) {
-      return type1;
+  static @Nullable CelType join(Map<CelType, CelType> subs, CelType type1, CelType type2) {
+    CelType t1 = resolve(subs, type1);
+    CelType t2 = resolve(subs, type2);
+    if (t1.equals(t2)) {
+      return t1;
     }
-    if (type1.kind().isError()) {
-      return type2;
+    if (t1.kind().isError()) {
+      return t2;
     }
-    if (type2.kind().isError()) {
-      return type1;
+    if (t2.kind().isError()) {
+      return t1;
     }
-    if (isDyn(type1) || isDyn(type2)) {
+    if (isTypeParam(t2)) {
+      if (notReferencedIn(subs, t2, t1)) {
+        subs.put(t2, t1);
+        return t1;
+      }
+      return null;
+    }
+    if (isTypeParam(t1)) {
+      if (notReferencedIn(subs, t1, t2)) {
+        subs.put(t1, t2);
+        return t2;
+      }
+      return null;
+    }
+    if (isDyn(t1) || isDyn(t2)) {
       return SimpleType.DYN;
     }
-    if (isTypeParam(type1)) {
-      return type1;
+    if (t1 instanceof NullableType) {
+      return t1.isAssignableFrom(t2) ? t1 : null;
     }
-    if (isTypeParam(type2)) {
-      return type2;
+    if (t2 instanceof NullableType) {
+      return t2.isAssignableFrom(t1) ? t2 : null;
     }
-    if (type1 instanceof NullableType) {
-      return joinNullable((NullableType) type1, type2);
+    // Legacy-nullable types accept null, but widen to dyn since they cannot hold null at runtime.
+    if (t1.kind() == CelKind.NULL_TYPE) {
+      return isAssignableFromNull(t2) ? SimpleType.DYN : null;
     }
-    if (type2 instanceof NullableType) {
-      return joinNullable((NullableType) type2, type1);
+    if (t2.kind() == CelKind.NULL_TYPE) {
+      return isAssignableFromNull(t1) ? SimpleType.DYN : null;
     }
-    if (type1.kind() != type2.kind()) {
-      return SimpleType.DYN;
+    if (t1.kind() != t2.kind()) {
+      return null;
     }
-    if (!type1.parameters().isEmpty()) {
-      if (!type1.name().equals(type2.name())
-          || type1.parameters().size() != type2.parameters().size()) {
-        return SimpleType.DYN;
-      }
-      ImmutableList.Builder<CelType> params =
-          ImmutableList.builderWithExpectedSize(type1.parameters().size());
-      for (int i = 0; i < type1.parameters().size(); i++) {
-        params.add(mostGeneral(type1.parameters().get(i), type2.parameters().get(i)));
-      }
-      ImmutableList<CelType> joinedParams = params.build();
-      if (type1 instanceof OptionalType || type2 instanceof OptionalType) {
-        return OptionalType.create(joinedParams.get(0));
-      }
-      return type1.withParameters(joinedParams);
+    switch (t1.kind()) {
+      case TYPE:
+        return joinTypeTypes(subs, t1, t2);
+      case OPAQUE:
+      case LIST:
+      case MAP:
+        {
+          if (!t1.name().equals(t2.name()) || t1.parameters().size() != t2.parameters().size()) {
+            return null;
+          }
+          ImmutableList.Builder<CelType> params =
+              ImmutableList.builderWithExpectedSize(t1.parameters().size());
+          for (int i = 0; i < t1.parameters().size(); i++) {
+            CelType param = join(subs, t1.parameters().get(i), t2.parameters().get(i));
+            if (param == null) {
+              return null;
+            }
+            params.add(param);
+          }
+          ImmutableList<CelType> joinedParams = params.build();
+          return t1 instanceof OptionalType || t2 instanceof OptionalType
+              ? OptionalType.create(joinedParams.get(0))
+              : t1.withParameters(joinedParams);
+        }
+      default:
+        return joinByAssignability(t1, t2);
     }
+  }
+
+  private static @Nullable CelType joinTypeTypes(
+      Map<CelType, CelType> subs, CelType t1, CelType t2) {
+    if (!(t1 instanceof TypeType) || !(t2 instanceof TypeType)) {
+      return joinByAssignability(t1, t2);
+    }
+    CelType inner1 = resolve(subs, ((TypeType) t1).type());
+    CelType inner2 = resolve(subs, ((TypeType) t2).type());
+    if (inner1.kind() == CelKind.DYN || inner2.kind() == CelKind.DYN) {
+      return TypeType.create(SimpleType.DYN);
+    }
+    Map<CelType, CelType> scratch = new HashMap<>(subs);
+    CelType joinedParam = join(scratch, inner1, inner2);
+    if (joinedParam == null) {
+      return TypeType.create(SimpleType.DYN);
+    }
+    subs.putAll(scratch);
+    return TypeType.create(joinedParam);
+  }
+
+  private static @Nullable CelType joinByAssignability(CelType type1, CelType type2) {
     boolean t1FromT2 = type1.isAssignableFrom(type2);
     boolean t2FromT1 = type2.isAssignableFrom(type1);
     if (t1FromT2 && t2FromT1) {
@@ -277,11 +327,14 @@ public final class Types {
     if (t2FromT1) {
       return type2;
     }
-    return SimpleType.DYN;
+    return null;
   }
 
-  private static CelType joinNullable(NullableType nullable, CelType other) {
-    return nullable.isAssignableFrom(other) ? nullable : SimpleType.DYN;
+  private static CelType resolve(Map<CelType, CelType> subs, CelType type) {
+    while (subs.containsKey(type)) {
+      type = subs.get(type);
+    }
+    return type;
   }
 
   /**
@@ -292,7 +345,7 @@ public final class Types {
   public static @Nullable Map<CelType, CelType> isAssignable(
       Map<CelType, CelType> subs, CelType type1, CelType type2) {
     Map<CelType, CelType> subsCopy = new HashMap<>(subs);
-    if (internalIsAssignable(subsCopy, type1, type2)) {
+    if (internalIsAssignable(subsCopy, subs.keySet(), type1, type2)) {
       return subsCopy;
     }
     return null;
@@ -308,7 +361,7 @@ public final class Types {
   @Deprecated
   public static @Nullable Map<Type, Type> isAssignable(
       Map<Type, Type> subs, Type type1, Type type2) {
-    HashMap<CelType, CelType> subsCopy =
+    Map<CelType, CelType> celSubs =
         subs.entrySet().stream()
             .collect(
                 Collectors.toMap(
@@ -317,9 +370,11 @@ public final class Types {
                     (prev, next) -> next,
                     HashMap::new));
 
-    if (internalIsAssignable(
-        subsCopy, CelProtoTypes.typeToCelType(type1), CelProtoTypes.typeToCelType(type2))) {
-      return subsCopy.entrySet().stream()
+    Map<CelType, CelType> result =
+        isAssignable(
+            celSubs, CelProtoTypes.typeToCelType(type1), CelProtoTypes.typeToCelType(type2));
+    if (result != null) {
+      return result.entrySet().stream()
           .collect(
               Collectors.toMap(
                   k -> CelProtoTypes.celTypeToType(k.getKey()),
@@ -337,14 +392,14 @@ public final class Types {
   public static @Nullable Map<CelType, CelType> isAssignable(
       Map<CelType, CelType> subs, List<CelType> list1, List<CelType> list2) {
     Map<CelType, CelType> subsCopy = new HashMap<>(subs);
-    if (internalIsAssignable(subsCopy, list1, list2)) {
+    if (internalIsAssignable(subsCopy, subs.keySet(), list1, list2)) {
       return subsCopy;
     }
     return null;
   }
 
   private static boolean internalIsAssignable(
-      Map<CelType, CelType> subs, CelType type1, CelType type2) {
+      Map<CelType, CelType> subs, Set<CelType> preboundParams, CelType type1, CelType type2) {
     // A type is always assignable to itself.
     // Early terminate the call to avoid cases of infinite recursion.
     if (type1.equals(type2)) {
@@ -353,18 +408,15 @@ public final class Types {
     // Process type parameters.
     if (isTypeParam(type2)) {
       if (subs.containsKey(type2)) {
-        CelType t2Sub = subs.get(type2);
-        if (isDyn(type1)) {
-          subs.put(type2, mostGeneral(type1, t2Sub));
-          return true;
+        if (preboundParams.contains(type2)) {
+          return internalIsAssignable(subs, preboundParams, type1, subs.get(type2));
         }
-        // Continue regular process with the assignment for type2.
-        if (!internalIsAssignable(subs, type1, t2Sub)) {
+        CelType joined = join(subs, type1, subs.get(type2));
+        if (joined == null) {
           return false;
         }
-        CelType t2New = mostGeneral(type1, t2Sub);
-        if (notReferencedIn(subs, type2, t2New)) {
-          subs.put(type2, t2New);
+        if (notReferencedIn(subs, type2, joined)) {
+          subs.put(type2, joined);
         }
         return true;
       }
@@ -375,16 +427,7 @@ public final class Types {
     }
     if (isTypeParam(type1)) {
       if (subs.containsKey(type1)) {
-        CelType t1Sub = subs.get(type1);
-        // Continue regular process with the assignment for type1.
-        if (!internalIsAssignable(subs, t1Sub, type2)) {
-          return false;
-        }
-        CelType t1New = mostGeneral(t1Sub, type2);
-        if (notReferencedIn(subs, type1, t1New)) {
-          subs.put(type1, t1New);
-        }
-        return true;
+        return internalIsAssignable(subs, preboundParams, subs.get(type1), type2);
       }
       if (notReferencedIn(subs, type1, type2)) {
         subs.put(type1, type2);
@@ -393,7 +436,7 @@ public final class Types {
     }
     // Next check for wildcard types.
     if (isDyn(type1)) {
-      bindTypeParamsToDyn(subs, type2);
+      bindTypeParamsToDyn(subs, preboundParams, type2);
       return true;
     }
     if (isDyn(type2) || type1.kind().isError() || type2.kind().isError()) {
@@ -419,53 +462,50 @@ public final class Types {
         }
         TypeType fromType = (TypeType) type1;
         TypeType toType = (TypeType) type2;
-        // If either type contains a type parameter (e.g., type(T) in foo(data, type(T)) -> T),
-        // delegate to inner type unification to bind or validate type parameter substitutions.
-        // Returns true if the inner types structurally match, unify with an unbound type param,
-        // or conform to an existing binding in 'subs'. Returns false on structural/kind mismatches
-        // (e.g., int vs list(T)), occurs-check cycles, or conflicting type param bindings.
-
         if (hasTypeParam(fromType.type()) || hasTypeParam(toType.type())) {
-          return internalIsAssignable(subs, fromType.type(), toType.type());
+          return internalIsAssignable(subs, preboundParams, fromType.type(), toType.type());
         }
-        // Concrete types are coassignable in CEL (e.g., type(1) == type("a"), type([1]) == list).
         return true;
       case OPAQUE:
       case LIST:
       case MAP:
-        return internalIsCandidateAssignableToTarget(subs, type1, type2);
+        return internalIsCandidateAssignableToTarget(subs, preboundParams, type1, type2);
       default:
         return type2.isAssignableFrom(type1);
     }
   }
 
   private static boolean internalIsAssignable(
-      Map<CelType, CelType> subs, List<CelType> list1, List<CelType> list2) {
+      Map<CelType, CelType> subs,
+      Set<CelType> preboundParams,
+      List<CelType> list1,
+      List<CelType> list2) {
     if (list1.size() != list2.size()) {
       return false;
     }
     int i = 0;
     for (CelType type : list1) {
-      if (!internalIsAssignable(subs, type, list2.get(i++))) {
+      if (!internalIsAssignable(subs, preboundParams, type, list2.get(i++))) {
         return false;
       }
     }
     return true;
   }
 
-  private static void bindTypeParamsToDyn(Map<CelType, CelType> subs, CelType type) {
-    if (isTypeParam(type)) {
+  private static void bindTypeParamsToDyn(
+      Map<CelType, CelType> subs, Set<CelType> preboundParams, CelType type) {
+    if (isTypeParam(type) && !preboundParams.contains(type)) {
       subs.put(type, SimpleType.DYN);
     }
     for (CelType param : type.parameters()) {
-      bindTypeParamsToDyn(subs, param);
+      bindTypeParamsToDyn(subs, preboundParams, param);
     }
   }
 
   private static boolean internalIsCandidateAssignableToTarget(
-      Map<CelType, CelType> subs, CelType candidate, CelType target) {
+      Map<CelType, CelType> subs, Set<CelType> preboundParams, CelType candidate, CelType target) {
     return candidate.name().equals(target.name())
-        && internalIsAssignable(subs, candidate.parameters(), target.parameters());
+        && internalIsAssignable(subs, preboundParams, candidate.parameters(), target.parameters());
   }
 
   private static boolean isAssignableFromNull(CelType targetType) {

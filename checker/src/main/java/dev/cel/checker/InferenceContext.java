@@ -22,6 +22,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import org.jspecify.annotations.Nullable;
 
 /**
  * An object holding a context for type inference.
@@ -84,6 +85,16 @@ public class InferenceContext {
     } else {
       return false;
     }
+  }
+
+  /** Joins two types under refinement of the type substitution, or returns null on failure. */
+  @Nullable CelType join(CelType type1, CelType type2) {
+    Map<CelType, CelType> subsCopy = new HashMap<>(substitution);
+    CelType joined = Types.join(subsCopy, type1, type2);
+    if (joined != null) {
+      substitution = subsCopy;
+    }
+    return joined;
   }
 
   /** Specializes the given type using the substitution of this context. */

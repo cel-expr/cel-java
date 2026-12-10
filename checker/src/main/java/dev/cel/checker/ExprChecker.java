@@ -617,15 +617,13 @@ public final class ExprChecker {
       if (inferenceContext.isAssignable(argTypes, candArgTypes)) {
         // Collect overload id.
         refBuilder.addOverloadIds(overload.overloadId());
+        CelType fnResultType = inferenceContext.specialize(overloadType.parameters().get(0));
         if (resultType == null) {
-          // First matching overload, determines result type.
-          resultType = inferenceContext.specialize(overloadType.parameters().get(0));
+          resultType = fnResultType;
           firstCandString = candString;
         } else {
-          // More than one matching overload in non-strict mode, narrow result type to DYN unless
-          // the overload type matches the previous result type.
-          CelType fnResultType = inferenceContext.specialize(overloadType).parameters().get(0);
-          if (!Types.isDyn(resultType) && !resultType.equals(fnResultType)) {
+          resultType = inferenceContext.specialize(resultType);
+          if (!resultType.equals(fnResultType)) {
             // TODO: Consider joining result types of successful candidates when the
             // types are assignable, but not the same. Note, type assignability checks here seem to
             // mutate the type substitutions list in unexpected ways that result in errant results.
@@ -922,23 +920,32 @@ public final class ExprChecker {
     if (previousType == null) {
       return type;
     }
-    if (homogeneousLiterals) {
-      assertIsAssignable(exprId, position, type, previousType);
-    } else if (!Types.isDyn(previousType) && !inferenceContext.isAssignable(previousType, type)) {
-      return SimpleType.DYN;
+    previousType = inferenceContext.specialize(previousType);
+    CelType joined = inferenceContext.join(previousType, type);
+    if (joined != null) {
+      return joined;
     }
-    return inferenceContext.specialize(Types.mostGeneral(previousType, type));
+    if (homogeneousLiterals) {
+      reportTypeMismatch(exprId, position, type, previousType);
+    }
+    return SimpleType.DYN;
   }
 
   private void assertIsAssignable(long exprId, int position, CelType actual, CelType expected) {
-    if (!inferenceContext.isAssignable(inferenceContext.specialize(actual), expected)) {
-      env.reportError(
-          exprId,
-          position,
-          "expected type '%s' but found '%s'",
-          CelTypes.format(expected),
-          CelTypes.format(actual));
+    actual = inferenceContext.specialize(actual);
+    expected = inferenceContext.specialize(expected);
+    if (!inferenceContext.isAssignable(actual, expected)) {
+      reportTypeMismatch(exprId, position, actual, expected);
     }
+  }
+
+  private void reportTypeMismatch(long exprId, int position, CelType actual, CelType expected) {
+    env.reportError(
+        exprId,
+        position,
+        "expected type '%s' but found '%s'",
+        CelTypes.format(expected),
+        CelTypes.format(actual));
   }
 
   private CelType unwrapOptional(CelType type) {
