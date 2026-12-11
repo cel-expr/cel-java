@@ -66,6 +66,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.IntFunction;
 import org.jspecify.annotations.Nullable;
 
 /**
@@ -428,14 +429,13 @@ public final class ExprChecker {
   }
 
   private void visit(CelMutableExpr expr, CelMutableMap map) {
-    CelType mapKeyType = null;
-    CelType mapValueType = null;
-    List<CelMutableMap.Entry> entriesList = map.entries();
-    for (CelMutableMap.Entry entry : entriesList) {
+    List<CelMutableMap.Entry> entries = map.entries();
+    List<CelType> keyTypes = new ArrayList<>();
+    List<CelType> valueTypes = new ArrayList<>();
+    for (CelMutableMap.Entry entry : entries) {
       CelMutableExpr key = entry.key();
       visit(key);
-
-      mapKeyType = joinTypes(key.id(), getPosition(key), mapKeyType, env.getType(key));
+      keyTypes.add(env.getType(key));
 
       CelMutableExpr value = entry.value();
       visit(value);
@@ -450,19 +450,18 @@ public final class ExprChecker {
         }
       }
 
-      mapValueType = joinTypes(value.id(), getPosition(value), mapValueType, valueType);
+      valueTypes.add(valueType);
     }
-    if (mapKeyType == null) {
-      // If the map is empty, assign free type variables to key and value type.
-      mapKeyType = inferenceContext.newTypeVar("key");
-      mapValueType = inferenceContext.newTypeVar("value");
-    }
-    env.setType(expr, MapType.create(mapKeyType, mapValueType));
+    env.setType(
+        expr,
+        MapType.create(
+            joinTypes("key", i -> entries.get(i).key(), keyTypes),
+            joinTypes("value", i -> entries.get(i).value(), valueTypes)));
   }
 
   private void visit(CelMutableExpr expr, CelMutableList list) {
-    CelType elemsType = null;
     List<CelMutableExpr> elementsList = list.elements();
+    List<CelType> elemTypes = new ArrayList<>();
     HashSet<Integer> optionalIndices = new HashSet<>(list.optionalIndices());
     for (int i = 0; i < elementsList.size(); i++) {
       CelMutableExpr elem = elementsList.get(i);
@@ -477,13 +476,9 @@ public final class ExprChecker {
         }
       }
 
-      elemsType = joinTypes(elem.id(), getPosition(elem), elemsType, elemType);
+      elemTypes.add(elemType);
     }
-    if (elemsType == null) {
-      // If the list is empty, assign free type var to elem type.
-      elemsType = inferenceContext.newTypeVar("elem");
-    }
-    env.setType(expr, ListType.create(elemsType));
+    env.setType(expr, ListType.create(joinTypes("elem", elementsList::get, elemTypes)));
   }
 
   private void visit(CelMutableExpr expr, CelMutableComprehension compre) {
@@ -913,22 +908,25 @@ public final class ExprChecker {
     return Optional.absent();
   }
 
-  /** Checks compatibility of joined types, and returns the most general common type. */
   private CelType joinTypes(
-      long exprId, int position, @Nullable CelType previousType, CelType type) {
-    type = inferenceContext.specialize(type);
-    if (previousType == null) {
-      return type;
+      String typeVarPrefix, IntFunction<CelMutableExpr> exprAt, List<CelType> types) {
+    if (types.isEmpty()) {
+      return inferenceContext.newTypeVar(typeVarPrefix);
     }
-    previousType = inferenceContext.specialize(previousType);
-    CelType joined = inferenceContext.join(previousType, type);
-    if (joined != null) {
-      return joined;
-    }
-    if (homogeneousLiterals) {
-      reportTypeMismatch(exprId, position, type, previousType);
-    }
-    return SimpleType.DYN;
+    return inferenceContext
+        .join(
+            types,
+            (precedingJoin, mismatchIndex) -> {
+              if (homogeneousLiterals) {
+                CelMutableExpr expr = exprAt.apply(mismatchIndex);
+                reportTypeMismatch(
+                    expr.id(),
+                    getPosition(expr),
+                    inferenceContext.specialize(types.get(mismatchIndex)),
+                    precedingJoin);
+              }
+            })
+        .orElse(SimpleType.DYN);
   }
 
   private void assertIsAssignable(long exprId, int position, CelType actual, CelType expected) {

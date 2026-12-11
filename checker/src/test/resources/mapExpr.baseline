@@ -31,7 +31,7 @@ declare x {
   value cel.expr.conformance.proto3.TestAllTypes
 }
 =====>
-ERROR: test_location:1:33: found no matching overload for '@in' applied to '(list(%elem0), %elem0)' (candidates: (%A7, list(%A7)),(%A8, map(%A8, %B9)))
+ERROR: test_location:1:33: found no matching overload for '@in' applied to '(list(%A4), %A4)' (candidates: (%A7, list(%A7)),(%A8, map(%A8, %B9)))
  | [].map(x, [].map(y, x in y && y in x))
  | ................................^
 

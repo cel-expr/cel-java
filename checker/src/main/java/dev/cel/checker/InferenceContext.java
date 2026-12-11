@@ -15,14 +15,17 @@
 package dev.cel.checker;
 
 import com.google.errorprone.annotations.CanIgnoreReturnValue;
+import com.google.errorprone.annotations.Immutable;
 import dev.cel.common.annotations.Internal;
+import dev.cel.common.types.CelKind;
 import dev.cel.common.types.CelType;
 import dev.cel.common.types.TypeParamType;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import org.jspecify.annotations.Nullable;
+import java.util.Optional;
+import java.util.function.ObjIntConsumer;
 
 /**
  * An object holding a context for type inference.
@@ -34,6 +37,9 @@ import org.jspecify.annotations.Nullable;
  */
 @Internal
 public class InferenceContext {
+
+  // Identity-distinct scratch type param for joins; it cannot equal any TypeParamType.
+  private static final CelType JOIN_VAR = new JoinVar();
 
   private Map<CelType, CelType> substitution = new HashMap<>();
   private int freeTypeVarCounter;
@@ -87,14 +93,43 @@ public class InferenceContext {
     }
   }
 
-  /** Joins two types under refinement of the type substitution, or returns null on failure. */
-  @Nullable CelType join(CelType type1, CelType type2) {
-    Map<CelType, CelType> subsCopy = new HashMap<>(substitution);
-    CelType joined = Types.join(subsCopy, type1, type2);
-    if (joined != null) {
-      substitution = subsCopy;
+  /** Joins non-empty {@code types}, or reports the preceding join and mismatch index. */
+  Optional<CelType> join(List<CelType> types, ObjIntConsumer<CelType> onMismatch) {
+    Map<CelType, CelType> tentative = new HashMap<>(substitution);
+    int unified = unify(tentative, types);
+    if (unified < types.size()) {
+      Map<CelType, CelType> preceding = new HashMap<>(substitution);
+      unify(preceding, types.subList(0, unified));
+      onMismatch.accept(eliminateJoinVar(preceding, types.get(0)), unified);
+      return Optional.empty();
     }
-    return joined;
+    CelType joined = eliminateJoinVar(tentative, types.get(0));
+    substitution = tentative;
+    return Optional.of(joined);
+  }
+
+  @CanIgnoreReturnValue
+  private int unify(Map<CelType, CelType> subs, List<CelType> types) {
+    int unified = 0;
+    while (unified < types.size()
+        && Types.internalIsAssignable(subs, substitution.keySet(), types.get(unified), JOIN_VAR)) {
+      unified++;
+    }
+    return unified;
+  }
+
+  private CelType eliminateJoinVar(Map<CelType, CelType> subs, CelType firstType) {
+    CelType joined = subs.remove(JOIN_VAR);
+    if (joined == null) {
+      joined = specialize(firstType);
+      subs.remove(joined);
+    }
+    for (Map.Entry<CelType, CelType> entry : subs.entrySet()) {
+      if (entry.getValue().equals(JOIN_VAR)) {
+        entry.setValue(joined);
+      }
+    }
+    return Types.substitute(subs, joined, /* typeParamToDyn= */ false);
   }
 
   /** Specializes the given type using the substitution of this context. */
@@ -117,5 +152,18 @@ public class InferenceContext {
    */
   public CelType finalize(CelType type) {
     return Types.substitute(substitution, type, true);
+  }
+
+  @Immutable
+  private static final class JoinVar extends CelType {
+    @Override
+    public CelKind kind() {
+      return CelKind.TYPE_PARAM;
+    }
+
+    @Override
+    public String name() {
+      throw new AssertionError();
+    }
   }
 }

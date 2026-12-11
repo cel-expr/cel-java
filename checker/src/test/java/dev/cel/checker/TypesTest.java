@@ -15,6 +15,7 @@
 package dev.cel.checker;
 
 import static com.google.common.truth.Truth.assertThat;
+import static java.util.Collections.nCopies;
 import static org.junit.Assert.assertThrows;
 
 import dev.cel.expr.Type;
@@ -29,6 +30,7 @@ import com.google.testing.junit.testparameterinjector.TestParameterInjector;
 import dev.cel.common.CelAbstractSyntaxTree;
 import dev.cel.common.CelContainer;
 import dev.cel.common.CelFunctionDecl;
+import dev.cel.common.CelIssue;
 import dev.cel.common.CelOptions;
 import dev.cel.common.CelOverloadDecl;
 import dev.cel.common.CelSource;
@@ -58,6 +60,7 @@ import dev.cel.parser.CelStandardMacro;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.FutureTask;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 
@@ -874,7 +877,111 @@ public class TypesTest {
     BOUND_ARG_UPCAST_TO_DYN_PRESERVES_TYPE(
         "[].map(x, takes_int_and_dyn(x, x) ? x : x)", ListType.create(SimpleType.INT)),
     LIST_JOIN_PROPAGATES_TYPE_PARAM_BINDING(
-        "[].map(x, [x, 1].size() > 0 ? x : x)", ListType.create(SimpleType.INT));
+        "[].map(x, [x, 1].size() > 0 ? x : x)", ListType.create(SimpleType.INT)),
+    LIST_FREE_PARAMS_JOIN_FIRST_BOUND(
+        "[].map(x, [].map(y, ([x, y].size() > 0 && x == 1) ? y : y))",
+        ListType.create(ListType.create(SimpleType.INT))),
+    LIST_FREE_PARAMS_JOIN_LAST_BOUND(
+        "[].map(x, [].map(y, ([x, y].size() > 0 && y == 1) ? x : x))",
+        ListType.create(ListType.create(SimpleType.INT))),
+    LIST_USER_JOIN_NAMED_PARAM_BINDS(
+        "[join_param, 1].size() > 0 ? join_param : join_param", SimpleType.INT),
+    NESTED_LIST_USER_JOIN_NAMED_PARAM(
+        "[[join_param]]", ListType.create(ListType.create(SimpleType.DYN))),
+    USER_JOIN_NAMED_PARAM_BINDING_NOT_LEAKED(
+        "join_param == [1] ? [2, 3] : [4]", ListType.create(SimpleType.INT)),
+    LIST_FREE_PARAM_FIRST_ROLLBACK(
+        "[].map(x, ([x, 1, 'a'].size() > 0 && x == 'ok') ? x : x)",
+        ListType.create(SimpleType.STRING)),
+    LIST_FREE_PARAM_LAST_ROLLBACK(
+        "[].map(x, ([1, 'a', x].size() > 0 && x == 'ok') ? x : x)",
+        ListType.create(SimpleType.STRING)),
+    LIST_VISITS_ALL_ELEMENTS_BEFORE_JOIN(
+        "[].map(x, [x, 1, x == 'a'])", ListType.create(ListType.create(SimpleType.DYN))),
+    LIST_NESTED_MAP_ROLLBACK(
+        "[].map(x, ([{x: 1}, {1: 2}, 'bad'].size() > 0 && x == 'ok') ? x : x)",
+        ListType.create(SimpleType.STRING)),
+    MAP_KEY_ROLLBACK(
+        "[].map(x, ({x: 1, 1: 2, 'a': 3}.size() > 0 && x == 'ok') ? x : x)",
+        ListType.create(SimpleType.STRING)),
+    MAP_VALUE_ROLLBACK(
+        "[].map(x, ({1: x, 2: 1, 3: 'a'}.size() > 0 && x == 'ok') ? x : x)",
+        ListType.create(SimpleType.STRING)),
+    LIST_PREBOUND_FREE_PARAM_WIDENS(
+        "[].map(x, [x, (x == 1 ? msg.single_int64_wrapper : msg.single_int64_wrapper)])",
+        ListType.create(ListType.create(NULLABLE_INT))),
+    LIST_OCCURS_CHECK_ROLLBACK(
+        "[].map(x, ([x, [x]].size() > 0 && x == 1) ? x : x)", ListType.create(SimpleType.INT)),
+    LIST_OCCURS_CHECK_ROLLBACK_REVERSE(
+        "[].map(x, ([[x], x].size() > 0 && x == 1) ? x : x)", ListType.create(SimpleType.INT)),
+    LIST_FREE_PARAM_WIDENS_TO_WRAPPER(
+        "[].map(x, ([x, 1, msg.single_int64_wrapper].size() > 0 && x == null) ? x : x)",
+        ListType.create(NULLABLE_INT)),
+    LIST_FREE_PARAM_WIDENS_TO_DYN(
+        "[].map(x, ([x, 1, dyn_var].size() > 0 && x == 'a') ? x : x)",
+        ListType.create(SimpleType.DYN)),
+    LIST_FREE_PARAM_TYPE_DECAY(
+        "[].map(x, [x, type(1), type('a')].size() > 0 ? x : x)",
+        ListType.create(TypeType.create(SimpleType.DYN))),
+    LIST_CONCAT_FREE_PARAM_DYN(
+        "[[]].map(xs, ((xs + dyn_var).size() > 0 && xs == [1]) ? xs : xs)",
+        ListType.create(ListType.create(SimpleType.DYN))),
+    LIST_CONCAT_DYN_FREE_PARAM(
+        "[[]].map(xs, ((dyn_var + xs).size() > 0 && xs == [1]) ? xs : xs)",
+        ListType.create(ListType.create(SimpleType.DYN))),
+    OPTIONAL_OR_FREE_PARAM_DYN(
+        "[optional.none()].map(o, (o.or(dyn_var).hasValue() && o == optional.of(1)) ? o : o)",
+        ListType.create(OptionalType.create(SimpleType.DYN))),
+    OPTIONAL_OR_DYN_FREE_PARAM(
+        "[optional.none()].map(o, (dyn_var.or(o).hasValue() && o == optional.of(1)) ? o : o)",
+        ListType.create(OptionalType.create(SimpleType.DYN))),
+    NARY_FREE_PARAM_WIDENS_TO_WRAPPER(
+        "[].map(x, (pick_first(x, 1, msg.single_int64_wrapper) == null && x == null) ? x : x)",
+        ListType.create(NULLABLE_INT)),
+    NARY_FREE_PARAM_WIDENS_TO_DYN(
+        "[].map(x, (pick_first(x, 1, dyn_var) == 1 && x == 'a') ? x : x)",
+        ListType.create(SimpleType.DYN)),
+    NARY_REPEATED_FREE_PARAM(
+        "[].map(x, (pick_first(x, x, 1) == 1) ? x : x)", ListType.create(SimpleType.INT)),
+    ALIASED_TYPE_PARAMS_WIDEN_TOGETHER(
+        "[].map(x, (pick_abab(x, x, 1, msg.single_int64_wrapper) == null && x == null) ? x : x)",
+        ListType.create(NULLABLE_INT)),
+    ALIASED_TYPE_PARAMS_WIDEN_TOGETHER_REVERSE(
+        "[].map(x, (pick_abba(x, x, 1, msg.single_int64_wrapper) == null && x == null) ? x : x)",
+        ListType.create(NULLABLE_INT)),
+    INCREASINGLY_NESTED_LISTS(
+        "[[], [[]], [[[]]], [[[[]]]]]",
+        ListType.create(
+            ListType.create(ListType.create(ListType.create(ListType.create(SimpleType.DYN)))))),
+    PARAMETERLESS_TYPE_JOIN_LEAVES_FREE_PARAM(
+        "[].map(x, ([unspecified_type, type(x)].size() > 0 && x == 1) ? x : x)",
+        ListType.create(SimpleType.INT)),
+    PARAMETERLESS_TYPE_ASSIGNABLE_TO_TYPE_PARAM(
+        "first_elem_type('data', unspecified_type)", SimpleType.DYN),
+    PARAMETERLESS_TYPE_NESTED_JOIN(
+        "[].map(x, ([type(unspecified_type), type(type(x))].size() > 0 && x == 1) ? x : x)",
+        ListType.create(SimpleType.INT)),
+    BOUND_FREE_PARAM_NOT_WIDENED_BY_LATER_ARG(
+        "[].map(x, (x ? x : dyn_var) == 1 ? x : x)", ListType.create(SimpleType.BOOL)),
+    LIST_MIDDLE_FREE_PARAM_WIDENS_TO_WRAPPER(
+        "[].map(x, ([1, x, msg.single_int64_wrapper].size() > 0 && x == null) ? x : x)",
+        ListType.create(NULLABLE_INT)),
+    LIST_MIDDLE_FREE_PARAM_WIDENS_TO_DYN(
+        "[].map(x, ([1, x, dyn_var].size() > 0 && x == 'a') ? x : x)",
+        ListType.create(SimpleType.DYN)),
+    LIST_MIDDLE_FREE_PARAM_TYPE_DECAY(
+        "[].map(x, [type(1), x, type('a')].size() > 0 ? x : x)",
+        ListType.create(TypeType.create(SimpleType.DYN))),
+    NARY_MIDDLE_FREE_PARAM_WIDENS_TO_WRAPPER(
+        "[].map(x, (pick_first(1, x, msg.single_int64_wrapper) == null && x == null) ? x : x)",
+        ListType.create(NULLABLE_INT)),
+    SELF_REFERENCING_ALIAS_WIDENS(
+        "[].map(x, [{dyn_var: 1}, x, {x: msg.single_int64_wrapper}])",
+        ListType.create(ListType.create(MapType.create(SimpleType.DYN, NULLABLE_INT)))),
+    PARAMETERLESS_TYPE_LIST(
+        "[unspecified_type, unspecified_type]", ListType.create(TypeType.create(SimpleType.DYN))),
+    PARAMETERLESS_TYPE_TERNARY(
+        "b ? unspecified_type : unspecified_type", TypeType.create(SimpleType.DYN));
 
     private final String expression;
     private final CelType expectedType;
@@ -909,6 +1016,76 @@ public class TypesTest {
   }
 
   @Test
+  public void compiler_longTypeParamAliasChain_doesNotOverflowStack() throws Exception {
+    String expression = "[].map(x, [" + String.join(", ", nCopies(1000, "type(x)")) + "])";
+    CelAbstractSyntaxTree parsed = CEL_COMPILER.parse(expression).getAst();
+    FutureTask<CelAbstractSyntaxTree> check =
+        new FutureTask<>(() -> CEL_COMPILER.check(parsed).getAst());
+    Thread thread =
+        new Thread(/* group= */ null, check, "small-stack", /* stackSize= */ 256 * 1024);
+
+    thread.start();
+    thread.join();
+    CelAbstractSyntaxTree ast = check.get();
+
+    assertThat(ast.getResultType())
+        .isEqualTo(ListType.create(ListType.create(TypeType.create(SimpleType.DYN))));
+  }
+
+  @Test
+  public void compiler_errorJoinedWithSelfReferencingAlias_doesNotGrowExponentially(
+      @TestParameter({
+            "[].map(x, [{u: u}, x, %s])",
+            "[].map(x, [x, {u: u}, %s])",
+            "[].map(y, [].map(x, [{y: y}, (y == u ? x : x), %s]))",
+            "[].map(y, [].map(x, [x, {y: y}, (y == u ? x : x), %s]))"
+          })
+          String expressionTemplate) {
+    String expression = String.format(expressionTemplate, String.join(", ", nCopies(32, "{x: x}")));
+
+    CelValidationException thrown =
+        assertThrows(CelValidationException.class, () -> CEL_COMPILER.compile(expression).getAst());
+
+    assertThat(thrown).hasMessageThat().contains("undeclared reference to 'u'");
+  }
+
+  @Test
+  public void compiler_errorContainer_widensSiblingsWithoutSpuriousErrors(
+      @TestParameter({
+            "(b ? {u: 1} : {u: dyn_var}) == {1: 'a'}",
+            "(b ? {u: dyn_var} : {u: 1}) == {1: 'a'}",
+            "[{u: 1}, {u: msg.single_int64_wrapper}, {'a': null}]",
+            "[{u: msg.single_int64_wrapper}, {u: 1}, {'a': null}]",
+            "[].map(x, ([{u: type(1)}, {u: type('a')}, {u: type(x)}].size() > 0 && x == 'a')"
+                + " ? x : x)",
+            "(b ? {u: 1} : u) + 1",
+            "(b ? u : {u: 1}) + 1"
+          })
+          String expression) {
+    CelCompiler homogeneousCompiler = newHomogeneousCompiler();
+
+    CelValidationException thrown =
+        assertThrows(
+            CelValidationException.class, () -> homogeneousCompiler.compile(expression).getAst());
+
+    assertThat(thrown.getErrors().stream().map(CelIssue::getMessage).distinct())
+        .containsExactly("undeclared reference to 'u' (in container '')");
+  }
+
+  @Test
+  public void compiler_parameterlessProtoResultType_acceptsTypeValue() throws Exception {
+    CelCompiler compiler =
+        CEL_COMPILER
+            .toCompilerBuilder()
+            .setProtoResultType(CelProtoTypes.create(Type.getDefaultInstance()))
+            .build();
+
+    CelAbstractSyntaxTree ast = compiler.compile("type([])").getAst();
+
+    assertThat(ast.getResultType()).isEqualTo(TypeType.create(ListType.create(SimpleType.DYN)));
+  }
+
+  @Test
   public void compiler_dynUpcast_doesNotWidenBoundTypeParams(
       @TestParameter({
             "[[]].exists(xs, cel.expr.conformance.proto3.TestAllTypes{single_value: xs}"
@@ -938,7 +1115,11 @@ public class TypesTest {
             "b ? msg.single_int64_wrapper : 'a'",
             "b ? 'a' : msg.single_int64_wrapper",
             "b ? null : 1",
-            "b ? 1 : null"
+            "b ? 1 : null",
+            "[].exists(x, (x ? x : dyn_var) == 1 && x == 'bad')",
+            "[].exists(x, (x ? x : msg.single_bool_wrapper) == null && x == null)",
+            "[].map(x, [].map(y, ([x, y].size() > 0 && x == 1 && y == 'bad') ? x : x))",
+            "join_param == 1 && [1, 2].size() > 0 && join_param == 'bad'"
           })
           String expression) {
     CelValidationException thrown =
@@ -965,6 +1146,100 @@ public class TypesTest {
             CelValidationException.class,
             () -> homogeneousCompiler.compile("[].map(x, [x, (x == 1 ? 'bad' : 'bad')])").getAst());
 
+    assertThat(thrown).hasMessageThat().contains("expected type 'int' but found 'string'");
+  }
+
+  @Test
+  public void compiler_homogeneousLiterals_reportsFirstMismatchAgainstPrecedingJoin(
+      @TestParameter({
+            "[1, msg.single_int64_wrapper, 'a']",
+            "{1: 1, 2: msg.single_int64_wrapper, 3: 'a'}",
+            "{1: 1, msg.single_int64_wrapper: 2, 'a': 3}",
+            "[].map(x, [x, 1, msg.single_int64_wrapper, 'a'])"
+          })
+          String expression) {
+    CelCompiler homogeneousCompiler = newHomogeneousCompiler();
+
+    CelValidationException thrown =
+        assertThrows(
+            CelValidationException.class, () -> homogeneousCompiler.compile(expression).getAst());
+
+    assertThat(thrown).hasMessageThat().contains("expected type 'wrapper(int)' but found 'string'");
+  }
+
+  @Test
+  public void compiler_homogeneousLiterals_specializesActualTypeInError() {
+    CelCompiler homogeneousCompiler = newHomogeneousCompiler();
+
+    CelValidationException thrown =
+        assertThrows(
+            CelValidationException.class,
+            () ->
+                homogeneousCompiler.compile("[].map(x, ['a', (x == 1 ? 'b' : 'c'), x])").getAst());
+
+    assertThat(thrown).hasMessageThat().contains("expected type 'string' but found 'int'");
+  }
+
+  private enum JoinDiagnosticTestCase {
+    FREE_PARAMS_FIRST("[].map(x, [].map(y, [x, y] + 1))", "applied to '(list(%elem0), int)'"),
+    FREE_PARAMS_FIRST_REVERSE(
+        "[].map(x, [].map(y, [y, x] + 1))", "applied to '(list(%elem2), int)'"),
+    HOMOGENEOUS_FREE_PARAMS(
+        "[].map(x, [].map(y, [x, y, [x]]))", "expected type '%elem0' but found 'list(%elem0)'"),
+    HOMOGENEOUS_FREE_PARAMS_REVERSE(
+        "[].map(x, [].map(y, [y, x, [x]]))", "expected type '%elem2' but found 'list(%elem0)'"),
+    HOMOGENEOUS_PRE_ALIASED_FIRST(
+        "[].map(x, x == x ? [x, [x]] : [])", "expected type '%A2' but found 'list(%A2)'"),
+    HOMOGENEOUS_COMPOUND_PRECEDING_JOIN(
+        "[].map(x, [[x], (x == 1 ? 'bad' : 'bad')])",
+        "expected type 'list(int)' but found 'string'");
+
+    private final String expression;
+    private final String message;
+
+    JoinDiagnosticTestCase(String expression, String message) {
+      this.expression = expression;
+      this.message = message;
+    }
+  }
+
+  @Test
+  public void compiler_join_reportsDeterministicTypes(
+      @TestParameter JoinDiagnosticTestCase testCase) {
+    CelCompiler homogeneousCompiler = newHomogeneousCompiler();
+
+    CelValidationException thrown =
+        assertThrows(
+            CelValidationException.class,
+            () -> homogeneousCompiler.compile(testCase.expression).getAst());
+
+    assertThat(thrown).hasMessageThat().contains(testCase.message);
+  }
+
+  @Test
+  public void compiler_homogeneousLiterals_reportsPrecedingJoinWithoutRejectedBindings() {
+    CelCompiler homogeneousCompiler = newHomogeneousCompiler();
+
+    CelValidationException thrown =
+        assertThrows(
+            CelValidationException.class,
+            () -> homogeneousCompiler.compile("[].map(x, [{x: 1}, {'a': 'b'}])").getAst());
+
+    assertThat(thrown)
+        .hasMessageThat()
+        .containsMatch("expected type 'map\\(%\\w+, int\\)' but found 'map\\(string, string\\)'");
+  }
+
+  @Test
+  public void compiler_homogeneousLiterals_mismatchDoesNotLeakBindings() {
+    CelCompiler homogeneousCompiler = newHomogeneousCompiler();
+
+    CelValidationException thrown =
+        assertThrows(
+            CelValidationException.class,
+            () -> homogeneousCompiler.compile("[].map(x, {x: 'a', 1: 'b', 'c': x})").getAst());
+
+    assertThat(thrown.getErrors()).hasSize(1);
     assertThat(thrown).hasMessageThat().contains("expected type 'int' but found 'string'");
   }
 
@@ -1104,6 +1379,10 @@ public class TypesTest {
     IDENTICAL_ANY(SimpleType.ANY, SimpleType.ANY, Optional.of(SimpleType.ANY)),
     ERROR_RECOVERY(SimpleType.ERROR, SimpleType.INT, Optional.of(SimpleType.INT)),
     ERROR_AND_ANY(SimpleType.ERROR, SimpleType.ANY, Optional.of(SimpleType.ANY)),
+    ERROR_AND_CONTAINING_ERROR(
+        SimpleType.ERROR,
+        MapType.create(SimpleType.INT, SimpleType.ERROR),
+        Optional.of(SimpleType.ERROR)),
     DYN_WIDENS(SimpleType.DYN, SimpleType.INT, Optional.of(SimpleType.DYN)),
     ANY_WIDENS(SimpleType.ANY, SimpleType.INT, Optional.of(SimpleType.DYN)),
     ANY_AND_DYN(SimpleType.ANY, SimpleType.DYN, Optional.of(SimpleType.DYN)),
@@ -1238,6 +1517,7 @@ public class TypesTest {
 
   private static CelCompiler newCelCompiler() {
     TypeParamType typeParamT = TypeParamType.create("T");
+    TypeParamType typeParamU = TypeParamType.create("U");
     return CelCompilerFactory.standardCelCompilerBuilder()
         .setStandardMacros(CelStandardMacro.STANDARD_MACROS)
         .addLibraries(CelOptionalLibrary.INSTANCE)
@@ -1248,6 +1528,8 @@ public class TypesTest {
         .addVar("dyn_int_map", MapType.create(SimpleType.DYN, SimpleType.INT))
         .addVar("string_dyn_map", MapType.create(SimpleType.STRING, SimpleType.DYN))
         .addVar("msg", StructTypeReference.create(TestAllTypes.getDescriptor().getFullName()))
+        .addVar("join_param", TypeParamType.create("%join"))
+        .addVar("unspecified_type", CelProtoTypes.create(Type.getDefaultInstance()))
         .addFunctionDeclarations(
             CelFunctionDecl.newFunctionDeclaration(
                 "first_elem_type",
@@ -1262,6 +1544,18 @@ public class TypesTest {
                     "pick_first_overload",
                     typeParamT,
                     ImmutableList.of(typeParamT, typeParamT, typeParamT))),
+            CelFunctionDecl.newFunctionDeclaration(
+                "pick_abab",
+                CelOverloadDecl.newGlobalOverload(
+                    "pick_abab_overload",
+                    typeParamT,
+                    ImmutableList.of(typeParamT, typeParamU, typeParamT, typeParamU))),
+            CelFunctionDecl.newFunctionDeclaration(
+                "pick_abba",
+                CelOverloadDecl.newGlobalOverload(
+                    "pick_abba_overload",
+                    typeParamU,
+                    ImmutableList.of(typeParamT, typeParamU, typeParamU, typeParamT))),
             CelFunctionDecl.newFunctionDeclaration(
                 "takes_int_and_dyn",
                 CelOverloadDecl.newGlobalOverload(

@@ -220,6 +220,24 @@ public final class Types {
     return false;
   }
 
+  private static boolean hasError(Map<CelType, CelType> subs, CelType type) {
+    type = resolve(subs, type);
+    if (type.kind().isError()) {
+      return true;
+    }
+    for (CelType param : type.parameters()) {
+      if (hasError(subs, param)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * Returns the most general common type of {@code type1} and {@code type2}, binding free type
+   * parameters in {@code subs}, or null if they don't join. {@code subs} may be partially updated
+   * when null is returned.
+   */
   static @Nullable CelType join(Map<CelType, CelType> subs, CelType type1, CelType type2) {
     CelType t1 = resolve(subs, type1);
     CelType t2 = resolve(subs, type2);
@@ -227,10 +245,10 @@ public final class Types {
       return t1;
     }
     if (t1.kind().isError()) {
-      return t2;
+      return hasError(subs, t2) ? t1 : t2;
     }
     if (t2.kind().isError()) {
-      return t1;
+      return hasError(subs, t1) ? t2 : t1;
     }
     if (isTypeParam(t2)) {
       if (notReferencedIn(subs, t2, t1)) {
@@ -334,7 +352,13 @@ public final class Types {
     while (subs.containsKey(type)) {
       type = subs.get(type);
     }
-    return type;
+    return normalize(type);
+  }
+
+  private static CelType normalize(CelType type) {
+    return type instanceof TypeType && ((TypeType) type).type().kind() == CelKind.UNSPECIFIED
+        ? TypeType.create(SimpleType.DYN)
+        : type;
   }
 
   /**
@@ -398,39 +422,36 @@ public final class Types {
     return null;
   }
 
-  private static boolean internalIsAssignable(
+  static boolean internalIsAssignable(
       Map<CelType, CelType> subs, Set<CelType> preboundParams, CelType type1, CelType type2) {
+    type1 = resolve(subs, type1);
+    while (isTypeParam(type2)
+        && subs.containsKey(type2)
+        && (preboundParams.contains(type2) || isTypeParam(subs.get(type2)))) {
+      type2 = subs.get(type2);
+    }
+    type2 = normalize(type2);
     // A type is always assignable to itself.
     // Early terminate the call to avoid cases of infinite recursion.
     if (type1.equals(type2)) {
       return true;
     }
     // Process type parameters.
+    if (isTypeParam(type1) && notReferencedIn(subs, type1, type2)) {
+      subs.put(type1, type2);
+      return true;
+    }
     if (isTypeParam(type2)) {
       if (subs.containsKey(type2)) {
-        if (preboundParams.contains(type2)) {
-          return internalIsAssignable(subs, preboundParams, type1, subs.get(type2));
-        }
         CelType joined = join(subs, type1, subs.get(type2));
         if (joined == null) {
           return false;
         }
-        if (notReferencedIn(subs, type2, joined)) {
-          subs.put(type2, joined);
-        }
+        subs.put(type2, joined);
         return true;
       }
       if (notReferencedIn(subs, type2, type1)) {
         subs.put(type2, type1);
-        return true;
-      }
-    }
-    if (isTypeParam(type1)) {
-      if (subs.containsKey(type1)) {
-        return internalIsAssignable(subs, preboundParams, subs.get(type1), type2);
-      }
-      if (notReferencedIn(subs, type1, type2)) {
-        subs.put(type1, type2);
         return true;
       }
     }
@@ -600,6 +621,7 @@ public final class Types {
    */
   private static boolean notReferencedIn(
       Map<CelType, CelType> subs, CelType type, CelType withinType) {
+    withinType = resolve(subs, withinType);
     if (type.equals(withinType)) {
       return false;
     }
@@ -608,29 +630,12 @@ public final class Types {
       return notReferencedIn(subs, type, ((NullableType) withinType).targetType());
     }
 
-    switch (withinType.kind()) {
-      case TYPE_PARAM:
-        return !subs.containsKey(withinType) || notReferencedIn(subs, type, subs.get(withinType));
-      case OPAQUE:
-        for (CelType typeArg : withinType.parameters()) {
-          if (!notReferencedIn(subs, type, typeArg)) {
-            return false;
-          }
-        }
-        return true;
-      case LIST:
-        ListType listType = (ListType) withinType;
-        return notReferencedIn(subs, type, listType.elemType());
-      case MAP:
-        MapType mapType = (MapType) withinType;
-        return notReferencedIn(subs, type, mapType.keyType())
-            && notReferencedIn(subs, type, mapType.valueType());
-      case TYPE:
-        TypeType typeType = (TypeType) withinType;
-        return notReferencedIn(subs, type, typeType.type());
-      default:
-        return true;
+    for (CelType param : withinType.parameters()) {
+      if (!notReferencedIn(subs, type, param)) {
+        return false;
+      }
     }
+    return true;
   }
 
   /**
@@ -656,8 +661,8 @@ public final class Types {
    */
   public static CelType substitute(
       Map<CelType, CelType> subs, CelType type, boolean typeParamToDyn) {
-    if (subs.containsKey(type)) {
-      return substitute(subs, subs.get(type), typeParamToDyn);
+    while (subs.containsKey(type)) {
+      type = subs.get(type);
     }
     if (typeParamToDyn && isTypeParam(type)) {
       return SimpleType.DYN;
