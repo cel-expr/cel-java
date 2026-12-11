@@ -1104,9 +1104,9 @@ public class ExprCheckerTest extends CelBaselineTestCase {
         "at",
         memberOverload("vector_at_int", ImmutableList.of(abstractType, SimpleType.INT), typeParam));
 
-    // The parameterization of 'vector(dyn)' is erased at runtime and so is checked as a 'vector',
+    // The parameterization of 'vector(int)' is erased at runtime and so is checked as a 'vector',
     // but no further.
-    source = "type(vector([1])) == vector(dyn) && vector([1]).at(0) == 1";
+    source = "type(vector([1])) == vector(int) && vector([1]).at(0) == 1";
     runTest();
   }
 

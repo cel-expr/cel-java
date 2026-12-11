@@ -1,4 +1,4 @@
-Source: type(vector([1])) == vector(dyn) && vector([1]).at(0) == 1
+Source: type(vector([1])) == vector(int) && vector([1]).at(0) == 1
 declare vector {
   function vector_type (type(T)) -> type(vector(T))
   function vector_list (list(T)) -> vector(T)
@@ -17,8 +17,8 @@ _&&_(
       )~vector(int)^vector_list
     )~type(vector(int))^type,
     vector(
-      dyn~type(dyn)^dyn
-    )~type(vector(dyn))^vector_type
+      int~type(int)^int
+    )~type(vector(int))^vector_type
   )~bool^equals,
   _==_(
     vector(

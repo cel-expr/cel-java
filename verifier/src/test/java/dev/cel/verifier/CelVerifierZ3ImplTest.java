@@ -682,21 +682,20 @@ public final class CelVerifierZ3ImplTest {
 
   @Test
   @TestParameters({
-    "{exprA: 'a && (type(x) == dyn || type(x) != dyn)', exprB: 'a'}",
-    "{exprA: 'a', exprB: 'a && (type(x) == dyn || type(x) != dyn)'}",
+    "{exprA: 'a && zero(x) == zero(x)', exprB: 'a'}",
+    "{exprA: 'a', exprB: 'a && zero(x) == zero(x)'}",
   })
   public void verifyEquivalence_mixedApproximateAndExactUnknown_omitsUnknownOriginSource(
       String exprA, String exprB) throws Exception {
-    CelVerifier verifier = CelVerifierFactory.newVerifier(CEL).addUnknownIdentifier("a").build();
-    CelAbstractSyntaxTree astA = CEL.compile(exprA).getAst();
-    CelAbstractSyntaxTree astB = CEL.compile(exprB).getAst();
+    CelVerifier verifier =
+        CelVerifierFactory.newVerifier(ZERO_CEL).addUnknownIdentifier("a").build();
+    CelAbstractSyntaxTree astA = ZERO_CEL.compile(exprA).getAst();
+    CelAbstractSyntaxTree astB = ZERO_CEL.compile(exprB).getAst();
 
     CelVerificationResult result = verifier.verifyEquivalence(astA, astB);
 
     assertInconclusive(
-        result,
-        /* candidate= */ "a divergence",
-        /* expectedSources= */ "the `dyn` type as a value");
+        result, /* candidate= */ "a divergence", /* expectedSources= */ "calls to `zero`");
   }
 
   @Test
@@ -1148,7 +1147,6 @@ public final class CelVerifierZ3ImplTest {
 
   private enum ApproximationSourceTestCase {
     PARTIALLY_MODELED_FUNCTION("int(string_var) == 5", "calls to `int`"),
-    DYN_TYPE_VALUE("type(x) == dyn", "the `dyn` type as a value"),
     // `type` is exact; only its argument is approximate.
     APPROXIMATE_ARGUMENT("type(int(string_var)) == int", "calls to `int`"),
     APPROXIMATE_ARGUMENT_OF_UNCONDITIONAL_SOURCE(

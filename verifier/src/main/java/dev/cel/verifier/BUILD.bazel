@@ -195,6 +195,8 @@ java_library(
         "//:auto_value",
         "//bundle:cel",
         "//common:cel_ast",
+        "//common:cel_function_decl",
+        "//common:cel_overload_decl",
         "//common:compiler_common",
         "//common:error_codes",
         "//common:operator",
