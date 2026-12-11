@@ -43,6 +43,7 @@ LITE_RUNTIME_SOURCES = [
 # keep sorted
 LITE_RUNTIME_IMPL_SOURCES = [
     "CelLiteRuntimeImpl.java",
+    "ProtoLiteRuntimeEquality.java",
 ]
 
 # keep sorted
@@ -1011,6 +1012,8 @@ java_library(
         "//common/types:type_providers",
         "//common/values",
         "//common/values:cel_value_provider",
+        "//common/values:combined_cel_value_provider",
+        "//common/values:proto_message_lite_value",
         "//runtime:async_options",
         "//runtime:evaluation_exception",
         "//runtime/planner:program_planner",
@@ -1018,6 +1021,7 @@ java_library(
         "@maven//:com_google_code_findbugs_annotations",
         "@maven//:com_google_errorprone_error_prone_annotations",
         "@maven//:com_google_guava_guava",
+        "@maven//:com_google_protobuf_protobuf_java",
     ],
 )
 
@@ -1039,6 +1043,8 @@ cel_android_library(
         "//common/types:default_type_provider_android",
         "//common/types:type_providers_android",
         "//common/values:cel_value_provider_android",
+        "//common/values:combined_cel_value_provider_android",
+        "//common/values:proto_message_lite_value_android",
         "//common/values:values_android",
         "//runtime:async_options_android",
         "//runtime:evaluation_exception",
@@ -1048,6 +1054,7 @@ cel_android_library(
         "@maven//:com_google_errorprone_error_prone_annotations",
         "@maven//:com_google_guava_guava",
         "@maven_android//:com_google_guava_guava",
+        "@maven_android//:com_google_protobuf_protobuf_javalite",
     ],
 )
 

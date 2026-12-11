@@ -102,7 +102,7 @@ public final class RawProtoMessageLiteValueTest {
   }
 
   @Test
-  public void equalsAndHashCode() throws Exception {
+  public void equalsAndHashCode() {
     ByteString order1 =
         encode(out -> {
           out.writeInt64(1, 10L);
@@ -907,16 +907,20 @@ public final class RawProtoMessageLiteValueTest {
         "cel.expr.conformance.proto3.NestedTestAllTypes");
   }
 
-  private interface WireWriter {
+  interface WireWriter {
     void write(CodedOutputStream out) throws IOException;
   }
 
-  private static ByteString encode(WireWriter writer) throws IOException {
-    ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+  static ByteString encode(WireWriter writer) {
+    ByteString.Output bytes = ByteString.newOutput();
     CodedOutputStream out = CodedOutputStream.newInstance(bytes);
-    writer.write(out);
-    out.flush();
-    return ByteString.copyFrom(bytes.toByteArray());
+    try {
+      writer.write(out);
+      out.flush();
+    } catch (IOException e) {
+      throw new AssertionError(e);
+    }
+    return bytes.toByteString();
   }
 
   @SuppressWarnings("ImmutableEnumChecker") // Test only
