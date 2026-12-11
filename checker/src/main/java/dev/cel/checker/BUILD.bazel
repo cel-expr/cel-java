@@ -154,6 +154,7 @@ java_library(
         "//common:proto_ast",
         "//common/annotations",
         "//common/ast",
+        "//common/ast:cel_expr_visitor",
         "//common/ast:expr_converter",
         "//common/ast:mutable_expr",
         "//common/internal:errors",

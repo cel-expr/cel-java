@@ -99,6 +99,8 @@ public abstract class CelOptions {
 
   public abstract boolean enableJsonFieldNames();
 
+  public abstract int maxTypeComplexity();
+
   // Evaluation related options
 
   public abstract boolean disableCelStandardEquality();
@@ -162,6 +164,7 @@ public abstract class CelOptions {
         .enableHomogeneousLiterals(false)
         .enableNamespacedDeclarations(true)
         .enableJsonFieldNames(false)
+        .maxTypeComplexity(64)
         // Evaluation options
         .disableCelStandardEquality(true)
         .evaluateCanonicalTypesToNativeValues(false)
@@ -553,6 +556,32 @@ public abstract class CelOptions {
      */
     public abstract Builder enableIeee754ContainerEquality(boolean value);
 
-    public abstract CelOptions build();
+    /**
+     * Set a limit on the maximum type complexity allowed for any subexpression during type
+     * checking.
+     *
+     * <p>Type complexity is an abstract unit of work that loosely maps to the node count of a type,
+     * counting the type itself and each of its parameters recursively (e.g. {@code map(string,
+     * list(int))} has complexity 4).
+     *
+     * <p>If exceeded, the checker reports an error for the subexpression and stops checking: the
+     * rest of the expression is not checked.
+     *
+     * <p>A negative {@code value} disables the check. {@code 0} is disallowed and throws {@link
+     * IllegalArgumentException} on {@link #build()}.
+     */
+    public abstract Builder maxTypeComplexity(int value);
+
+    abstract CelOptions autoBuild();
+
+    public CelOptions build() {
+      CelOptions options = autoBuild();
+      if (options.maxTypeComplexity() == 0) {
+        throw new IllegalArgumentException(
+            "maxTypeComplexity cannot be 0. Use a positive value to set a limit or a negative"
+                + " value to disable.");
+      }
+      return options;
+    }
   }
 }

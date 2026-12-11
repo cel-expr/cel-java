@@ -17,7 +17,12 @@ package dev.cel.checker;
 import static com.google.common.truth.Truth.assertThat;
 import static org.junit.Assert.assertThrows;
 
+import dev.cel.expr.CheckedExpr;
 import dev.cel.expr.Decl;
+import dev.cel.expr.Expr;
+import dev.cel.expr.ParsedExpr;
+import com.google.common.base.Joiner;
+import com.google.common.base.Strings;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.ImmutableSet;
@@ -32,28 +37,41 @@ import dev.cel.checker.CelStandardDeclarations.StandardFunction;
 import dev.cel.common.CelAbstractSyntaxTree;
 import dev.cel.common.CelContainer;
 import dev.cel.common.CelFunctionDecl;
+import dev.cel.common.CelIssue;
 import dev.cel.common.CelOptions;
 import dev.cel.common.CelOverloadDecl;
+import dev.cel.common.CelProtoAbstractSyntaxTree;
 import dev.cel.common.CelSource;
 import dev.cel.common.CelValidationException;
+import dev.cel.common.CelValidationResult;
 import dev.cel.common.CelVarDecl;
 import dev.cel.common.ast.CelExpr;
 import dev.cel.common.internal.EnvVisitor;
+import dev.cel.common.internal.Errors;
+import dev.cel.common.types.CelProtoTypes;
 import dev.cel.common.types.CelType;
 import dev.cel.common.types.CelTypeProvider;
 import dev.cel.common.types.EnumType;
 import dev.cel.common.types.ListType;
 import dev.cel.common.types.MapType;
+import dev.cel.common.types.NullableType;
 import dev.cel.common.types.SimpleType;
 import dev.cel.common.types.StructType;
 import dev.cel.common.types.StructTypeReference;
+import dev.cel.common.types.TypeParamType;
 import dev.cel.common.types.TypeType;
 import dev.cel.compiler.CelCompiler;
+import dev.cel.compiler.CelCompilerBuilder;
 import dev.cel.compiler.CelCompilerFactory;
 import dev.cel.expr.conformance.proto2.TestAllTypesExtensions;
 import dev.cel.expr.conformance.proto2.TestAllTypesProto;
 import dev.cel.expr.conformance.proto3.TestAllTypes;
+import dev.cel.extensions.CelExtensions;
+import dev.cel.extensions.CelOptionalLibrary;
 import dev.cel.parser.CelMacro;
+import dev.cel.parser.CelStandardMacro;
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Optional;
 import org.junit.Test;
@@ -676,5 +694,429 @@ public class CelCheckerLegacyImplTest {
     CelAbstractSyntaxTree ast = celCompiler.compile(testCase.expr).getAst();
 
     assertThat(ast.getResultType()).isEqualTo(testCase.expectedType);
+  }
+
+  private static CelType nestedListType(int depth, CelType leaf) {
+    CelType result = leaf;
+    for (int i = 0; i < depth; i++) {
+      result = ListType.create(result);
+    }
+    return result;
+  }
+
+  private static CelType nestedMapType(int depth, CelType leaf) {
+    CelType result = leaf;
+    for (int i = 0; i < depth; i++) {
+      result = MapType.create(result, result);
+    }
+    return result;
+  }
+
+  private static CelType nestedTypeType(int depth, CelType leaf) {
+    CelType result = leaf;
+    for (int i = 0; i < depth; i++) {
+      result = TypeType.create(result);
+    }
+    return result;
+  }
+
+  private static String nestedMapTypeExpr(int depth, String body) {
+    StringBuilder expr = new StringBuilder();
+    for (int i = 0; i < depth; i++) {
+      expr.append("x")
+          .append(i)
+          .append(" == {x")
+          .append(i + 1)
+          .append(": x")
+          .append(i + 1)
+          .append("} && ");
+    }
+    expr.append(body);
+    String result = expr.toString();
+    for (int i = depth; i >= 0; i--) {
+      result = "[].all(x" + i + ", " + result + ")";
+    }
+    return result;
+  }
+
+  private static String nestedMapConditions(int count) {
+    List<String> conditions = new ArrayList<>();
+    StringBuilder operand = new StringBuilder("x0");
+    for (int i = 0; i < count; i++) {
+      conditions.add(operand + "[" + operand + "[{}]] == {}");
+      operand.append("[{}]");
+    }
+    return Joiner.on(" && ").join(conditions);
+  }
+
+  private static String chainedBindExpr(int depth) {
+    String result = "x" + depth + " == 1";
+    for (int i = depth; i >= 1; i--) {
+      result = "cel.bind(x" + i + ", {x" + (i - 1) + ": x" + (i - 1) + "}, " + result + ")";
+    }
+    return "cel.bind(x0, {1: 1}, " + result + ")";
+  }
+
+  private static CelCompilerBuilder baseComplexityCompilerBuilder() {
+    TypeParamType typeParamA = TypeParamType.create("A");
+    return CelCompilerFactory.standardCelCompilerBuilder()
+        .setStandardMacros(CelStandardMacro.STANDARD_MACROS)
+        .addLibraries(CelOptionalLibrary.INSTANCE, CelExtensions.bindings())
+        .addMessageTypes(TestAllTypes.getDescriptor())
+        // 5 nodes.
+        .addVar("list_of_int", nestedListType(4, SimpleType.INT))
+        // 41 nodes each, nested 40 deep.
+        .addVar("deep_list_of_int", nestedListType(40, SimpleType.INT))
+        .addVar("deep_list_of_string", nestedListType(40, SimpleType.STRING))
+        // 31 nodes each.
+        .addVar("map_of_int", nestedMapType(4, SimpleType.INT))
+        .addVar("map_of_dyn", nestedMapType(4, SimpleType.DYN))
+        // 64 nodes each.
+        .addVar("list_64_int", nestedListType(63, SimpleType.INT))
+        .addVar("list_64_dyn", nestedListType(63, SimpleType.DYN))
+        .addVar("list_64_wrapper", nestedListType(63, NullableType.create(SimpleType.INT)))
+        .addVar("wide_64_int", ListType.create(nestedMapType(5, SimpleType.INT)))
+        .addVar("wide_64_dyn", ListType.create(nestedMapType(5, SimpleType.DYN)))
+        // 47 nodes each.
+        .addVar("wide_type_int", nestedMapType(4, TypeType.create(SimpleType.INT)))
+        .addVar("wide_type_uint", nestedMapType(4, TypeType.create(SimpleType.UINT)))
+        // 64 nodes each.
+        .addVar("type_64_int", nestedTypeType(63, SimpleType.INT))
+        .addVar("type_64_wrapper", nestedTypeType(63, NullableType.create(SimpleType.INT)))
+        .addVar("dyn_var", SimpleType.DYN)
+        .addVar("m", StructTypeReference.create(TestAllTypes.getDescriptor().getFullName()))
+        .addFunctionDeclarations(
+            CelFunctionDecl.newFunctionDeclaration(
+                "accept_list_4",
+                CelOverloadDecl.newGlobalOverload(
+                    "accept_list_4_overload", SimpleType.BOOL, nestedListType(3, typeParamA))),
+            CelFunctionDecl.newFunctionDeclaration(
+                "accept_list_5",
+                CelOverloadDecl.newGlobalOverload(
+                    "accept_list_5_overload", SimpleType.BOOL, nestedListType(4, typeParamA))),
+            CelFunctionDecl.newFunctionDeclaration(
+                "accept_type_4",
+                CelOverloadDecl.newGlobalOverload(
+                    "accept_type_4_overload",
+                    SimpleType.BOOL,
+                    TypeType.create(nestedListType(2, SimpleType.STRING)))),
+            CelFunctionDecl.newFunctionDeclaration(
+                "accept_type_5",
+                CelOverloadDecl.newGlobalOverload(
+                    "accept_type_5_overload",
+                    SimpleType.BOOL,
+                    TypeType.create(nestedListType(3, SimpleType.STRING)))),
+            CelFunctionDecl.newFunctionDeclaration(
+                "take_many",
+                CelOverloadDecl.newGlobalOverload(
+                    "take_many_overload",
+                    SimpleType.BOOL,
+                    ImmutableList.copyOf(Collections.nCopies(9, typeParamA)))),
+            CelFunctionDecl.newFunctionDeclaration(
+                "overloaded_f",
+                CelOverloadDecl.newGlobalOverload(
+                    "overloaded_f_generic",
+                    ListType.create(typeParamA),
+                    typeParamA,
+                    SimpleType.DYN),
+                CelOverloadDecl.newGlobalOverload(
+                    "overloaded_f_specific",
+                    SimpleType.INT,
+                    nestedListType(3, SimpleType.INT),
+                    SimpleType.INT)),
+            CelFunctionDecl.newFunctionDeclaration(
+                "unused_complex_f",
+                CelOverloadDecl.newGlobalOverload(
+                    "unused_complex_f_complex", SimpleType.INT, nestedListType(10, SimpleType.INT)),
+                CelOverloadDecl.newGlobalOverload(
+                    "unused_complex_f_simple", SimpleType.INT, SimpleType.INT)));
+  }
+
+  private enum DefaultLimitPassCase {
+    NESTED_MAP_TYPE_AT_LIMIT(nestedMapTypeExpr(5, "(true ? x0 : x0) == x0 && [x0] == [x0]")),
+    NESTED_MAP_CONDITIONS_ALL_AT_LIMIT("[{}].all(x0, " + nestedMapConditions(4) + ")"),
+    NESTED_MAP_CONDITIONS_MAP_AT_LIMIT("[{}].map(x0, (" + nestedMapConditions(4) + ") ? x0 : x0)"),
+    JOIN_DEEP_LIST_AND_DYN("true ? list_64_int : list_64_dyn"),
+    JOIN_DEEP_LIST_AND_WRAPPER("true ? list_64_wrapper : list_64_int"),
+    JOIN_WIDE_MAP_AND_DYN("true ? wide_64_int : wide_64_dyn"),
+    JOIN_WIDE_MAP_OF_TYPE("true ? wide_type_int : wide_type_uint"),
+    JOIN_DEEP_TYPE_OF_TYPE("true ? type_64_int : type_64_wrapper"),
+    MULTI_ARG_RESETS_BUDGET(
+        "take_many(" + Joiner.on(", ").join(Collections.nCopies(9, "list_64_int")) + ")");
+
+    private final String expr;
+
+    DefaultLimitPassCase(String expr) {
+      this.expr = expr;
+    }
+  }
+
+  @Test
+  public void defaultLimit_withinLimit_succeeds(@TestParameter DefaultLimitPassCase testCase)
+      throws Exception {
+    CelCompiler compiler = baseComplexityCompilerBuilder().build();
+
+    CelValidationResult result = compiler.compile(testCase.expr);
+
+    assertThat(result.hasError()).isFalse();
+  }
+
+  private enum DefaultLimitFailCase {
+    NESTED_MAP_TYPE_OVER_LIMIT(nestedMapTypeExpr(6, "true")),
+    NESTED_MAP_CONDITIONS_ALL_OVER_LIMIT("[{}].all(x0, " + nestedMapConditions(5) + ")"),
+    NESTED_MAP_CONDITIONS_MAP_OVER_LIMIT(
+        "[{}].map(x0, (" + nestedMapConditions(5) + ") ? x0 : x0)"),
+    DEEP_NESTED_MAP_CONDITIONS("[{}].all(x0, " + nestedMapConditions(25) + ")"),
+    DEEP_NESTED_MAP_VARS(nestedMapTypeExpr(25, "x0 == 1")),
+    DEEP_CHAINED_BINDS(chainedBindExpr(25));
+
+    private final String expr;
+
+    DefaultLimitFailCase(String expr) {
+      this.expr = expr;
+    }
+  }
+
+  @Test
+  public void defaultLimit_exceedsLimit_fails(@TestParameter DefaultLimitFailCase testCase)
+      throws Exception {
+    CelCompiler compiler = baseComplexityCompilerBuilder().build();
+
+    CelValidationResult result = compiler.compile(testCase.expr);
+
+    assertThat(result.hasError()).isTrue();
+    assertThat(result.getErrors()).hasSize(1);
+    assertThat(result.getErrors().get(0).getMessage())
+        .isEqualTo("maximum type complexity exceeded: 64");
+  }
+
+  private enum CustomLimitTestCase {
+    AT_LIMIT_PASSES("[[[1]]]", 4, null),
+    INNERMOST_OVER_LIMIT("[[[[[[1]]]]]]", 4, 2),
+    DECLARED_TYPE_OVER_LIMIT("list_of_int", 4, 0),
+    LIST_FIRST_ELEM_OVER_LIMIT("[deep_list_of_int] == []", 4, 0),
+    LIST_JOIN_OVER_LIMIT("[map_of_int, map_of_dyn] == []", 5, 0),
+    MAP_VALUE_JOIN_OVER_LIMIT("{1: map_of_int, 2: map_of_dyn} == {}", 5, 0),
+    OPTIONAL_LIST_ELEM("[?[[[1]]], ?1]", 4, 2),
+    OPTIONAL_MAP_VALUE("{?1: [[[1]]], ?2: 1}", 4, 5),
+    CALL_ARG_OVER_LIMIT("deep_list_of_int == deep_list_of_string", 4, 0),
+    DYN_TO_TYPE_AT_LIMIT("accept_list_4(dyn_var)", 4, null),
+    DYN_TO_TYPE_OVER_LIMIT("accept_list_5(dyn_var)", 4, 13),
+    TYPE_OF_TYPE_AT_LIMIT("accept_type_4(type(1))", 4, null),
+    TYPE_OF_TYPE_OVER_LIMIT("accept_type_5(type(1))", 4, 13),
+    EARLIER_OVERLOAD_RESULT_OVER_LIMIT("[].map(x, overloaded_f(x, dyn_var))", 4, 22),
+    STRUCT_NON_MESSAGE_TYPE_OVER_LIMIT("type_64_int{}", 4, 11),
+    UNUSED_COMPLEX_OVERLOAD_PASSES("unused_complex_f(1)", 4, null),
+    NEGATIVE_LIMIT_DISABLES_CHECK(nestedMapTypeExpr(6, "true"), -1, null);
+
+    private final String expr;
+    private final int maxTypeComplexity;
+    private final Integer errorColumn;
+
+    CustomLimitTestCase(String expr, int maxTypeComplexity, Integer errorColumn) {
+      this.expr = expr;
+      this.maxTypeComplexity = maxTypeComplexity;
+      this.errorColumn = errorColumn;
+    }
+  }
+
+  @Test
+  public void customLimit_expressions(@TestParameter CustomLimitTestCase testCase)
+      throws Exception {
+    CelCompiler compiler =
+        baseComplexityCompilerBuilder()
+            .setOptions(CelOptions.current().maxTypeComplexity(testCase.maxTypeComplexity).build())
+            .build();
+
+    CelValidationResult result = compiler.compile(testCase.expr);
+
+    if (testCase.errorColumn == null) {
+      assertThat(result.hasError()).isFalse();
+      return;
+    }
+    assertThat(result.hasError()).isTrue();
+    assertThat(result.getErrors()).hasSize(1);
+    CelIssue issue = result.getErrors().get(0);
+    assertThat(issue.getMessage())
+        .isEqualTo("maximum type complexity exceeded: " + testCase.maxTypeComplexity);
+    assertThat(issue.getSourceLocation().getLine()).isEqualTo(1);
+    assertThat(issue.getSourceLocation().getColumn()).isEqualTo(testCase.errorColumn);
+  }
+
+  private enum ReportsErrorOnceTestCase {
+    CONDITIONAL_RESULT("(true ? x0 : x0) == x0", 8),
+    LIST_LITERAL("[x0] == []", 0),
+    MAP_LITERAL("{1: x0} == {}", 0),
+    COMPREHENSION_RESULT("[1].map(y, x0) == []", 7),
+    COMPREHENSION_RANGE("x0.all(y, true)", 0),
+    SELECT_OPERAND("x0.foo == 1", 0),
+    SELECT_CHAIN_TARGET("x0.f.g.undefined()", 0),
+    STRUCT_FIELD("cel.expr.conformance.proto3.TestAllTypes{single_int32: x0} == m", 53),
+    OPTIONAL_SELECT_TARGET("x0.?foo.hasValue()", 0);
+
+    private final String body;
+    private final int columnOffset;
+
+    ReportsErrorOnceTestCase(String body, int columnOffset) {
+      this.body = body;
+      this.columnOffset = columnOffset;
+    }
+  }
+
+  @Test
+  public void defaultLimit_reportsErrorOnce(@TestParameter ReportsErrorOnceTestCase testCase)
+      throws Exception {
+    CelCompiler compiler = baseComplexityCompilerBuilder().build();
+    String expr = nestedMapTypeExpr(6, testCase.body);
+    int bodyOffset = expr.indexOf(testCase.body);
+
+    CelValidationResult result = compiler.compile(expr);
+
+    assertThat(result.hasError()).isTrue();
+    assertThat(result.getErrors()).hasSize(1);
+    CelIssue issue = result.getErrors().get(0);
+    assertThat(issue.getMessage()).isEqualTo("maximum type complexity exceeded: 64");
+    assertThat(issue.getSourceLocation().getLine()).isEqualTo(1);
+    assertThat(issue.getSourceLocation().getColumn()).isEqualTo(bodyOffset + testCase.columnOffset);
+  }
+
+  private enum ExpectedResultTypeTestCase {
+    EXPR_TYPE_OVER_LIMIT_REPLACES_MISMATCH("list_of_int", SimpleType.STRING),
+    EXPECTED_TYPE_OVER_LIMIT("[]", nestedListType(17, SimpleType.INT));
+
+    private final String expr;
+    private final CelType expectedResultType;
+
+    ExpectedResultTypeTestCase(String expr, CelType expectedResultType) {
+      this.expr = expr;
+      this.expectedResultType = expectedResultType;
+    }
+  }
+
+  @Test
+  public void expectedResultType_exceedingLimitRejected(
+      @TestParameter ExpectedResultTypeTestCase testCase) throws Exception {
+    CelCompiler compiler =
+        baseComplexityCompilerBuilder()
+            .setResultType(testCase.expectedResultType)
+            .setOptions(CelOptions.current().maxTypeComplexity(4).build())
+            .build();
+
+    CelValidationResult result = compiler.compile(testCase.expr);
+
+    assertThat(result.hasError()).isTrue();
+    assertThat(result.getErrors()).hasSize(1);
+    assertThat(result.getErrors().get(0).getMessage())
+        .isEqualTo("maximum type complexity exceeded: 4");
+  }
+
+  @Test
+  public void maxTypeComplexity_stopsCheckingPreservingPriorErrors() throws Exception {
+    CelCompiler compiler =
+        baseComplexityCompilerBuilder()
+            .setOptions(CelOptions.current().maxTypeComplexity(4).build())
+            .build();
+
+    CelValidationResult result = compiler.compile("[undefined1, [[[[[1]]]]], undefined2]");
+
+    assertThat(result.hasError()).isTrue();
+    ImmutableList<CelIssue> errors = result.getErrors();
+    assertThat(errors).hasSize(2);
+    assertThat(errors.get(0).getMessage()).contains("undeclared reference to 'undefined1'");
+    assertThat(errors.get(1).getMessage()).isEqualTo("maximum type complexity exceeded: 4");
+    assertThat(errors.get(1).getSourceLocation().getColumn()).isEqualTo(14);
+  }
+
+  @Test
+  public void check_comprehensionOverTypeParamRange_bindsRangeToDyn() throws Exception {
+    CelCompiler compiler =
+        CelCompilerFactory.standardCelCompilerBuilder()
+            .setStandardMacros(CelStandardMacro.STANDARD_MACROS)
+            .build();
+
+    CelValidationResult result =
+        compiler.compile("[].all(x, x.all(y, true) && x == 1 && x == 'a')");
+
+    assertThat(result.hasError()).isFalse();
+    assertThat(result.getAst().getResultType()).isEqualTo(SimpleType.BOOL);
+  }
+
+  @Test
+  public void check_instanceCallNoMatchingOverload_formatsReceiverType() throws Exception {
+    CelCompiler compiler = CelCompilerFactory.standardCelCompilerBuilder().build();
+
+    CelValidationResult result = compiler.compile("'a'.contains(1)");
+
+    assertThat(result.hasError()).isTrue();
+    assertThat(result.getErrors()).hasSize(1);
+    assertThat(result.getErrors().get(0).getMessage())
+        .contains("found no matching overload for 'contains' applied to 'string.(int)'");
+  }
+
+  @Test
+  @SuppressWarnings("deprecation") // Testing legacy Env/ExprChecker state cleanup on abort.
+  public void legacyExprChecker_abortRestoresEnvScopesAndReturnsUncheckedAst() throws Exception {
+    CelCompiler parser = baseComplexityCompilerBuilder().build();
+    CelAbstractSyntaxTree badAst =
+        parser.parse("a.b == 1 || " + nestedMapTypeExpr(6, "true")).getAst();
+    Errors errors = new Errors("<input>", badAst.getSource().getContent().toString());
+    Env env = Env.standard(errors, new DescriptorTypeProvider(), CelOptions.DEFAULT);
+    env.add(CelVarDecl.newVarDeclaration("a.b", SimpleType.INT));
+    int initialScopeDepth = env.scopeDepth();
+
+    CelAbstractSyntaxTree checkedOrParsed =
+        ExprChecker.typecheck(
+            env, CelContainer.ofName(""), badAst, com.google.common.base.Optional.absent());
+
+    assertThat(checkedOrParsed.isChecked()).isFalse();
+    assertThat(checkedOrParsed.getExpr()).isEqualTo(badAst.getExpr());
+    assertThat(env.scopeDepth()).isEqualTo(initialScopeDepth);
+    assertThat(env.getTypeMap()).containsEntry(badAst.getExpr().id(), SimpleType.ERROR);
+    assertThat(env.getTypeMap().size()).isGreaterThan(1);
+    assertThat(ImmutableSet.copyOf(env.getTypeMap().values())).containsExactly(SimpleType.ERROR);
+    assertThat(env.getRefMap()).isEmpty();
+    assertThat(env.tryLookupIdent(CelContainer.ofName(""), "x0")).isNull();
+    assertThat(errors.getErrorCount()).isEqualTo(1);
+    assertThat(errors.getErrors().get(0).rawMessage())
+        .isEqualTo("maximum type complexity exceeded: 64");
+
+    // Reusing the same Env for a subsequent valid expression works cleanly.
+    CelAbstractSyntaxTree okAst = parser.parse("1 + 2").getAst();
+    CelAbstractSyntaxTree okResult =
+        ExprChecker.typecheck(
+            env, CelContainer.ofName(""), okAst, com.google.common.base.Optional.absent());
+    assertThat(okResult.isChecked()).isTrue();
+    assertThat(okResult.getResultType()).isEqualTo(SimpleType.INT);
+    assertThat(errors.getErrorCount()).isEqualTo(1);
+  }
+
+  @Test
+  @SuppressWarnings("deprecation") // Testing deprecated ExprChecker.check ERROR fallback.
+  public void legacyExprCheckerCheck_abortPopulatesErrorTypesForAllNodes() throws Exception {
+    CelCompiler parser = baseComplexityCompilerBuilder().build();
+    String deepNestedList = Strings.repeat("[", 64) + "1" + Strings.repeat("]", 64);
+    CelAbstractSyntaxTree badAst = parser.parse("1 + " + deepNestedList).getAst();
+    ParsedExpr parsedExpr = CelProtoAbstractSyntaxTree.fromCelAst(badAst).toParsedExpr();
+    Errors errors = new Errors("<input>", badAst.getSource().getContent().toString());
+    Env env = Env.standard(errors, new DescriptorTypeProvider(), CelOptions.DEFAULT);
+
+    CheckedExpr checkedExpr = ExprChecker.check(env, "", parsedExpr);
+
+    Expr root = checkedExpr.getExpr();
+    Expr leftArg = root.getCallExpr().getArgs(0);
+    Expr rightArg = root.getCallExpr().getArgs(1);
+    assertThat(checkedExpr.getTypeMapMap()).hasSize(env.getTypeMap().size());
+    assertThat(ImmutableSet.copyOf(checkedExpr.getTypeMapMap().values()))
+        .containsExactly(CelProtoTypes.ERROR);
+    assertThat(checkedExpr.getTypeMapMap()).containsEntry(root.getId(), CelProtoTypes.ERROR);
+    assertThat(checkedExpr.getTypeMapMap()).containsEntry(leftArg.getId(), CelProtoTypes.ERROR);
+    assertThat(checkedExpr.getTypeMapMap()).containsEntry(rightArg.getId(), CelProtoTypes.ERROR);
+    assertThat(env.getType(root)).isEqualTo(CelProtoTypes.ERROR);
+    assertThat(env.getType(leftArg)).isEqualTo(CelProtoTypes.ERROR);
+    assertThat(env.getType(rightArg)).isEqualTo(CelProtoTypes.ERROR);
+    assertThat(env.getRefMap()).isEmpty();
+    assertThat(errors.getErrorCount()).isEqualTo(1);
+    assertThat(errors.getErrors().get(0).rawMessage())
+        .isEqualTo("maximum type complexity exceeded: 64");
   }
 }
