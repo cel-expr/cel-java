@@ -129,6 +129,13 @@ final class CelZ3OperatorTranslator {
       }
 
       BoolExpr typeGuard = CelZ3Exprs.mkAndFlattened(ctx, typeGuards);
+      if (typeGuard.isTrue()
+          && z3Args.size() == 1
+          && z3Args.get(0).equals(evaluatedResult.z3Expr())) {
+        return Optional.of(
+            TranslatedValue.create(
+                evaluatedResult.z3Expr(), typeSystem, evaluatedResult.isApproximate()));
+      }
       currentZ3Result = ctx.mkITE(typeGuard, evaluatedResult.z3Expr(), currentZ3Result);
       currentApprox =
           (BoolExpr)

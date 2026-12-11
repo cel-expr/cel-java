@@ -24,7 +24,6 @@ import com.microsoft.z3.Expr;
 import com.microsoft.z3.IntExpr;
 import dev.cel.common.CelAbstractSyntaxTree;
 import dev.cel.common.ast.CelExpr;
-import dev.cel.common.types.CelKind;
 import dev.cel.common.types.CelType;
 import dev.cel.common.types.CelTypes;
 import dev.cel.common.types.ProtoMessageType;
@@ -47,8 +46,8 @@ final class CelZ3StructTranslator {
   private final CelZ3TranslationContext context;
   private final Context ctx;
   private final CelZ3TypeSystem typeSystem;
-  private final CelZ3TypeConstraintGenerator typeConstraintGenerator;
   private final BiFunction<CelExpr, CelAbstractSyntaxTree, TranslatedValue> exprTranslator;
+  private final FieldValidator fieldValidator;
   private final StructModel protoStructModel;
   private final DefaultStructModel defaultStructModel;
   private final WktTranslator wktTranslator;
@@ -90,12 +89,14 @@ final class CelZ3StructTranslator {
       StructEntry entry = translateEntry(entryAst, ast);
 
       CelType fieldType = declaredFieldType(structType, fieldKey);
-      BoolExpr isValid = fieldKindConstraint(fieldType, entry.value());
-      recordFieldValidity(invalidFields, fieldKey, isValid, entry);
-
+      FieldValidation validation =
+          fieldValidator.validateStructEntry(
+              fieldType, literal.fieldRules(fieldKey), entryAst, entry);
       // Leave unset fields at Unknown so Z3 compares structs structurally without quantifiers.
       BoolExpr isUnset =
-          literal.unsetCondition(fieldKey, fieldType, entry.value(), isValid, entry.hasValue());
+          literal.unsetCondition(
+              fieldKey, fieldType, validation.value(), validation.isValid(), entry.hasValue());
+      recordFieldValidity(invalidFields, fieldKey, validation, entry);
       elementsTv.add(entry.valueTv());
 
       BoolExpr shouldBypass = ctx.mkOr(ctx.mkNot(entry.hasValue()), isUnset);
@@ -106,7 +107,7 @@ final class CelZ3StructTranslator {
               ctx.mkITE(
                   shouldBypass,
                   isRepeatedEntry ? ctx.mkStore(msgValues, key, typeSystem.mkUnknown()) : msgValues,
-                  ctx.mkStore(msgValues, key, entry.value()));
+                  ctx.mkStore(msgValues, key, validation.value()));
 
       msgPresence =
           (ArrayExpr)
@@ -241,34 +242,24 @@ final class CelZ3StructTranslator {
         typeSystem.getOptionalValue(optRef));
   }
 
-  BoolExpr fieldKindConstraint(CelType fieldType, Expr<?> val) {
-    if (fieldType.kind().isPrimitive()) {
-      return typeConstraintGenerator.createTypeConstraintForType(val, fieldType);
-    }
-    if (fieldType.kind() == CelKind.LIST) {
-      return typeSystem.isList(val);
-    }
-    if (fieldType.kind() == CelKind.MAP) {
-      return typeSystem.isMap(val);
-    }
-    return ctx.mkTrue();
-  }
-
   void recordFieldValidity(
       Map<String, TranslatedValue> invalidFields,
       String fieldKey,
-      BoolExpr isValid,
+      FieldValidation validation,
       StructEntry entry) {
-    if (!isValid.isTrue()) {
-      invalidFields.put(
-          fieldKey,
-          TranslatedValue.create(
-              typeSystem.withRuntimeError(
-                  typeSystem.mkNull(),
-                  CelZ3Exprs.mkAndFlattened(ctx, entry.hasValue(), ctx.mkNot(isValid))),
-              typeSystem,
-              entry.valueTv().isApproximate()));
-    }
+    BoolExpr isApproximate =
+        CelZ3Exprs.mkOrFlattened(
+            ctx,
+            entry.valueTv().isApproximate(),
+            CelZ3Exprs.mkAndFlattened(ctx, entry.hasValue(), validation.isApproximate()));
+    invalidFields.put(
+        fieldKey,
+        TranslatedValue.create(
+            typeSystem.withRuntimeError(
+                typeSystem.mkNull(),
+                CelZ3Exprs.mkAndFlattened(ctx, entry.hasValue(), ctx.mkNot(validation.isValid()))),
+            typeSystem,
+            isApproximate));
   }
 
   private TranslatedValue translateExpr(CelExpr expr, CelAbstractSyntaxTree ast) {
@@ -278,16 +269,17 @@ final class CelZ3StructTranslator {
   CelZ3StructTranslator(
       CelZ3TranslationContext context,
       BiFunction<CelExpr, CelAbstractSyntaxTree, TranslatedValue> exprTranslator,
+      FieldValidator fieldValidator,
       DefaultValues defaultValues,
       StructModel protoStructModel,
       DefaultStructModel defaultStructModel) {
     this.context = context;
     this.ctx = context.ctx();
     this.typeSystem = context.typeSystem();
-    this.typeConstraintGenerator = context.typeConstraintGenerator();
     this.exprTranslator = exprTranslator;
+    this.fieldValidator = fieldValidator;
     this.protoStructModel = protoStructModel;
     this.defaultStructModel = defaultStructModel;
-    this.wktTranslator = new WktTranslator(context, this, defaultValues);
+    this.wktTranslator = new WktTranslator(context, this, fieldValidator, defaultValues);
   }
 }

@@ -37,6 +37,14 @@ import org.jspecify.annotations.Nullable;
 
 /** Protobuf message semantics: field presence and oneofs. */
 final class ProtoStructModel implements StructModel {
+  private static final FieldRules PROTO_RULES =
+      new FieldRules() {
+        @Override
+        public boolean acceptsNullAsUnset(CelType fieldType) {
+          return isNullUnsetField(fieldType);
+        }
+      };
+
   private final CelDescriptorPool descriptorPool;
   private final Context ctx;
   private final CelZ3TypeSystem typeSystem;
@@ -80,6 +88,11 @@ final class ProtoStructModel implements StructModel {
     private final ProtoMessageType protoType;
     private final Descriptor descriptor;
     private final Map<String, FieldDescriptor> fields;
+
+    @Override
+    public FieldRules fieldRules(String fieldKey) {
+      return PROTO_RULES;
+    }
 
     @Override
     public BoolExpr unsetCondition(
@@ -141,7 +154,7 @@ final class ProtoStructModel implements StructModel {
     }
   }
 
-  private static boolean isNullUnsetField(CelType fieldType) {
+  static boolean isNullUnsetField(CelType fieldType) {
     return fieldType instanceof NullableType
         || fieldType.kind() == CelKind.STRUCT
         || fieldType.kind() == CelKind.TIMESTAMP

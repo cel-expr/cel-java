@@ -567,10 +567,12 @@ final class CelAstToZ3Translator {
     this.operatorTranslator = new CelZ3OperatorTranslator(context, functionRegistry);
     this.comprehensionTranslator = new CelZ3ComprehensionTranslator(context, this::translateExpr);
     DefaultValues defaultValues = new DefaultValues(context);
+    FieldValidator fieldValidator = new FieldValidator(context);
     this.structTranslator =
         new CelZ3StructTranslator(
             context,
             this::translateExpr,
+            fieldValidator,
             defaultValues,
             new ProtoStructModel(context, descriptorPool, defaultValues),
             new DefaultStructModel(context, defaultValues));

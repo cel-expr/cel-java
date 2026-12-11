@@ -33,10 +33,26 @@ interface StructModel {
     BoolExpr unsetCondition(
         String fieldKey, CelType fieldType, Expr<?> value, BoolExpr isValid, BoolExpr hasValue);
 
+    /** Returns validation and null-handling rules applied when writing {@code fieldKey}. */
+    FieldRules fieldRules(String fieldKey);
+
     /** Returns whether {@code fieldKey} and {@code otherFieldKey} belong to the same oneof. */
     boolean sharesOneof(String fieldKey, String otherFieldKey);
 
     /** Finalizes the literal after all entries and returns any approximation condition. */
     BoolExpr finish();
+  }
+
+  /** Null-handling rules for a field, map key or element. */
+  interface FieldRules {
+    FieldRules NONE = new FieldRules() {};
+
+    default boolean acceptsNullAsUnset(CelType fieldType) {
+      return false;
+    }
+
+    default boolean approximatesNullField(CelType fieldType) {
+      return false;
+    }
   }
 }

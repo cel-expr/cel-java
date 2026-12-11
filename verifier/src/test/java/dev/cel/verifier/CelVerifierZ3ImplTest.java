@@ -839,6 +839,7 @@ public final class CelVerifierZ3ImplTest {
             "has(custom.Msg{dyn_f: dyn(null)}.dyn_f)",
             "has(custom.Msg{msg_f: null}.msg_f)",
             "!has(custom.Msg{msg_f: null}.msg_f)",
+            "has(custom.Msg{msg_f: null}.msg_f) || !has(custom.Msg{msg_f: null}.msg_f)",
             "has(custom.Msg{msg_f: null}.msg_f) == has(custom.Msg{msg_f: custom.Msg{}}.msg_f)",
           })
           String expr)
@@ -995,6 +996,54 @@ public final class CelVerifierZ3ImplTest {
 
     assertExact(result, VerificationStatus.VIOLATED);
     assertThat(result.message()).contains("dyn_var = 1.5");
+  }
+
+  @Test
+  public void isAlwaysTrue_nonProtoStructInvalidField_violated(
+      @TestParameter({
+            "custom.Msg{ts: dyn(1)}.ts == timestamp('1970-01-01T00:00:00Z')",
+            "custom.Msg{sub: dyn(1)}.sub == custom.Msg{}",
+            "custom.Msg{flag: dyn(null)}.flag == false",
+          })
+          String expr)
+      throws Exception {
+    StructType msgType =
+        StructType.create(
+            "custom.Msg",
+            ImmutableSet.of("ts", "sub", "flag"),
+            field -> {
+              switch (field) {
+                case "ts":
+                  return Optional.of(SimpleType.TIMESTAMP);
+                case "sub":
+                  return Optional.of(StructTypeReference.create("custom.Msg"));
+                case "flag":
+                  return Optional.of(SimpleType.BOOL);
+                default:
+                  return Optional.empty();
+              }
+            });
+    Cel cel = celWithTypes(msgType);
+    CelAbstractSyntaxTree ast = cel.compile(expr).getAst();
+
+    CelVerificationResult result = CelVerifierFactory.newVerifier(cel).build().isAlwaysTrue(ast);
+
+    assertExact(result, VerificationStatus.VIOLATED);
+  }
+
+  @Test
+  public void isAlwaysTrue_containerFieldsValidateTopLevelKindOnly(
+      @TestParameter({
+            "has(TestAllTypes{repeated_int64: [dyn(1.5)]}.repeated_int64)",
+            "has(TestAllTypes{map_string_int64: {'a': dyn(1.5)}}.map_string_int64)",
+          })
+          String expr)
+      throws Exception {
+    CelAbstractSyntaxTree ast = CEL.compile(expr).getAst();
+
+    CelVerificationResult result = VERIFIER.isAlwaysTrue(ast);
+
+    assertExact(result, VerificationStatus.VERIFIED);
   }
 
   private static CelWitness.Variable generateWitness(
@@ -1303,6 +1352,7 @@ public final class CelVerifierZ3ImplTest {
         "string_int_map == {'a':1, 'b':2, 'c':3, 'd':4, 'e':5, 'f':6} ? string_int_map.exists(k,"
             + " k == 'g') : false"),
     APPROXIMATED_STRING_TO_INT("int('123') == 123"),
+    APPROXIMATED_DYN_WRAPPED_CONVERSION("dyn(int('123')) == 123"),
     APPROXIMATED_DOUBLE_TO_INT("int(1.5) == 1"),
     APPROXIMATED_INT_TO_STRING("string(123) == '123'"),
     APPROXIMATED_RANGE("int('123') > 100 && int('123') < 200"),
@@ -1340,10 +1390,8 @@ public final class CelVerifierZ3ImplTest {
         "dyn({?'a': optional.of(int_list)}) == {'a': [1, 2, 3, 4, 5, dyn('not_an_int')]}"),
     BEYOND_BMC_LIMIT_EQUALITY_WITH_DYN_LIST(
         "int_list == dyn_list && size(dyn_list) == 6 && 'not_an_int' in dyn_list"),
-    BEYOND_BMC_LIMIT_IN_DYN_LIST("size(int_list) == 6 && dyn('not_an_int') in dyn(int_list)"),
     BEYOND_BMC_LIMIT_DYN_IN_NESTED_LIST(
         "size(nested_list) == 1 && dyn([1, 2, 3, 4, 5, dyn('not_an_int')]) in nested_list"),
-    BEYOND_BMC_LIMIT_IN_DYN_MAP("size(string_int_map) == 6 && dyn(1) in dyn(string_int_map)"),
     BEYOND_BMC_LIMIT_IN_DYN_LIST_CONCATENATION("'a' in dyn(int_list + [1])"),
     // A long map's type constraint is truncated even if only its key or its value type is known.
     BEYOND_BMC_LIMIT_DYN_VALUE_MAP_IN_LITERAL(
@@ -1491,7 +1539,10 @@ public final class CelVerifierZ3ImplTest {
         "[1, 2, 3, 4, 5, dyn('not_an_int')] == int_list"),
     BEYOND_BMC_LIMIT_UNCONSTRAINED_MAP_KEY_TYPE(
         "size(string_int_map) == 6 && dyn(1) in string_int_map"),
+    BEYOND_BMC_LIMIT_IN_DYN_LIST("size(int_list) == 6 && dyn('not_an_int') in dyn(int_list)"),
+    BEYOND_BMC_LIMIT_IN_DYN_MAP("size(string_int_map) == 6 && dyn(1) in dyn(string_int_map)"),
     LIST_INDEX_DYN_STRING_KEY("int_list[dyn('0')] == 1"),
+    INT_CONVERSION_REJECTS_DYN_LIST("dyn_var == [1] && dyn(int(dyn_var)) == [1]"),
     NON_BOOL_LOGICAL_OPERAND("dyn(1) && true"),
     ENUM_CONSTANTS_DISTINCT("TestAllTypes.NestedEnum.FOO == TestAllTypes.NestedEnum.BAR"),
     LEADING_DOT_GLOBAL_DISAMBIGUATION_CONTRADICTION("x == 5 && [1, 2].all(x, x > .x)"),
@@ -1664,6 +1715,20 @@ public final class CelVerifierZ3ImplTest {
     STRUCT_LITERAL_ONEOF_ERROR_OVERRIDE_SHORT_CIRCUITED(
         "x <= 0 || has(TestAllTypes{oneof_bool: true, oneof_msg: x > 0 ?"
             + " TestAllTypes.NestedMessage{} : dyn(1 / 0)}.oneof_msg)"),
+    STRUCT_LITERAL_JSON_VALUE_ACCEPTS_EMPTY_AND_FIELD_MASK(
+        "has(TestAllTypes{single_value: google.protobuf.Empty{}}.single_value)"
+            + " && has(TestAllTypes{single_value: google.protobuf.FieldMask{paths:"
+            + " ['foo']}}.single_value)"),
+    STRUCT_LITERAL_JSON_VALUE_STATIC_MESSAGE_KINDS(
+        "has(TestAllTypes{single_value: 1}.single_value) && has(TestAllTypes{single_any:"
+            + " 1}.single_any) && has(TestAllTypes{single_value: int_list}.single_value) &&"
+            + " has(TestAllTypes{single_value: dyn(int_list)}.single_value) &&"
+            + " has(TestAllTypes{single_value: string_int_map}.single_value) &&"
+            + " has(TestAllTypes{single_value: google.protobuf.Int64Value{value: 1}}.single_value)"
+            + " && has(TestAllTypes{single_any: test_all_types}.single_any) && (type(dyn_var) =="
+            + " TestAllTypes ? has(TestAllTypes{single_any: dyn_var}.single_any) : true)"
+            + " && (opt_dyn_var == optional.of(1) ?"
+            + " has(TestAllTypes{?single_value: opt_dyn_var}.single_value) : true)"),
     LOGICAL_OR_CONSTANTS("true || false"),
     TYPE_NOT_STRING("dyn('int') != int && type(x) != dyn('int')"),
     TYPE_OF_TYPE(
@@ -2774,6 +2839,19 @@ public final class CelVerifierZ3ImplTest {
         "dyn_var != 1 || google.protobuf.ListValue{values: dyn_var} != []", "dyn_var = 1"),
     JSON_STRUCT_OF_OTHER_KIND(
         "dyn_var != 1 || google.protobuf.Struct{fields: dyn_var} != {}", "dyn_var = 1"),
+    JSON_VALUE_MESSAGE_VARIABLE(
+        "has(TestAllTypes{single_value: test_all_types}.single_value)", "test_all_types = "),
+    JSON_VALUE_DYN_MESSAGE_VARIABLE(
+        "has(TestAllTypes{single_value: dyn(test_all_types)}.single_value)", "test_all_types = "),
+    JSON_VALUE_NON_JSON_TYPE(
+        "has(TestAllTypes{single_value: dyn(int)}.single_value)",
+        "Condition is not always true\\."),
+    JSON_VALUE_NON_JSON_MESSAGE(
+        "has(TestAllTypes{single_value: TestAllTypes.NestedMessage{}}.single_value)",
+        "Condition is not always true\\."),
+    ANY_FIELD_OPTIONAL_REJECTED(
+        "has(TestAllTypes{single_any: dyn(optional.of(1))}.single_any)",
+        "Condition is not always true\\."),
     STRING_NAMING_TYPE("!(dyn_var == 'int' && dyn_var != int)", "dyn_var = \"int\""),
     // `[NaN]` differs from itself.
     DYNAMIC_LIST_VARIABLE_EQUALITY("dyn_list == dyn_list", "dyn_list = \\[double\\(\"NaN\"\\)\\]"),
@@ -3181,11 +3259,25 @@ public final class CelVerifierZ3ImplTest {
     assertThat(result.message()).contains("request = ");
   }
 
+  @Test
+  public void isSatisfiable_nullJsonNumberValue_unsatisfiable() throws Exception {
+    CelAbstractSyntaxTree ast =
+        CEL.compile("google.protobuf.Value{number_value: dyn(null)} == null").getAst();
+
+    assertExact(VERIFIER.isSatisfiable(ast), VerificationStatus.VIOLATED);
+  }
+
   private enum IsInconclusiveTestCase {
     STRUCT_LITERAL_APPROXIMATE_FIELD_INVALID(
         "TestAllTypes{single_int64: (int('1') == 1 ? dyn(1) : dyn(1.5))}.single_int64 == 1"),
     JSON_VALUE_APPROXIMATE_FIELD_INVALID(
         "google.protobuf.Value{string_value: (int('1') == 1 ? dyn('ok') : dyn(1.5))} == 'ok'"),
+    SINGLE_VALUE_SYMBOLIC_LIST("has(TestAllTypes{single_value: dyn_list}.single_value)"),
+    SINGLE_VALUE_SYMBOLIC_MESSAGE(
+        "type(dyn_var) == TestAllTypes ? has(TestAllTypes{single_value: dyn_var}.single_value) :"
+            + " true"),
+    SINGLE_VALUE_SYMBOLIC_NON_STRING_KEY_MAP(
+        "has(TestAllTypes{single_value: dyn_int_map}.single_value)"),
     // int('5') == 5 is approximate and may really be true, which absorbs the 1 / 0 error.
     APPROXIMATE_MATCH_BEFORE_ERROR(
         "int_list == [1, 0] ? int_list.exists(x, x == 1 ? int('5') == 5 : 1 / x == 1) : true"),
@@ -3285,6 +3377,8 @@ public final class CelVerifierZ3ImplTest {
     // The approximate operand may really be false, which absorbs the error.
     LOGICAL_AND_APPROXIMATE_OPERAND_WITH_ERROR(
         "size(int_list) < 6 || !(dyn(int_list)[5] == 'x' && 1 / 0 == 1)"),
+    JSON_VALUE_DYN_NON_JSON_MESSAGE(
+        "has(TestAllTypes{single_value: dyn(TestAllTypes.NestedMessage{})}.single_value)"),
     ;
 
     private final String expr;

@@ -30,6 +30,7 @@ import dev.cel.common.types.NullableType;
 import dev.cel.common.types.StructType;
 import dev.cel.verifier.CelZ3StructTranslator.StructEntry;
 import dev.cel.verifier.SelectTranslator.FieldAccess;
+import dev.cel.verifier.StructModel.FieldRules;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -47,6 +48,7 @@ final class WktTranslator {
   private final CelZ3TypeSystem typeSystem;
   private final CelZ3TypeConstraintGenerator typeConstraintGenerator;
   private final CelZ3StructTranslator structTranslator;
+  private final FieldValidator fieldValidator;
   private final DefaultValues defaultValues;
 
   static boolean isJsonWkt(String messageName) {
@@ -74,12 +76,14 @@ final class WktTranslator {
       StructEntry entry = structTranslator.translateEntry(entryAst, ast);
       elementsTv.add(entry.valueTv());
 
-      CelType fieldType = CelZ3StructTranslator.declaredFieldType(wktType, entryAst.fieldKey());
-      BoolExpr isValid = structTranslator.fieldKindConstraint(fieldType, entry.value());
-      structTranslator.recordFieldValidity(invalidFields, entryAst.fieldKey(), isValid, entry);
-
-      Expr<?> unwrappedVal = fieldType instanceof EnumType ? typeSystem.mkNull() : entry.value();
       String key = entryAst.fieldKey();
+      CelType fieldType = CelZ3StructTranslator.declaredFieldType(wktType, key);
+      FieldValidation validation =
+          fieldValidator.validateStructEntry(fieldType, FieldRules.NONE, entryAst, entry);
+      structTranslator.recordFieldValidity(invalidFields, key, validation, entry);
+
+      Expr<?> unwrappedVal =
+          fieldType instanceof EnumType ? typeSystem.mkNull() : validation.value();
       FieldAccess prev = fields.put(key, new FieldAccess(entry.hasValue(), unwrappedVal));
       fieldOrder.put(
           key,
@@ -234,11 +238,13 @@ final class WktTranslator {
   WktTranslator(
       CelZ3TranslationContext context,
       CelZ3StructTranslator structTranslator,
+      FieldValidator fieldValidator,
       DefaultValues defaultValues) {
     this.ctx = context.ctx();
     this.typeSystem = context.typeSystem();
     this.typeConstraintGenerator = context.typeConstraintGenerator();
     this.structTranslator = structTranslator;
+    this.fieldValidator = fieldValidator;
     this.defaultValues = defaultValues;
   }
 }

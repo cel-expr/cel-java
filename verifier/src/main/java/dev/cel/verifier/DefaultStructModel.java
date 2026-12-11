@@ -33,7 +33,14 @@ import java.util.Optional;
  */
 final class DefaultStructModel {
   private static final String UNSET_PREFIX = "!unset";
-  private static final String UNMODELED_PRESENCE_REASON = "field presence of struct types";
+  static final String UNMODELED_PRESENCE_REASON = "field presence of struct types";
+  static final StructModel.FieldRules DEFAULT_NULL_RULES =
+      new StructModel.FieldRules() {
+        @Override
+        public boolean approximatesNullField(CelType fieldType) {
+          return ProtoStructModel.isNullUnsetField(fieldType);
+        }
+      };
 
   private final CelZ3TranslationContext context;
   private final Context ctx;
@@ -71,6 +78,11 @@ final class DefaultStructModel {
     @Override
     public boolean sharesOneof(String fieldKey, String otherFieldKey) {
       return false;
+    }
+
+    @Override
+    public StructModel.FieldRules fieldRules(String fieldKey) {
+      return DEFAULT_NULL_RULES;
     }
 
     @Override
