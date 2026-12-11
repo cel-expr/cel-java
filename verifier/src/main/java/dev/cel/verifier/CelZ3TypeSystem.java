@@ -159,6 +159,7 @@ public final class CelZ3TypeSystem {
   private static final String FUNC_MSG_VALUES = "msg_values";
   private static final String FUNC_MSG_PRESENCE = "msg_presence";
   private static final String FUNC_MSG_TYPE_NAME = "msg_type_name";
+  private static final String FUNC_NON_STRUCT_TYPE_NAME = "!non_struct_type_name";
   private static final String FUNC_HAS_TRUNCATED_TYPE_CONSTRAINT = "!has_truncated_type_constraint";
   private static final String FUNC_TRUNCATE_DOUBLE = "!truncate_double";
   private static final String FUNC_HAS_FRACTION = "!has_fraction";
@@ -201,6 +202,7 @@ public final class CelZ3TypeSystem {
   private final FuncDecl msgValuesFunc;
   private final FuncDecl msgPresenceFunc;
   private final FuncDecl msgTypeNameFunc;
+  private final FuncDecl<BoolSort> nonStructTypeNameFunc;
   private final FuncDecl<?> hasTruncatedTypeConstraintFunc;
   private final FuncDecl<IntSort> truncateDoubleFunc;
   private final FuncDecl<BoolSort> hasFractionFunc;
@@ -212,6 +214,7 @@ public final class CelZ3TypeSystem {
   private final Set<Expr<?>> unrestrictedTypeValues;
 
   private final boolean parameterizeUnknowns;
+  private boolean hasValidStructTypeConstraint;
 
   public Expr<?> mkListRefConst(String prefix) {
     return ctx.mkFreshConst(prefix, listRefSort);
@@ -693,6 +696,26 @@ public final class CelZ3TypeSystem {
   /** Checks if the given CelValue is a struct (message). */
   public BoolExpr isStruct(Expr<?> val) {
     return isMessage(val);
+  }
+
+  /** Returns whether {@code typeName} is a non-struct runtime type name. */
+  BoolExpr isNonStructTypeName(String typeName) {
+    return (BoolExpr) ctx.mkApp(nonStructTypeNameFunc, ctx.mkString(typeName));
+  }
+
+  boolean hasValidStructTypeConstraint() {
+    return hasValidStructTypeConstraint;
+  }
+
+  /**
+   * Returns a constraint forbidding {@code val} from taking a non-struct runtime type name if it is
+   * a struct.
+   */
+  public BoolExpr isValidStructTypeName(Expr<?> val) {
+    hasValidStructTypeConstraint = true;
+    return ctx.mkImplies(
+        isStruct(val),
+        ctx.mkNot(ctx.mkApp(nonStructTypeNameFunc, getMsgTypeName(getMessageRef(val)))));
   }
 
   /** Checks if the given CelValue is null. */
@@ -1281,6 +1304,8 @@ public final class CelZ3TypeSystem {
             ctx.mkArraySort(ctx.getStringSort(), ctx.getBoolSort()));
     this.msgTypeNameFunc =
         ctx.mkFuncDecl(FUNC_MSG_TYPE_NAME, new Sort[] {this.messageRefSort}, ctx.getStringSort());
+    this.nonStructTypeNameFunc =
+        ctx.mkFuncDecl(FUNC_NON_STRUCT_TYPE_NAME, ctx.getStringSort(), ctx.getBoolSort());
     this.hasTruncatedTypeConstraintFunc =
         ctx.mkFuncDecl(
             FUNC_HAS_TRUNCATED_TYPE_CONSTRAINT, new Sort[] {this.celValueSort}, ctx.getBoolSort());

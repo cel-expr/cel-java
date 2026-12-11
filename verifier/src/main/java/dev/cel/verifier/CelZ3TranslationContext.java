@@ -53,6 +53,8 @@ final class CelZ3TranslationContext {
   private final Map<String, List<BoolExpr>> approximationTerms;
   private final Map<String, TranslatedValue> symbolTable;
   private final Map<String, TranslatedValue> localScope;
+  private final BoolExpr anyTruncatedTypeConstraint;
+  private boolean hasObservedTruncatedTypeConstraint;
 
   Context ctx() {
     return ctx;
@@ -74,6 +76,15 @@ final class CelZ3TranslationContext {
     return typeProvider;
   }
 
+  BoolExpr anyTruncatedTypeConstraint() {
+    hasObservedTruncatedTypeConstraint = true;
+    return anyTruncatedTypeConstraint;
+  }
+
+  boolean hasObservedTruncatedTypeConstraint() {
+    return hasObservedTruncatedTypeConstraint;
+  }
+
   /** Returns the constraints asserted so far, in insertion order. */
   Set<BoolExpr> constraints() {
     return Collections.unmodifiableSet(constraints);
@@ -86,6 +97,20 @@ final class CelZ3TranslationContext {
   /** Constrains {@code value} to be a CEL value whenever {@code guard} holds. */
   void constrainValidValue(BoolExpr guard, Expr<?> value) {
     addConstraint(ctx.mkImplies(guard, typeSystem.isValidValue(value)));
+  }
+
+  /**
+   * Marks {@code container} as having a truncated type constraint if any of {@code elements} has
+   * one, unless it is an error or unknown: those are shared terms that hold no elements.
+   */
+  void propagateTruncatedTypeConstraint(Expr<?> container, Iterable<Expr<?>> elements) {
+    BoolExpr hasTruncated =
+        ctx.mkOr(
+            typeSystem.isErrorOrUnknown(container),
+            typeSystem.hasTruncatedTypeConstraint(container));
+    for (Expr<?> element : elements) {
+      addConstraint(ctx.mkImplies(typeSystem.hasTruncatedTypeConstraint(element), hasTruncated));
+    }
   }
 
   /** Returns an optional holding {@code value}. */
@@ -245,5 +270,6 @@ final class CelZ3TranslationContext {
     this.approximationTerms = new LinkedHashMap<>();
     this.symbolTable = new HashMap<>();
     this.localScope = new HashMap<>();
+    this.anyTruncatedTypeConstraint = ctx.mkBoolConst("!any_truncated_type_constraint");
   }
 }

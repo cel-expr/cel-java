@@ -323,12 +323,12 @@ final class CelVerifierZ3Impl implements CelVerifier {
       String exactMatchMessage,
       RuntimeChecker runtimeCheck)
       throws CelVerificationException {
-    Solver solver = newSolver(ctx);
-    solver.add(translator.getTypeConstraints().toArray(new BoolExpr[0]));
+    List<BoolExpr> baseConstraints = new ArrayList<>(translator.getTypeConstraints());
 
     // Pass 1: Search for an exact match.
     CelZ3TypeSystem typeSystem = translator.getTypeSystem();
-    Status status = checkSat(solver, typeSystem, condition, ctx.mkNot(taint));
+    Solver solver = newSolver(ctx, baseConstraints);
+    Status status = checkSat(solver, baseConstraints, typeSystem, condition, ctx.mkNot(taint));
     if (status == Status.SATISFIABLE) {
       CelWitness witness = extractWitness(ctx, translator, solver.getModel());
       RuntimeCheck check = runtimeCheck.check(witness, /* countInternalErrors= */ true);
@@ -343,7 +343,8 @@ final class CelVerifierZ3Impl implements CelVerifier {
     }
 
     // Pass 2: Search for an approximate match.
-    status = checkSat(solver, typeSystem, condition);
+    solver = newSolver(ctx, baseConstraints);
+    status = checkSat(solver, baseConstraints, typeSystem, condition);
     if (status == Status.SATISFIABLE) {
       Model model = solver.getModel();
       CelWitness witness = extractWitness(ctx, translator, model);
@@ -366,7 +367,10 @@ final class CelVerifierZ3Impl implements CelVerifier {
     }
 
     // Pass 3: Search for an unmodeled result.
-    status = checkSat(solver, typeSystem, unknownCondition, translator.hasUnmodeledResult());
+    solver = newSolver(ctx, baseConstraints);
+    status =
+        checkSat(
+            solver, baseConstraints, typeSystem, unknownCondition, translator.hasUnmodeledResult());
     if (status == Status.SATISFIABLE) {
       return CelVerificationResult.inconclusive(
           inconclusiveReason(candidate, translator, solver.getModel(), taint));
@@ -437,9 +441,13 @@ final class CelVerifierZ3Impl implements CelVerifier {
     };
   }
 
-  // Throws on a timeout. Leaves the assertions in place unless they're unsatisfiable, so the model
-  // or the reason the solver gave up can be read.
-  private static Status checkSat(Solver solver, CelZ3TypeSystem typeSystem, BoolExpr... assertions)
+  // Throws on a timeout. Avoids solver.pop() across passes (which triggers a Z3 4.14.1
+  // theory_datatype crash) while keeping push() so Z3 uses its incremental SMT core.
+  private static Status checkSat(
+      Solver solver,
+      List<BoolExpr> baseConstraints,
+      CelZ3TypeSystem typeSystem,
+      BoolExpr... assertions)
       throws CelVerificationException {
     solver.push();
     solver.add(assertions);
@@ -458,10 +466,8 @@ final class CelVerifierZ3Impl implements CelVerifier {
         }
         preferences.addAll(moreKnownNames);
       } else {
-        solver.pop();
+        baseConstraints.addAll(definitions);
         solver.add(definitions.toArray(new BoolExpr[0]));
-        solver.push();
-        solver.add(assertions);
       }
       status = solver.check(preferences.toArray(new BoolExpr[0]));
       if (status != Status.SATISFIABLE && !preferences.isEmpty()) {
@@ -470,9 +476,7 @@ final class CelVerifierZ3Impl implements CelVerifier {
         status = solver.check();
       }
     }
-    if (status == Status.UNSATISFIABLE) {
-      solver.pop();
-    } else if (status == Status.UNKNOWN) {
+    if (status == Status.UNKNOWN) {
       String reason = solver.getReasonUnknown();
       if (reason.equals("timeout") || reason.equals("canceled")) {
         throw new CelVerificationException("Verification timed out: " + reason);
@@ -486,11 +490,12 @@ final class CelVerifierZ3Impl implements CelVerifier {
         "Inconclusive: the solver returned unknown status (" + solver.getReasonUnknown() + ").");
   }
 
-  private Solver newSolver(Context ctx) {
+  private Solver newSolver(Context ctx, List<BoolExpr> constraints) {
     Solver solver = ctx.mkSolver();
     Params params = ctx.mkParams();
     params.add("timeout", (int) timeout.toMillis());
     solver.setParameters(params);
+    solver.add(constraints.toArray(new BoolExpr[0]));
     return solver;
   }
 

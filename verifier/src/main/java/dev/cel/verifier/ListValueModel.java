@@ -104,11 +104,7 @@ final class ListValueModel implements ValueModel {
                     .createTypeConstraintForType(elem, ((ListType) listType).elemType())));
       }
     }
-    return TranslatedValue.create(
-        elem,
-        isLiteral ? list.listElementAt(i) : Optional.empty(),
-        typeSystem,
-        list.isApproximate());
+    return list.withZ3Expr(elem, isLiteral ? list.listElementAt(i) : Optional.empty());
   }
 
   ListValueModel(CelZ3TranslationContext context) {

@@ -76,6 +76,7 @@ final class CelZ3StructTranslator {
     ArrayExpr msgPresence = ctx.mkConstArray(ctx.getStringSort(), ctx.mkFalse());
 
     List<TranslatedValue> elementsTv = new ArrayList<>();
+    List<Expr<?>> fieldValues = new ArrayList<>();
     Map<String, TranslatedValue> invalidFields = new LinkedHashMap<>();
     Set<String> fieldKeys = new LinkedHashSet<>();
     Map<String, BoolExpr> lastHasValue = new HashMap<>();
@@ -83,21 +84,26 @@ final class CelZ3StructTranslator {
     Map<String, BoolExpr> fieldActive = new HashMap<>();
 
     for (int i = 0; i < entries.size(); i++) {
-      CelExpr.CelStruct.Entry entryAst = entries.get(i);
-      String fieldKey = entryAst.fieldKey();
+      CelExpr.CelStruct.Entry entryExpr = entries.get(i);
+      String fieldKey = entryExpr.fieldKey();
       Expr<?> key = ctx.mkString(fieldKey);
-      StructEntry entry = translateEntry(entryAst, ast);
+      StructEntry entry = translateEntry(entryExpr, ast);
 
       CelType fieldType = declaredFieldType(structType, fieldKey);
       FieldValidation validation =
           fieldValidator.validateStructEntry(
-              fieldType, literal.fieldRules(fieldKey), entryAst, entry);
+              fieldType, literal.fieldRules(fieldKey), entryExpr, entry);
       // Leave unset fields at Unknown so Z3 compares structs structurally without quantifiers.
       BoolExpr isUnset =
           literal.unsetCondition(
               fieldKey, fieldType, validation.value(), validation.isValid(), entry.hasValue());
       recordFieldValidity(invalidFields, fieldKey, validation, entry);
       elementsTv.add(entry.valueTv());
+      // Concrete fields enforce element types statically, so only non-concrete fields can expose
+      // a truncated type constraint through struct equality.
+      if (!CelZ3OperatorTranslator.isConcrete(fieldType)) {
+        fieldValues.add(validation.value());
+      }
 
       BoolExpr shouldBypass = ctx.mkOr(ctx.mkNot(entry.hasValue()), isUnset);
       boolean isRepeatedEntry = !fieldKeys.add(fieldKey);
@@ -157,9 +163,10 @@ final class CelZ3StructTranslator {
     context.addConstraint(ctx.mkEq(typeSystem.getMsgValues(msgRef), msgValues));
     context.addConstraint(ctx.mkEq(typeSystem.getMsgPresence(msgRef), msgPresence));
 
+    Expr<?> msgVal = typeSystem.wrapMessage(msgRef);
+    context.propagateTruncatedTypeConstraint(msgVal, fieldValues);
     elementsTv.addAll(invalidFields.values());
-    return TranslatedValue.propagateStrict(
-        ctx, typeSystem, typeSystem.wrapMessage(msgRef), celExpr, baseTaint, elementsTv);
+    return TranslatedValue.propagateStrict(ctx, typeSystem, msgVal, celExpr, baseTaint, elementsTv);
   }
 
   StructType declaredStructType(String messageName) {
@@ -182,7 +189,7 @@ final class CelZ3StructTranslator {
         .orElseGet(() -> defaultStructModel.newLiteral(structType));
   }
 
-  static CelType declaredFieldType(StructType structType, String fieldKey) {
+  static Optional<CelType> findDeclaredFieldType(StructType structType, String fieldKey) {
     Optional<CelType> field = structType.findField(fieldKey).map(StructType.Field::type);
     if (!field.isPresent() && structType instanceof ProtoMessageType) {
       field =
@@ -190,13 +197,18 @@ final class CelZ3StructTranslator {
               .findExtension(fieldKey)
               .map(ProtoMessageType.Extension::type);
     }
-    return field.orElseThrow(() ->
-        new IllegalArgumentException(
-            "Field "
-                + fieldKey
-                + " is not declared by struct type "
-                + structType.name()
-                + ". Declare the verifier with the same struct type as the compiler."));
+    return field;
+  }
+
+  static CelType declaredFieldType(StructType structType, String fieldKey) {
+    return findDeclaredFieldType(structType, fieldKey)
+        .orElseThrow(() ->
+            new IllegalArgumentException(
+                "Field "
+                    + fieldKey
+                    + " is not declared by struct type "
+                    + structType.name()
+                    + ". Declare the verifier with the same struct type as the compiler."));
   }
 
   static final class StructEntry {
@@ -233,8 +245,7 @@ final class CelZ3StructTranslator {
     Expr<?> checkedValue =
         typeSystem.withRuntimeError(
             value, ctx.mkAnd(ctx.mkNot(typeSystem.isUnknown(value)), ctx.mkNot(isOptional)));
-    TranslatedValue checkedTv =
-        TranslatedValue.create(checkedValue, entry.value(), typeSystem, valueTv.isApproximate());
+    TranslatedValue checkedTv = valueTv.withZ3Expr(checkedValue, entry.value());
     Expr<?> optRef = typeSystem.getOptionalRef(checkedValue);
     return new StructEntry(
         checkedTv,
@@ -255,11 +266,15 @@ final class CelZ3StructTranslator {
     invalidFields.put(
         fieldKey,
         TranslatedValue.create(
-            typeSystem.withRuntimeError(
-                typeSystem.mkNull(),
-                CelZ3Exprs.mkAndFlattened(ctx, entry.hasValue(), ctx.mkNot(validation.isValid()))),
-            typeSystem,
-            isApproximate));
+                typeSystem.withRuntimeError(
+                    typeSystem.mkNull(),
+                    CelZ3Exprs.mkAndFlattened(
+                        ctx, entry.hasValue(), ctx.mkNot(validation.isValid()))),
+                typeSystem,
+                isApproximate)
+            .withMayHaveUnverifiedEntry(
+                CelZ3Exprs.mkAndFlattened(
+                    ctx, entry.hasValue(), validation.mayHaveUnverifiedEntry())));
   }
 
   private TranslatedValue translateExpr(CelExpr expr, CelAbstractSyntaxTree ast) {
