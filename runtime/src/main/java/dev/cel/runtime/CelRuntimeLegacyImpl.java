@@ -43,12 +43,15 @@ import dev.cel.common.internal.DynamicProto;
 import dev.cel.common.internal.ProtoMessageFactory;
 import dev.cel.common.types.CelTypeProvider;
 import dev.cel.common.types.CelTypes;
+import dev.cel.common.types.DefaultTypeProvider;
 import dev.cel.common.values.CelValueConverter;
 import dev.cel.common.values.CelValueProvider;
 import dev.cel.runtime.standard.IntFunction.IntOverload;
 import java.util.Arrays;
 import java.util.HashMap;
+import java.util.LinkedHashSet;
 import java.util.Optional;
+import java.util.Set;
 import java.util.function.Function;
 import org.jspecify.annotations.Nullable;
 
@@ -84,6 +87,7 @@ public final class CelRuntimeLegacyImpl implements CelRuntime {
   private final ImmutableSet<CelRuntimeLibrary> celRuntimeLibraries;
 
   private final ImmutableList<CelFunctionBinding> celFunctionBindings;
+  private final ImmutableSet<CelTypeProvider> celTypeProviders;
   private final CelAsyncEvaluationOptions asyncEvaluationOptions;
   private final @Nullable ListeningExecutorService asyncExecutor;
 
@@ -105,6 +109,10 @@ public final class CelRuntimeLegacyImpl implements CelRuntime {
             .addLibraries(celRuntimeLibraries)
             .addFunctionBindings(celFunctionBindings)
             .setAsyncEvaluationOptions(asyncEvaluationOptions);
+
+    for (CelTypeProvider typeProvider : celTypeProviders) {
+      builder.addTypeProvider(typeProvider);
+    }
 
     if (customTypeFactory != null) {
       builder.setTypeFactory(customTypeFactory);
@@ -141,6 +149,7 @@ public final class CelRuntimeLegacyImpl implements CelRuntime {
     @VisibleForTesting CelAsyncEvaluationOptions asyncEvaluationOptions;
     @VisibleForTesting @Nullable ListeningExecutorService asyncExecutor;
 
+    private final Set<CelTypeProvider> celTypeProviders;
     private CelOptions options;
 
     private ExtensionRegistry extensionRegistry;
@@ -205,8 +214,16 @@ public final class CelRuntimeLegacyImpl implements CelRuntime {
 
     @Override
     public CelRuntimeBuilder setTypeProvider(CelTypeProvider celTypeProvider) {
-      throw new UnsupportedOperationException(
-          "setTypeProvider is not supported for legacy runtime");
+      CelTypeProvider provider = checkNotNull(celTypeProvider);
+      celTypeProviders.clear();
+      celTypeProviders.add(provider);
+      return this;
+    }
+
+    @Override
+    public CelRuntimeBuilder addTypeProvider(CelTypeProvider celTypeProvider) {
+      celTypeProviders.add(checkNotNull(celTypeProvider));
+      return this;
     }
 
     @Override
@@ -312,6 +329,9 @@ public final class CelRuntimeLegacyImpl implements CelRuntime {
       DynamicProto dynamicProto = DynamicProto.create(runtimeTypeFactory);
       RuntimeEquality runtimeEquality = ProtoMessageRuntimeEquality.create(dynamicProto, options);
 
+      // Snapshot user-configured type providers before libraries run so toRuntimeBuilder() excludes
+      // library-registered providers.
+      ImmutableSet<CelTypeProvider> userTypeProviders = ImmutableSet.copyOf(celTypeProviders);
       ImmutableSet<CelRuntimeLibrary> runtimeLibraries = celRuntimeLibraries.build();
       // Add libraries, such as extensions
       for (CelRuntimeLibrary celLibrary : runtimeLibraries) {
@@ -322,6 +342,15 @@ public final class CelRuntimeLegacyImpl implements CelRuntime {
           celLibrary.setRuntimeOptions(this);
         }
       }
+
+      CelTypeProvider combinedTypeProvider =
+          celTypeProviders.isEmpty()
+              ? DefaultTypeProvider.getInstance()
+              : new CelTypeProvider.CombinedCelTypeProvider(
+                  ImmutableList.<CelTypeProvider>builder()
+                      .add(DefaultTypeProvider.getInstance())
+                      .addAll(celTypeProviders)
+                      .build());
 
       DefaultDispatcher.Builder dispatcherBuilder = DefaultDispatcher.newBuilder();
       for (CelFunctionBinding standardFunctionBinding :
@@ -361,9 +390,10 @@ public final class CelRuntimeLegacyImpl implements CelRuntime {
         runtimeTypeProvider = new DescriptorMessageProvider(runtimeTypeFactory, options);
       }
 
+      @SuppressWarnings("deprecation") // DescriptorTypeResolver is required by the legacy runtime.
       DefaultInterpreter interpreter =
           new DefaultInterpreter(
-              DescriptorTypeResolver.create(celValueConverter),
+              DescriptorTypeResolver.create(combinedTypeProvider, celValueConverter),
               runtimeTypeProvider,
               dispatcherBuilder.build(),
               options);
@@ -374,6 +404,7 @@ public final class CelRuntimeLegacyImpl implements CelRuntime {
           standardEnvironmentEnabled,
           extensionRegistry,
           customTypeFactory,
+          userTypeProviders,
           overriddenStandardFunctions,
           fileDescriptors,
           runtimeLibraries,
@@ -447,6 +478,7 @@ public final class CelRuntimeLegacyImpl implements CelRuntime {
       this.celRuntimeLibraries = ImmutableSet.builder();
       this.extensionRegistry = ExtensionRegistry.getEmptyRegistry();
       this.customTypeFactory = null;
+      this.celTypeProviders = new LinkedHashSet<>();
       this.asyncEvaluationOptions = CelAsyncEvaluationOptions.defaultOptions();
       this.asyncExecutor = null;
     }
@@ -458,6 +490,7 @@ public final class CelRuntimeLegacyImpl implements CelRuntime {
       boolean standardEnvironmentEnabled,
       ExtensionRegistry extensionRegistry,
       @Nullable Function<String, Message.Builder> customTypeFactory,
+      ImmutableSet<CelTypeProvider> celTypeProviders,
       @Nullable CelStandardFunctions overriddenStandardFunctions,
       ImmutableSet<FileDescriptor> fileDescriptors,
       ImmutableSet<CelRuntimeLibrary> celRuntimeLibraries,
@@ -469,6 +502,7 @@ public final class CelRuntimeLegacyImpl implements CelRuntime {
     this.standardEnvironmentEnabled = standardEnvironmentEnabled;
     this.extensionRegistry = extensionRegistry;
     this.customTypeFactory = customTypeFactory;
+    this.celTypeProviders = celTypeProviders;
     this.overriddenStandardFunctions = overriddenStandardFunctions;
     this.fileDescriptors = fileDescriptors;
     this.celRuntimeLibraries = celRuntimeLibraries;
