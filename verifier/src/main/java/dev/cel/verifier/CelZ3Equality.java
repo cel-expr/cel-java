@@ -230,6 +230,20 @@ final class CelZ3Equality {
     return approximateWhere(approximation, relation, exact, taints);
   }
 
+  /**
+   * Taints a comparison against a container literal longer than the unroll limit when either side
+   * has truncated selected-field rules.
+   */
+  BoolExpr truncatedFieldRuleTaint(TranslatedValue a, TranslatedValue b, int literalSize) {
+    if (literalSize <= comprehensionUnrollLimit) {
+      return ctx.mkFalse();
+    }
+    return context.recordUnrollLimitApproximation(
+        ctx.mkOr(
+            typeSystem.hasTruncatedFieldRule(a.z3Expr()),
+            typeSystem.hasTruncatedFieldRule(b.z3Expr())));
+  }
+
   /** Lists and maps compared up to the unroll limit may differ past it. */
   BoolExpr approximatePastUnrollLimit(
       IntExpr length, Expr<?> z3Expr0, Expr<?> z3Expr1, List<BoolExpr> taints) {
@@ -254,10 +268,13 @@ final class CelZ3Equality {
       return ctx.mkFalse();
     }
     return context.recordUnrollLimitApproximation(
-        CelZ3Exprs.mkOrFlattened(
+        CelZ3Exprs.mkAndFlattened(
             ctx,
-            typeSystem.hasTruncatedTypeConstraint(a.z3Expr()),
-            typeSystem.hasTruncatedTypeConstraint(b.z3Expr())));
+            context.anyTruncatedTypeConstraint(),
+            CelZ3Exprs.mkOrFlattened(
+                ctx,
+                typeSystem.hasTruncatedTypeConstraint(a.z3Expr()),
+                typeSystem.hasTruncatedTypeConstraint(b.z3Expr()))));
   }
 
   /** Whether values of these types are equal exactly when their terms are. */

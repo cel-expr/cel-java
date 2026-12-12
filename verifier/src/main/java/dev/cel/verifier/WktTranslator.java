@@ -18,7 +18,6 @@ import com.google.common.collect.ImmutableList;
 import com.microsoft.z3.BoolExpr;
 import com.microsoft.z3.Context;
 import com.microsoft.z3.Expr;
-import com.microsoft.z3.FPExpr;
 import com.microsoft.z3.IntExpr;
 import dev.cel.common.CelAbstractSyntaxTree;
 import dev.cel.common.ast.CelExpr;
@@ -42,7 +41,6 @@ final class WktTranslator {
   private static final String VALUE_FIELD = "value";
   private static final String SECONDS_FIELD = "seconds";
   private static final String NANOS_FIELD = "nanos";
-  private static final long MAX_UINT32 = 0xFFFFFFFFL;
 
   private final Context ctx;
   private final CelZ3TypeSystem typeSystem;
@@ -72,14 +70,14 @@ final class WktTranslator {
     Map<String, IntExpr> fieldOrder = new HashMap<>();
     Map<String, TranslatedValue> invalidFields = new LinkedHashMap<>();
     for (int i = 0; i < entries.size(); i++) {
-      CelExpr.CelStruct.Entry entryAst = entries.get(i);
-      StructEntry entry = structTranslator.translateEntry(entryAst, ast);
+      CelExpr.CelStruct.Entry entryExpr = entries.get(i);
+      StructEntry entry = structTranslator.translateEntry(entryExpr, ast);
       elementsTv.add(entry.valueTv());
 
-      String key = entryAst.fieldKey();
+      String key = entryExpr.fieldKey();
       CelType fieldType = CelZ3StructTranslator.declaredFieldType(wktType, key);
       FieldValidation validation =
-          fieldValidator.validateStructEntry(fieldType, FieldRules.NONE, entryAst, entry);
+          fieldValidator.validateStructEntry(fieldType, FieldRules.JSON, entryExpr, entry);
       structTranslator.recordFieldValidity(invalidFields, key, validation, entry);
 
       Expr<?> unwrappedVal =
@@ -125,26 +123,13 @@ final class WktTranslator {
     BoolExpr validValue =
         typeConstraintGenerator.createTypeConstraintForType(currentVal, targetType);
     if (typeName.equals(CelTypes.INT32_WRAPPER_MESSAGE)) {
-      IntExpr intVal = typeSystem.getInt(currentVal);
-      validValue =
-          ctx.mkAnd(
-              validValue,
-              ctx.mkGe(intVal, ctx.mkInt(Integer.MIN_VALUE)),
-              ctx.mkLe(intVal, ctx.mkInt(Integer.MAX_VALUE)));
+      validValue = ctx.mkAnd(validValue, typeSystem.inInt32Range(currentVal));
     } else if (typeName.equals(CelTypes.UINT32_WRAPPER_MESSAGE)) {
-      IntExpr uintVal = typeSystem.getUint(currentVal);
-      validValue =
-          ctx.mkAnd(
-              validValue,
-              ctx.mkGe(uintVal, ctx.mkInt(0)),
-              ctx.mkLe(uintVal, ctx.mkInt(MAX_UINT32)));
+      validValue = ctx.mkAnd(validValue, typeSystem.inUint32Range(currentVal));
     } else if (typeName.equals(CelTypes.FLOAT_WRAPPER_MESSAGE)) {
-      FPExpr doubleVal = typeSystem.getDouble(currentVal);
-      FPExpr narrowedFloat =
-          ctx.mkFPToFP(ctx.mkFPRoundNearestTiesToEven(), doubleVal, ctx.mkFPSortSingle());
-      FPExpr widenedDouble =
-          ctx.mkFPToFP(ctx.mkFPRoundNearestTiesToEven(), narrowedFloat, ctx.mkFPSortDouble());
-      currentVal = typeSystem.wrapDouble(widenedDouble);
+      currentVal =
+          typeSystem.wrapDouble(
+              typeSystem.narrowToFloat(validValue, typeSystem.getDouble(currentVal)));
     }
     currentVal = typeSystem.withRuntimeError(currentVal, ctx.mkNot(validValue));
     return TranslatedValue.propagateStrict(ctx, typeSystem, currentVal, celExpr, entryTvs);
@@ -224,11 +209,11 @@ final class WktTranslator {
       CelAbstractSyntaxTree ast,
       List<TranslatedValue> entryTvs) {
     Expr<?> currentVal = defaultValue;
-    for (CelExpr.CelStruct.Entry entryAst : createStruct.entries()) {
-      if (!entryAst.fieldKey().equals(fieldName)) {
+    for (CelExpr.CelStruct.Entry entryExpr : createStruct.entries()) {
+      if (!entryExpr.fieldKey().equals(fieldName)) {
         continue;
       }
-      StructEntry entry = structTranslator.translateEntry(entryAst, ast);
+      StructEntry entry = structTranslator.translateEntry(entryExpr, ast);
       entryTvs.add(entry.valueTv());
       currentVal = ctx.mkITE(entry.hasValue(), entry.value(), defaultValue);
     }
