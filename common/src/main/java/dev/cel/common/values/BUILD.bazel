@@ -322,6 +322,7 @@ java_library(
     name = "proto_message_lite_value",
     srcs = [
         "ProtoLiteCelValueConverter.java",
+        "ProtoLiteEquality.java",
         "ProtoMessageLiteValue.java",
         "RawProtoMessageLiteValue.java",
         "WireMessageLite.java",
@@ -356,6 +357,7 @@ cel_android_library(
     name = "proto_message_lite_value_android",
     srcs = [
         "ProtoLiteCelValueConverter.java",
+        "ProtoLiteEquality.java",
         "ProtoMessageLiteValue.java",
         "RawProtoMessageLiteValue.java",
         "WireMessageLite.java",

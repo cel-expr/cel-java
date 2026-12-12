@@ -418,7 +418,8 @@ public abstract class CelOptions {
     public abstract Builder enableUnsignedLongs(boolean value);
 
     /**
-     * Perform equality using {@code ProtoEquality} proto equality.
+     * Perform equality using {@code ProtoEquality} proto equality. Always enabled in {@code
+     * CelLiteRuntime}.
      *
      * <p>CEL's alternative implementation to the {@code Message#equals} comes with a few key
      * differences:

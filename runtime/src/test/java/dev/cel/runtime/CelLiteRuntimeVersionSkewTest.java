@@ -1278,24 +1278,46 @@ public final class CelLiteRuntimeVersionSkewTest {
   }
 
   @Test
-  public void submessageEquality_withKnownSubmessageDescriptor_throwsUnsupportedOperationException(
-      @TestParameter({
-            "msg.single_nested_message == msg.single_nested_message",
-            "msg.repeated_nested_message == msg.repeated_nested_message"
-          })
-          String expr)
-      throws Exception {
+  @TestParameters({"{bb: 123, expected: true}", "{bb: 999, expected: false}"})
+  public void submessageEquality_withKnownSubmessageDescriptor_comparesMessages(
+      int bb, boolean expected) throws Exception {
     CelAbstractSyntaxTree optimizedAst =
-        serverOptimizer.optimize(serverCompiler.compile(expr).getAst());
-    Program program = clientRuntime.createProgram(optimizedAst);
+        serverOptimizer.optimize(
+            serverCompiler
+                .compile("msg.single_nested_message == nested_msg.payload.single_nested_message")
+                .getAst());
+    NestedTestAllTypes other =
+        NestedTestAllTypes.newBuilder()
+            .setPayload(
+                TestAllTypes.newBuilder()
+                    .setSingleNestedMessage(NestedMessage.newBuilder().setBb(bb)))
+            .build();
 
-    CelEvaluationException thrown =
-        assertThrows(
-            CelEvaluationException.class,
-            () -> program.eval(ImmutableMap.of("msg", POPULATED_SERVER_MESSAGE)));
+    Object result =
+        clientRuntime
+            .createProgram(optimizedAst)
+            .eval(ImmutableMap.of("msg", POPULATED_SERVER_MESSAGE, "nested_msg", other));
 
-    assertThat(thrown).hasCauseThat().isInstanceOf(UnsupportedOperationException.class);
-    assertThat(thrown).hasCauseThat().hasMessageThat().contains("not supported for MessageLite");
+    assertThat(result).isEqualTo(expected);
+  }
+
+  @Test
+  public void messageEquality_nanInFieldUnknownToClient_comparesByBytes() throws Exception {
+    CelAbstractSyntaxTree optimizedAst =
+        serverOptimizer.optimize(serverCompiler.compile("msg == nested_msg.payload").getAst());
+    TestAllTypes nan = TestAllTypes.newBuilder().setSingleDouble(Double.NaN).build();
+
+    Object result =
+        clientRuntime
+            .createProgram(optimizedAst)
+            .eval(
+                ImmutableMap.of(
+                    "msg",
+                    nan,
+                    "nested_msg",
+                    NestedTestAllTypes.newBuilder().setPayload(nan).build()));
+
+    assertThat(result).isEqualTo(true);
   }
 
   @Test
