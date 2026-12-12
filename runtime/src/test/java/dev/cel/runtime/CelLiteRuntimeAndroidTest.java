@@ -40,6 +40,9 @@ import com.google.testing.junit.testparameterinjector.TestParameters;
 import dev.cel.common.CelAbstractSyntaxTree;
 import dev.cel.common.CelOptions;
 import dev.cel.common.internal.ProtoTimeUtils;
+import dev.cel.common.types.CelType;
+import dev.cel.common.types.CelTypeProvider;
+import dev.cel.common.types.OpaqueType;
 import dev.cel.common.values.CelByteString;
 import dev.cel.common.values.CelValueProvider;
 import dev.cel.common.values.ProtoMessageLiteValueProvider;
@@ -62,6 +65,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 
@@ -159,6 +163,23 @@ public class CelLiteRuntimeAndroidTest {
         .inOrder();
     assertThat(newRuntimeBuilder.customFunctionBindings).hasSize(1);
     assertThat(newRuntimeBuilder.customFunctionBindings).containsKey("string_isEmpty");
+  }
+
+  @Test
+  public void toRuntimeBuilder_preservesUserTypeProviders_excludesLibraryProviders() {
+    CelTypeProvider libProvider = singleTypeProvider(OpaqueType.create("custom.LibType"));
+    CelTypeProvider userProviderA = singleTypeProvider(OpaqueType.create("custom.UserTypeA"));
+    CelTypeProvider userProviderB = singleTypeProvider(OpaqueType.create("custom.UserTypeB"));
+    CelLiteRuntime runtime =
+        CelLiteRuntimeFactory.newLiteRuntimeBuilder()
+            .addLibraries(builder -> builder.addTypeProvider(libProvider))
+            .setTypeProvider(userProviderA)
+            .addTypeProvider(userProviderB)
+            .build();
+
+    CelLiteRuntimeImpl.Builder rebuilt = (CelLiteRuntimeImpl.Builder) runtime.toRuntimeBuilder();
+
+    assertThat(rebuilt.celTypeProviders).containsExactly(userProviderA, userProviderB).inOrder();
   }
 
   @Test
@@ -933,5 +954,19 @@ public class CelLiteRuntimeAndroidTest {
     CelOptionsTestCase(CelOptions celOptions) {
       this.celOptions = celOptions;
     }
+  }
+
+  private static CelTypeProvider singleTypeProvider(CelType celType) {
+    return new CelTypeProvider() {
+      @Override
+      public ImmutableList<CelType> types() {
+        return ImmutableList.of(celType);
+      }
+
+      @Override
+      public Optional<CelType> findType(String typeName) {
+        return celType.name().equals(typeName) ? Optional.of(celType) : Optional.empty();
+      }
+    };
   }
 }
