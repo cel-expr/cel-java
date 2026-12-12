@@ -73,7 +73,7 @@ TRUTH_VERSION = "1.4.5"
 
 PROTOBUF_JAVA_VERSION = "4.36.2"
 
-CEL_VERSION = "0.15.0"
+CEL_VERSION = "0.16.0"
 
 # Compile only artifacts
 [
