@@ -21,6 +21,7 @@ import dev.cel.common.CelOptions;
 import dev.cel.common.annotations.Internal;
 import dev.cel.common.exceptions.CelAttributeNotFoundException;
 import dev.cel.common.internal.ComparisonFunctions;
+import dev.cel.common.values.StructValue;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
@@ -172,7 +173,11 @@ public class RuntimeEquality {
 
   boolean protoEquals(MessageLiteOrBuilder x, MessageLiteOrBuilder y) {
     // TODO: Implement when CelLiteDescriptor is available
-    throw new UnsupportedOperationException(
+    throw unsupportedProtoEquality();
+  }
+
+  private static UnsupportedOperationException unsupportedProtoEquality() {
+    return new UnsupportedOperationException(
         "Proto Differencer equality is not supported for MessageLite.");
   }
 
@@ -234,6 +239,9 @@ public class RuntimeEquality {
     if (v instanceof Double) {
       return ((Double) v).isNaN();
     }
+    if (v instanceof StructValue) {
+      return !equalsItself(v);
+    }
     if (celOptions.enableProtoDifferencerEquality() && v instanceof MessageLiteOrBuilder) {
       return !protoEquals((MessageLiteOrBuilder) v, (MessageLiteOrBuilder) v);
     }
@@ -290,7 +298,18 @@ public class RuntimeEquality {
       }
       return h;
     }
+    if (object instanceof StructValue) {
+      boolean unused = equalsItself(object);
+    }
+    if (celOptions.enableProtoDifferencerEquality() && object instanceof MessageLiteOrBuilder) {
+      throw unsupportedProtoEquality();
+    }
     return Objects.hashCode(object);
+  }
+
+  @SuppressWarnings("SelfEquals") // Runs the type and wire checks of descriptorless messages.
+  private static boolean equalsItself(Object value) {
+    return value.equals(value);
   }
 
   private static Optional<UnsignedLong> doubleToUnsignedLossless(Number v) {

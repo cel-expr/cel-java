@@ -192,10 +192,6 @@ _TESTS_TO_SKIP_LITE_BASE = _TESTS_TO_SKIP_PLANNER + [
     "proto2/extensions_has",
     "proto2/extensions_get",
 
-    # TODO: Comparing a message with a value of another type, such as null, is not
-    # yet supported in CelLiteRuntime.
-    "comparisons/eq_literal/not_eq_dyn_proto2_msg_null,not_eq_dyn_proto3_msg_null",
-
     # TODO: Message equality is not yet supported in CelLiteRuntime.
     "comparisons/eq_wrapper/eq_proto2,eq_proto3,eq_proto2_missing_fields_neq,eq_proto3_missing_fields_neq,eq_proto_nan_equal,eq_proto_different_types",
     "comparisons/eq_wrapper/eq_proto2_any_unpack_equal,eq_proto2_any_unpack_not_equal,eq_proto2_any_unpack_bytewise_fallback_not_equal,eq_proto2_any_unpack_bytewise_fallback_equal,eq_proto3_any_unpack_equal,eq_proto3_any_unpack_not_equal,eq_proto3_any_unpack_bytewise_fallback_not_equal,eq_proto3_any_unpack_bytewise_fallback_equal",

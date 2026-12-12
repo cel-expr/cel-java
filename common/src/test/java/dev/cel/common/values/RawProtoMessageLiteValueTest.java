@@ -21,6 +21,7 @@ import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.ImmutableSet;
 import com.google.common.primitives.UnsignedLong;
+import com.google.common.testing.EqualsTester;
 import com.google.protobuf.ByteString;
 import com.google.protobuf.CodedOutputStream;
 import com.google.protobuf.WireFormat;
@@ -101,31 +102,58 @@ public final class RawProtoMessageLiteValueTest {
   }
 
   @Test
-  @SuppressWarnings("SelfEquals") // Testing that equals throws even on self-comparison
-  public void equals_throwsUnsupportedOperationException() {
-    RawProtoMessageLiteValue value1 =
-        RawProtoMessageLiteValue.create(ByteString.EMPTY, "custom.Message", EMPTY_CONVERTER);
-    RawProtoMessageLiteValue value2 =
-        RawProtoMessageLiteValue.create(ByteString.EMPTY, "custom.Message", EMPTY_CONVERTER);
+  public void equalsAndHashCode() throws Exception {
+    ByteString order1 =
+        encode(out -> {
+          out.writeInt64(1, 10L);
+          out.writeString(2, "a");
+        });
+    ByteString order2 =
+        encode(out -> {
+          out.writeString(2, "a");
+          out.writeInt64(1, 10L);
+        });
 
-    UnsupportedOperationException selfThrown =
-        assertThrows(UnsupportedOperationException.class, () -> value1.equals(value1));
-    UnsupportedOperationException otherThrown =
-        assertThrows(UnsupportedOperationException.class, () -> value1.equals(value2));
-
-    assertThat(selfThrown).hasMessageThat().isEqualTo("Message equality is not supported");
-    assertThat(otherThrown).hasMessageThat().isEqualTo("Message equality is not supported");
+    new EqualsTester()
+        .addEqualityGroup(
+            RawProtoMessageLiteValue.create(order1, "custom.Message", EMPTY_CONVERTER),
+            RawProtoMessageLiteValue.create(order2, "custom.Message", EMPTY_CONVERTER),
+            RawProtoMessageLiteValue.create(
+                order1, "custom.Message", EMPTY_CONVERTER, /* isView= */ true))
+        .addEqualityGroup(
+            RawProtoMessageLiteValue.create(
+                encode(out -> out.writeInt64(1, 99L)), "custom.Message", EMPTY_CONVERTER))
+        .addEqualityGroup(RawProtoMessageLiteValue.create(order1, "other.Message", EMPTY_CONVERTER))
+        .testEquals();
   }
 
   @Test
-  public void hashCode_throwsUnsupportedOperationException() {
-    RawProtoMessageLiteValue value =
-        RawProtoMessageLiteValue.create(ByteString.EMPTY, "custom.Message", EMPTY_CONVERTER);
+  public void equals_unknownType_throws(@TestParameter({"", "custom.Message"}) String otherType) {
+    RawProtoMessageLiteValue unknown =
+        RawProtoMessageLiteValue.create(ByteString.EMPTY, EMPTY_CONVERTER);
+    RawProtoMessageLiteValue other =
+        RawProtoMessageLiteValue.create(ByteString.EMPTY, otherType, EMPTY_CONVERTER);
 
-    UnsupportedOperationException thrown =
-        assertThrows(UnsupportedOperationException.class, value::hashCode);
+    IllegalArgumentException forward =
+        assertThrows(IllegalArgumentException.class, () -> unknown.equals(other));
+    IllegalArgumentException backward =
+        assertThrows(IllegalArgumentException.class, () -> other.equals(unknown));
 
-    assertThat(thrown).hasMessageThat().isEqualTo("Message equality is not supported");
+    assertThat(forward).hasMessageThat().isEqualTo("cannot compare messages of unknown type");
+    assertThat(backward).hasMessageThat().isEqualTo("cannot compare messages of unknown type");
+  }
+
+  @Test
+  public void equals_malformedBytes_throws() {
+    ByteString malformed = ByteString.copyFromUtf8("test");
+    RawProtoMessageLiteValue x =
+        RawProtoMessageLiteValue.create(malformed, "custom.Message", EMPTY_CONVERTER);
+    RawProtoMessageLiteValue y =
+        RawProtoMessageLiteValue.create(malformed, "custom.Message", EMPTY_CONVERTER);
+
+    IllegalArgumentException e = assertThrows(IllegalArgumentException.class, () -> x.equals(y));
+
+    assertThat(e).hasMessageThat().isEqualTo("Failed to decode proto message");
   }
 
   @Test

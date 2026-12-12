@@ -30,6 +30,7 @@ import dev.cel.common.internal.DefaultMessageFactory;
 import dev.cel.common.internal.DynamicProto;
 import dev.cel.common.values.ProtoMessageLiteValueProvider;
 import dev.cel.expr.conformance.proto2.TestAllTypes;
+import dev.cel.expr.conformance.proto2.TestAllTypesCelDescriptor;
 import java.util.Collections;
 import java.util.LinkedList;
 import java.util.Map;
@@ -42,6 +43,14 @@ public final class RuntimeEqualityTest {
 
   private static final RuntimeEquality RUNTIME_EQUALITY =
       RuntimeEquality.create(RuntimeHelpers.create(), CelOptions.DEFAULT);
+  private static final Object STRUCT_VALUE =
+      ProtoMessageLiteValueProvider.newInstance(TestAllTypesCelDescriptor.getDescriptor())
+          .protoCelValueConverter()
+          .toRuntimeValue(TestAllTypes.getDefaultInstance());
+  private static final Object UNKNOWN_WIRE_MESSAGE =
+      ProtoMessageLiteValueProvider.newInstance()
+          .protoCelValueConverter()
+          .toRuntimeValue(TestAllTypes.getDefaultInstance());
 
   @SuppressWarnings("ImmutableEnumChecker") // Test only
   private enum EqualPairTestCase {
@@ -86,6 +95,20 @@ public final class RuntimeEqualityTest {
     private final Object value;
 
     IdenticalNanReferenceTestCase(Object value) {
+      this.value = value;
+    }
+  }
+
+  @SuppressWarnings("ImmutableEnumChecker") // Test only
+  private enum IdenticalUnknownWireMessageTestCase {
+    VALUE(UNKNOWN_WIRE_MESSAGE),
+    OPTIONAL(Optional.of(UNKNOWN_WIRE_MESSAGE)),
+    LIST(ImmutableList.of(UNKNOWN_WIRE_MESSAGE)),
+    MAP_VALUE(ImmutableMap.of("k", UNKNOWN_WIRE_MESSAGE));
+
+    private final Object value;
+
+    IdenticalUnknownWireMessageTestCase(Object value) {
       this.value = value;
     }
   }
@@ -194,6 +217,7 @@ public final class RuntimeEqualityTest {
         () -> protoEquality.objectEquals(fullMessage, liteOnly));
     assertThrows(
         UnsupportedOperationException.class, () -> protoEquality.objectEquals(liteOnly, liteOnly));
+    assertThrows(UnsupportedOperationException.class, () -> protoEquality.hashCode(liteOnly));
   }
 
   @Test
@@ -205,45 +229,69 @@ public final class RuntimeEqualityTest {
   }
 
   @Test
-  public void objectEquals_messageLite_throws() {
-    TestAllTypes.Builder builder = TestAllTypes.newBuilder();
+  public void objectEquals_messageLiteVsOtherValue_returnsFalse() {
     TestAllTypes defaultInstance = TestAllTypes.getDefaultInstance();
 
-    UnsupportedOperationException builderThrown =
-        assertThrows(
-            UnsupportedOperationException.class,
-            () -> RUNTIME_EQUALITY.objectEquals(builder, defaultInstance));
-    UnsupportedOperationException stringThrown =
-        assertThrows(
-            UnsupportedOperationException.class,
-            () -> RUNTIME_EQUALITY.objectEquals("not_a_message", defaultInstance));
-
-    assertThat(builderThrown).hasMessageThat().isEqualTo("Not implemented yet");
-    assertThat(stringThrown).hasMessageThat().isEqualTo("Not implemented yet");
+    assertThat(RUNTIME_EQUALITY.objectEquals(TestAllTypes.newBuilder(), defaultInstance)).isFalse();
+    assertThat(RUNTIME_EQUALITY.objectEquals("not_a_message", defaultInstance)).isFalse();
+    assertThat(RUNTIME_EQUALITY.objectEquals(defaultInstance, null)).isFalse();
   }
 
   @Test
-  public void objectEquals_wireMessageLite_throws() {
-    Object wireMsg1 =
-        ProtoMessageLiteValueProvider.newInstance()
-            .protoCelValueConverter()
-            .toRuntimeValue(TestAllTypes.getDefaultInstance());
+  public void objectEquals_wireMessageLiteOfUnknownType_throws() {
     Object wireMsg2 =
         ProtoMessageLiteValueProvider.newInstance()
             .protoCelValueConverter()
             .toRuntimeValue(TestAllTypes.newBuilder().setSingleInt32(1).build());
 
-    UnsupportedOperationException messagesThrown =
+    IllegalArgumentException e =
         assertThrows(
-            UnsupportedOperationException.class,
-            () -> RUNTIME_EQUALITY.objectEquals(wireMsg1, wireMsg2));
-    UnsupportedOperationException stringThrown =
-        assertThrows(
-            UnsupportedOperationException.class,
-            () -> RUNTIME_EQUALITY.objectEquals("not_a_message", wireMsg1));
+            IllegalArgumentException.class,
+            () -> RUNTIME_EQUALITY.objectEquals(UNKNOWN_WIRE_MESSAGE, wireMsg2));
 
-    assertThat(messagesThrown).hasMessageThat().isEqualTo("Message equality is not supported");
-    assertThat(stringThrown).hasMessageThat().isEqualTo("Message equality is not supported");
+    assertThat(e).hasMessageThat().isEqualTo("cannot compare messages of unknown type");
+  }
+
+  @Test
+  public void objectEquals_wireMessageLiteOfUnknownTypeWithIdenticalReference_throws(
+      @TestParameter IdenticalUnknownWireMessageTestCase testCase) {
+    IllegalArgumentException e =
+        assertThrows(
+            IllegalArgumentException.class,
+            () -> RUNTIME_EQUALITY.objectEquals(testCase.value, testCase.value));
+
+    assertThat(e).hasMessageThat().isEqualTo("cannot compare messages of unknown type");
+  }
+
+  @Test
+  public void hashCode_wireMessageLiteOfUnknownType_throws(
+      @TestParameter IdenticalUnknownWireMessageTestCase testCase) {
+    IllegalArgumentException e =
+        assertThrows(
+            IllegalArgumentException.class, () -> RUNTIME_EQUALITY.hashCode(testCase.value));
+
+    assertThat(e).hasMessageThat().isEqualTo("cannot compare messages of unknown type");
+  }
+
+  @Test
+  public void findInMap_wireMessageLiteOfUnknownType_returnsEmpty() {
+    assertThat(RUNTIME_EQUALITY.findInMap(ImmutableMap.of("a", 1L, "b", 2L), UNKNOWN_WIRE_MESSAGE))
+        .isEmpty();
+  }
+
+  @Test
+  public void objectEquals_structValueWithIdenticalReference_returnsTrue() {
+    assertThat(RUNTIME_EQUALITY.objectEquals(STRUCT_VALUE, STRUCT_VALUE)).isTrue();
+  }
+
+  @Test
+  public void hashCode_structValue_usesObjectHashCode() {
+    assertThat(RUNTIME_EQUALITY.hashCode(STRUCT_VALUE)).isEqualTo(STRUCT_VALUE.hashCode());
+  }
+
+  @Test
+  public void objectEquals_wireMessageLiteVsOtherValue_returnsFalse() {
+    assertThat(RUNTIME_EQUALITY.objectEquals("not_a_message", UNKNOWN_WIRE_MESSAGE)).isFalse();
   }
 
   @Test

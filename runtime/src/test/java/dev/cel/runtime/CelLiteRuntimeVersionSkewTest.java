@@ -1295,11 +1295,11 @@ public final class CelLiteRuntimeVersionSkewTest {
             () -> program.eval(ImmutableMap.of("msg", POPULATED_SERVER_MESSAGE)));
 
     assertThat(thrown).hasCauseThat().isInstanceOf(UnsupportedOperationException.class);
-    assertThat(thrown).hasCauseThat().hasMessageThat().contains("Not implemented yet");
+    assertThat(thrown).hasCauseThat().hasMessageThat().contains("not supported for MessageLite");
   }
 
   @Test
-  public void submessageEquality_withoutSubmessageDescriptor_throwsUnsupportedOperationException(
+  public void submessageEquality_withoutSubmessageDescriptor_comparesWireFields(
       @TestParameter({
             "msg.single_nested_message == msg.single_nested_message",
             "msg.repeated_nested_message == msg.repeated_nested_message"
@@ -1311,16 +1311,34 @@ public final class CelLiteRuntimeVersionSkewTest {
         serverOptimizer.optimize(serverCompiler.compile(expr).getAst());
     Program program = runtimeWithoutNestedDesc.createProgram(optimizedAst);
 
-    CelEvaluationException thrown =
-        assertThrows(
-            CelEvaluationException.class,
-            () -> program.eval(ImmutableMap.of("msg", POPULATED_SERVER_MESSAGE)));
+    assertThat(program.eval(ImmutableMap.of("msg", POPULATED_SERVER_MESSAGE))).isEqualTo(true);
+  }
 
-    assertThat(thrown).hasCauseThat().isInstanceOf(UnsupportedOperationException.class);
+  @Test
+  public void messageEquality_unknownMessageType_throws(
+      @TestParameter({
+            "msg.single_nested_message == dyn(nested_msg)",
+            "dyn(nested_msg) == dyn(msg)"
+          })
+          String expr)
+      throws Exception {
+    CelAbstractSyntaxTree optimizedAst =
+        serverOptimizer.optimize(serverCompiler.compile(expr).getAst());
+    Program program = newDescriptorlessRuntime().createProgram(optimizedAst);
+    ImmutableMap<String, Object> activation =
+        ImmutableMap.of(
+            "msg",
+            POPULATED_SERVER_MESSAGE,
+            "nested_msg",
+            POPULATED_SERVER_MESSAGE.getSingleNestedMessage());
+
+    CelEvaluationException thrown =
+        assertThrows(CelEvaluationException.class, () -> program.eval(activation));
+
     assertThat(thrown)
         .hasCauseThat()
         .hasMessageThat()
-        .contains("Message equality is not supported");
+        .contains("cannot compare messages of unknown type");
   }
 
   @Test

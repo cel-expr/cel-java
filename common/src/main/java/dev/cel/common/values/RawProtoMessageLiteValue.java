@@ -14,17 +14,22 @@
 
 package dev.cel.common.values;
 
+import static com.google.common.base.Preconditions.checkArgument;
 import static com.google.common.base.Preconditions.checkNotNull;
 
 import com.google.auto.value.AutoValue;
+import com.google.auto.value.extension.memoized.Memoized;
 import com.google.common.collect.ImmutableList;
+import com.google.common.collect.ImmutableListMultimap;
 import com.google.errorprone.annotations.Immutable;
 import com.google.protobuf.ByteString;
 import com.google.protobuf.CodedInputStream;
 import dev.cel.common.exceptions.CelAttributeNotFoundException;
 import dev.cel.common.types.CelType;
 import dev.cel.common.types.StructTypeReference;
+import java.io.IOException;
 import java.util.Locale;
+import java.util.Objects;
 import java.util.Optional;
 
 /**
@@ -73,13 +78,43 @@ abstract class RawProtoMessageLiteValue extends StructValue<String, WireMessageL
 
   @Override
   public final boolean equals(Object other) {
-    // TODO: Support message equality
-    throw new UnsupportedOperationException("Message equality is not supported");
+    if (!(other instanceof RawProtoMessageLiteValue)) {
+      return false;
+    }
+    RawProtoMessageLiteValue that = (RawProtoMessageLiteValue) other;
+    checkKnownType();
+    that.checkKnownType();
+    return protoTypeName().equals(that.protoTypeName()) && rawFields().equals(that.rawFields());
   }
 
   @Override
-  public final int hashCode() {
-    throw new UnsupportedOperationException("Message equality is not supported");
+  @Memoized
+  public int hashCode() {
+    return protoTypeName().equals(UNKNOWN_MESSAGE_TYPE_NAME)
+        ? UNKNOWN_MESSAGE_TYPE_NAME.hashCode()
+        : Objects.hash(protoTypeName(), rawFields());
+  }
+
+  private void checkKnownType() {
+    checkArgument(
+        !protoTypeName().equals(UNKNOWN_MESSAGE_TYPE_NAME),
+        "cannot compare messages of unknown type");
+  }
+
+  private ImmutableListMultimap<Integer, ByteString> rawFields() {
+    ByteString bytes = toByteString();
+    ImmutableListMultimap.Builder<Integer, ByteString> fields = ImmutableListMultimap.builder();
+    CodedInputStream input = bytes.newCodedInput();
+    try {
+      for (int tag = input.readTag(); tag != 0; tag = input.readTag()) {
+        int start = input.getTotalBytesRead();
+        input.skipField(tag);
+        fields.put(tag, bytes.substring(start, input.getTotalBytesRead()));
+      }
+    } catch (IOException e) {
+      throw new IllegalArgumentException("Failed to decode proto message", e);
+    }
+    return fields.build();
   }
 
   @Override
