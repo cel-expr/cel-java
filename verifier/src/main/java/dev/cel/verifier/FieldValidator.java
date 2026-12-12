@@ -14,41 +14,38 @@
 
 package dev.cel.verifier;
 
-import com.google.common.collect.ImmutableSet;
+import com.google.auto.value.AutoValue;
 import com.microsoft.z3.BoolExpr;
 import com.microsoft.z3.Context;
 import com.microsoft.z3.Expr;
+import dev.cel.common.CelAbstractSyntaxTree;
 import dev.cel.common.ast.CelExpr;
 import dev.cel.common.ast.CelExpr.ExprKind;
-import dev.cel.common.internal.WellKnownProto;
-import dev.cel.common.types.CelKind;
 import dev.cel.common.types.CelType;
-import dev.cel.common.types.CelTypes;
 import dev.cel.common.types.ListType;
 import dev.cel.common.types.MapType;
 import dev.cel.common.types.SimpleType;
+import dev.cel.verifier.JsonValueConverter.JsonContext;
 import dev.cel.verifier.StructModel.FieldRules;
+import java.util.HashMap;
+import java.util.Map;
 import java.util.Optional;
 
-/** Dispatches validation of values stored into CEL message fields in Z3. */
+/** Dispatches validation and conversion of values stored into CEL message and container fields. */
 final class FieldValidator {
-  private static final ImmutableSet<String> JSON_CONVERTIBLE_MESSAGES =
-      ImmutableSet.of(
-          CelTypes.VALUE_MESSAGE,
-          CelTypes.LIST_VALUE_MESSAGE,
-          CelTypes.STRUCT_MESSAGE,
-          WellKnownProto.EMPTY.typeName(),
-          WellKnownProto.FIELD_MASK.typeName());
+  static final ListType DYN_LIST = ListType.create(SimpleType.DYN);
 
   private final CelZ3TranslationContext context;
   private final Context ctx;
   private final CelZ3TypeSystem typeSystem;
-  private final CelZ3TypeConstraintGenerator typeConstraintGenerator;
+  private final JsonValueConverter jsonValueConverter;
+  private final ContainerValidator containerValidator;
+  private final Map<ValidationCacheKey, FieldValidation> convertedValidations;
 
-  private static final class ValidationTarget {
+  static final class ValidationTarget {
     private final Expr<?> val;
     private final CelType guaranteedType;
-    private final Optional<CelExpr> literalAst;
+    private final Optional<CelExpr> valExpr;
 
     Expr<?> val() {
       return val;
@@ -58,142 +55,188 @@ final class FieldValidator {
       return guaranteedType;
     }
 
-    Optional<CelExpr> literalAst() {
-      return literalAst;
+    Optional<CelExpr> valExpr() {
+      return valExpr;
     }
 
-    private ValidationTarget(Expr<?> val, CelType guaranteedType, Optional<CelExpr> literalAst) {
+    boolean hasLiteralKind(ExprKind.Kind kind) {
+      return valExpr.isPresent() && valExpr.get().getKind() == kind;
+    }
+
+    CelType actualType(CelAbstractSyntaxTree ast) {
+      return valExpr.map(e -> ast.getTypeOrThrow(e.id())).orElse(guaranteedType);
+    }
+
+    static ValidationTarget of(CelZ3TranslationContext context, Expr<?> val) {
+      return new ValidationTarget(val, context.guaranteedType(val), Optional.empty());
+    }
+
+    static ValidationTarget of(CelZ3TranslationContext context, Expr<?> val, CelExpr valExpr) {
+      return new ValidationTarget(
+          val, resolveGuaranteedType(context, val, valExpr), Optional.of(valExpr));
+    }
+
+    static ValidationTarget of(Expr<?> val, CelType guaranteedType) {
+      return new ValidationTarget(val, guaranteedType, Optional.empty());
+    }
+
+    private static CelType resolveGuaranteedType(
+        CelZ3TranslationContext context, Expr<?> val, CelExpr valExpr) {
+      return valExpr.getKind() == ExprKind.Kind.IDENT
+          ? context
+              .lookupSymbol(valExpr.ident().name())
+              .map(tv -> context.guaranteedType(tv.z3Expr()))
+              .orElseGet(() -> context.guaranteedType(val))
+          : context.guaranteedType(val);
+    }
+
+    private ValidationTarget(Expr<?> val, CelType guaranteedType, Optional<CelExpr> valExpr) {
       this.val = val;
       this.guaranteedType = guaranteedType;
-      this.literalAst = literalAst;
+      this.valExpr = valExpr;
     }
   }
 
-  /**
-   * Returns whether values of {@code actualType} pack cleanly into {@code google.protobuf.Value} or
-   * {@code google.protobuf.Any} without runtime conversion or unpacking uncertainty.
-   */
-  private static boolean isDirectlyPackable(CelType actualType) {
-    if (actualType.kind().isPrimitive()) {
-      return true;
-    }
-    if (actualType instanceof ListType) {
-      return isDirectlyPackable(((ListType) actualType).elemType());
-    }
-    if (actualType instanceof MapType) {
-      MapType map = (MapType) actualType;
-      return map.keyType().equals(SimpleType.STRING) && isDirectlyPackable(map.valueType());
-    }
-    return false;
-  }
-
-  private ValidationTarget targetOf(Expr<?> val) {
-    return new ValidationTarget(val, context.guaranteedType(val), Optional.empty());
-  }
-
-  private ValidationTarget targetOf(Expr<?> val, CelExpr valAst) {
-    return new ValidationTarget(val, context.guaranteedType(val), Optional.of(valAst));
+  /** Returns {@code val} unchanged, approximate if it may hold a container truncated by typing. */
+  static FieldValidation keptValue(
+      CelZ3TranslationContext context,
+      Expr<?> val,
+      BoolExpr isValid,
+      BoolExpr guard,
+      boolean mayHoldContainer) {
+    BoolExpr approx =
+        mayHoldContainer
+            ? context.recordUnrollLimitApproximation(
+                CelZ3Exprs.mkAndFlattened(
+                    context.ctx(), guard, context.typeSystem().hasTruncatedTypeConstraint(val)))
+            : context.ctx().mkFalse();
+    return FieldValidation.of(context.ctx(), val, isValid, approx);
   }
 
   FieldValidation validateStructEntry(
       CelType fieldType,
       FieldRules rules,
-      CelExpr.CelStruct.Entry entryAst,
-      CelZ3StructTranslator.StructEntry entry) {
+      CelExpr.CelStruct.Entry entryExpr,
+      CelZ3StructTranslator.StructEntry entry,
+      CelAbstractSyntaxTree ast) {
     ValidationTarget target =
-        entryAst.optionalEntry()
-            ? targetOf(entry.value())
-            : targetOf(entry.value(), entryAst.value());
-    return validateFieldValue(fieldType, rules, target, entry.hasValue());
+        entryExpr.optionalEntry()
+            ? ValidationTarget.of(context, entry.value())
+            : ValidationTarget.of(context, entry.value(), entryExpr.value());
+    return validateFieldValue(fieldType, rules, target, entry.hasValue(), JsonContext.ROOT, ast);
   }
 
   private FieldValidation validateFieldValue(
-      CelType fieldType, FieldRules rules, ValidationTarget target, BoolExpr guard) {
+      CelType fieldType,
+      FieldRules rules,
+      ValidationTarget target,
+      BoolExpr guard,
+      JsonContext jsonContext,
+      CelAbstractSyntaxTree ast) {
+    // Only an input variable's term identifies its value: e.g. b'\x80' and b'\x81' share one.
+    if (context.inputVariables().contains(target.val())) {
+      ValidationCacheKey key =
+          ValidationCacheKey.create(fieldType, rules, target.val(), guard, jsonContext);
+      if (convertedValidations.containsKey(key)) {
+        return convertedValidations.get(key);
+      }
+      FieldValidation result =
+          validateFieldValueUncached(fieldType, rules, target, guard, jsonContext, ast);
+      convertedValidations.put(key, result);
+      return result;
+    }
+    return validateFieldValueUncached(fieldType, rules, target, guard, jsonContext, ast);
+  }
+
+  private FieldValidation validateFieldValueUncached(
+      CelType fieldType,
+      FieldRules rules,
+      ValidationTarget target,
+      BoolExpr guard,
+      JsonContext jsonContext,
+      CelAbstractSyntaxTree ast) {
     if (fieldType.kind().isDyn()) {
-      return validateDynamicValue(
-          target, guard, /* allowAnyMessage= */ fieldType.equals(SimpleType.ANY));
+      if (!rules.convertsToJson()) {
+        return keptValue(
+            context,
+            target.val(),
+            /* isValid= */ ctx.mkTrue(),
+            guard,
+            CelZ3Equality.mayBeContainer(target.actualType(ast)));
+      }
+      return fieldType.equals(SimpleType.ANY)
+          ? jsonValueConverter.validateAnyValue(
+              target, guard, jsonContext, ast, this::validateFieldValue)
+          : jsonValueConverter.convertJsonValue(
+              target, guard, jsonContext, ast, this::validateFieldValue);
     }
-    if (fieldType.kind() == CelKind.LIST) {
-      return new FieldValidation(
-          target.val(), typeSystem.isList(target.val()), /* isApproximate= */ ctx.mkFalse());
+    if (fieldType instanceof ListType) {
+      return containerValidator.validateList(
+          (ListType) fieldType, rules, target, guard, jsonContext, ast, this::validateFieldValue);
     }
-    if (fieldType.kind() == CelKind.MAP) {
-      return new FieldValidation(
-          target.val(), typeSystem.isMap(target.val()), /* isApproximate= */ ctx.mkFalse());
+    if (fieldType instanceof MapType) {
+      return containerValidator.validateMap(
+          (MapType) fieldType, rules, target, guard, jsonContext, ast, this::validateFieldValue);
     }
     return validateScalarField(fieldType, rules, target.val(), guard);
   }
 
   private FieldValidation validateScalarField(
       CelType fieldType, FieldRules rules, Expr<?> val, BoolExpr guard) {
-    BoolExpr validType = typeConstraintGenerator.createTypeConstraintForType(val, fieldType);
+    BoolExpr validType =
+        context.typeConstraintGenerator().createTypeConstraintForType(val, fieldType);
+    BoolExpr baseValid = validType;
+    BoolExpr nullApprox = ctx.mkFalse();
     if (rules.acceptsNullAsUnset(fieldType)) {
-      return new FieldValidation(
-          val, ctx.mkOr(typeSystem.isNull(val), validType), /* isApproximate= */ ctx.mkFalse());
-    }
-    if (rules.approximatesNullField(fieldType)) {
+      baseValid = ctx.mkOr(typeSystem.isNull(val), validType);
+    } else if (rules.approximatesNullField(fieldType)) {
       BoolExpr isNull = typeSystem.isNull(val);
-      BoolExpr isValid =
+      baseValid =
           ctx.mkOr(
               validType, ctx.mkAnd(isNull, ctx.mkFreshConst("!accepts_null", ctx.getBoolSort())));
-      BoolExpr isApproximate =
+      nullApprox =
           context.recordApproximation(
               DefaultStructModel.UNMODELED_PRESENCE_REASON,
               CelZ3Exprs.mkAndFlattened(ctx, guard, isNull));
-      return new FieldValidation(val, isValid, isApproximate);
     }
-    return new FieldValidation(val, validType, /* isApproximate= */ ctx.mkFalse());
+    Optional<FieldValidation> ruleResult = rules.applyScalarRule(val, guard);
+    if (!ruleResult.isPresent()) {
+      return FieldValidation.of(ctx, val, baseValid, nullApprox);
+    }
+    return FieldValidation.of(
+        ctx,
+        ruleResult.get().value(),
+        CelZ3Exprs.mkAndFlattened(ctx, baseValid, ruleResult.get().isValid()),
+        CelZ3Exprs.mkOrFlattened(ctx, nullApprox, ruleResult.get().isApproximate()));
   }
 
-  private FieldValidation validateDynamicValue(
-      ValidationTarget target, BoolExpr guard, boolean allowAnyMessage) {
-    Expr<?> val = target.val();
-    if (isDirectlyPackable(target.guaranteedType())) {
-      return FieldValidation.validExact(ctx, val);
+  @AutoValue
+  abstract static class ValidationCacheKey {
+    abstract CelType fieldType();
+
+    abstract FieldRules rules();
+
+    abstract Expr<?> val();
+
+    abstract BoolExpr guard();
+
+    abstract int jsonDepth();
+
+    abstract int jsonBudget();
+
+    private static ValidationCacheKey create(
+        CelType fieldType, FieldRules rules, Expr<?> val, BoolExpr guard, JsonContext jsonContext) {
+      return new AutoValue_FieldValidator_ValidationCacheKey(
+          fieldType, rules, val, guard, jsonContext.depth(), jsonContext.budget());
     }
-    Optional<String> messageName = structMessageName(target);
-    if (messageName.isPresent()) {
-      String name = messageName.get();
-      boolean isJsonConvertible = JSON_CONVERTIBLE_MESSAGES.contains(name);
-      if (isJsonConvertible || !CelTypes.isWellKnownType(name)) {
-        return new FieldValidation(
-            val,
-            ctx.mkBool(allowAnyMessage || isJsonConvertible),
-            /* isApproximate= */ ctx.mkFalse());
-      }
-    }
-    // Matching Empty/FieldMask message type names here times out the solver, so approximate.
-    BoolExpr isUnmodeledKind =
-        CelZ3Exprs.mkOrFlattened(
-            ctx,
-            typeSystem.isList(val),
-            typeSystem.isMap(val),
-            allowAnyMessage ? ctx.mkFalse() : typeSystem.isMessage(val));
-    BoolExpr isValid =
-        ctx.mkAnd(
-            ctx.mkNot(ctx.mkOr(typeSystem.isType(val), typeSystem.isOptional(val))),
-            ctx.mkImplies(
-                isUnmodeledKind, ctx.mkFreshConst("!valid_dyn_value", ctx.getBoolSort())));
-    BoolExpr isApproximate =
-        context.recordApproximation(
-            "nested lists, maps and messages inside dyn or any fields",
-            CelZ3Exprs.mkAndFlattened(ctx, guard, isUnmodeledKind));
-    return new FieldValidation(val, isValid, isApproximate);
   }
 
-  private static Optional<String> structMessageName(ValidationTarget target) {
-    if (target.literalAst().isPresent()
-        && target.literalAst().get().getKind() == ExprKind.Kind.STRUCT) {
-      return Optional.of(target.literalAst().get().struct().messageName());
-    }
-    CelType guaranteed = target.guaranteedType();
-    return guaranteed.kind() == CelKind.STRUCT ? Optional.of(guaranteed.name()) : Optional.empty();
-  }
-
-  FieldValidator(CelZ3TranslationContext context) {
+  FieldValidator(CelZ3TranslationContext context, DefaultValues defaultValues) {
     this.context = context;
     this.ctx = context.ctx();
     this.typeSystem = context.typeSystem();
-    this.typeConstraintGenerator = context.typeConstraintGenerator();
+    this.jsonValueConverter = new JsonValueConverter(context, defaultValues);
+    this.containerValidator = new ContainerValidator(context, jsonValueConverter);
+    this.convertedValidations = new HashMap<>();
   }
 }

@@ -17,10 +17,12 @@ package dev.cel.verifier;
 import static com.google.common.base.Preconditions.checkArgument;
 import static com.google.common.collect.ImmutableSet.toImmutableSet;
 
+import com.google.auto.value.AutoValue;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableSet;
 import com.google.common.collect.ImmutableSortedSet;
 import com.google.common.collect.Iterables;
+import com.google.common.collect.Streams;
 import com.microsoft.z3.ArrayExpr;
 import com.microsoft.z3.BoolExpr;
 import com.microsoft.z3.Context;
@@ -29,6 +31,7 @@ import com.microsoft.z3.FuncDecl;
 import com.microsoft.z3.Model;
 import com.microsoft.z3.SeqExpr;
 import com.microsoft.z3.Sort;
+import dev.cel.checker.CelStandardDeclarations.StandardFunction.Overload.DateTime;
 import dev.cel.common.CelAbstractSyntaxTree;
 import dev.cel.common.Operator;
 import dev.cel.common.ast.CelBlock;
@@ -38,15 +41,19 @@ import dev.cel.common.ast.CelExpr.CelList;
 import dev.cel.common.ast.CelExpr.ExprKind;
 import dev.cel.common.ast.CelReference;
 import dev.cel.common.internal.CelDescriptorPool;
+import dev.cel.common.internal.WellKnownProto;
 import dev.cel.common.types.CelKind;
 import dev.cel.common.types.CelType;
 import dev.cel.common.types.CelTypeProvider;
 import dev.cel.common.types.CelTypes;
 import dev.cel.common.types.DefaultTypeProvider;
+import dev.cel.common.types.EnumType;
+import dev.cel.common.types.SimpleType;
 import dev.cel.common.types.StructType;
 import dev.cel.common.types.TypeType;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.EnumSet;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -77,6 +84,18 @@ final class CelAstToZ3Translator {
   private static final String MAP_REF_PREFIX = "!mapRef_";
   private static final String LIST_REF_PREFIX = "!listRef_";
   private static final String FUNCTION_PREFIX = "!fn_";
+  private static final ImmutableSet<String> FALLIBLE_TIME_OVERLOADS =
+      EnumSet.allOf(DateTime.class).stream()
+          .map(o -> o.celOverloadDecl().overloadId())
+          .collect(toImmutableSet());
+  private static final ImmutableSet<String> BUILTIN_NON_MESSAGE_TYPE_NAMES =
+      Streams.concat(
+              DefaultTypeProvider.getInstance().types().stream().map(CelType::name),
+              Stream.of(SimpleType.DYN.name(), "google.protobuf.NullValue"),
+              EnumSet.allOf(WellKnownProto.class).stream()
+                  .map(WellKnownProto::typeName)
+                  .filter(CelTypes::isWellKnownType))
+          .collect(toImmutableSet());
   private final Context ctx;
   private final CelZ3TypeSystem typeSystem;
   private final CelZ3TranslationContext context;
@@ -84,15 +103,32 @@ final class CelAstToZ3Translator {
   private final CelZ3OperatorTranslator operatorTranslator;
   private final CelZ3ComprehensionTranslator comprehensionTranslator;
   private final CelZ3StructTranslator structTranslator;
+  private final CelZ3Equality equality;
   private final SelectTranslator selectTranslator;
   private final ImmutableSet<String> unknownIdentifiers;
   private final Map<SeqExpr<?>, Expr<?>> listLiteralCache;
+  private final Set<String> enumTypeNames;
+  private final Map<MapLiteralKey, Expr<?>> mapLiteralCache;
 
   /**
-   * Returns a set of Z3 boolean expressions representing type constraints for the translated AST.
+   * Returns all Z3 type constraints accumulated across translated ASTs; call after translating
+   * every AST in the query.
    */
-  Set<BoolExpr> getTypeConstraints() {
-    return context.constraints();
+  ImmutableSet<BoolExpr> getTypeConstraints() {
+    ImmutableSet.Builder<BoolExpr> all =
+        ImmutableSet.<BoolExpr>builder().addAll(context.constraints());
+    if (context.hasObservedTruncatedTypeConstraint()) {
+      all.add(
+          ctx.mkEq(
+              context.anyTruncatedTypeConstraint(),
+              typeConstraintGenerator.anyTruncatedTypeConstraint()));
+    }
+    if (typeSystem.hasValidStructTypeConstraint()) {
+      Streams.concat(BUILTIN_NON_MESSAGE_TYPE_NAMES.stream(), enumTypeNames.stream())
+          .map(typeSystem::isNonStructTypeName)
+          .forEach(all::add);
+    }
+    return all.addAll(context.truncatedFieldRulePropagations()).build();
   }
 
   BoolExpr hasUnmodeledResult() {
@@ -105,6 +141,18 @@ final class CelAstToZ3Translator {
 
   BoolExpr recordApproximation(String description, BoolExpr condition) {
     return context.recordApproximation(description, condition);
+  }
+
+  BoolExpr resultsMayDifferInKeyOrders(
+      TranslatedValue a,
+      CelAbstractSyntaxTree astA,
+      TranslatedValue b,
+      CelAbstractSyntaxTree astB) {
+    return equality.resultsMayDifferInKeyOrders(a, astA, b, astB);
+  }
+
+  BoolExpr distinctTruncatedMaps(Expr<?> a, Expr<?> b) {
+    return context.distinctTruncatedMaps(a, b);
   }
 
   CelZ3TypeSystem getTypeSystem() {
@@ -124,7 +172,16 @@ final class CelAstToZ3Translator {
     context.bindSymbol(varName, value);
   }
 
+  ImmutableList<BoolExpr> linkEmptyContainersContradictedBy(Model model) {
+    return context.linkEmptyContainersContradictedBy(model);
+  }
+
+  ImmutableList<BoolExpr> defineDeepContainersContradictedBy(Model model) {
+    return typeConstraintGenerator.defineDeepContainersContradictedBy(model);
+  }
+
   TranslatedValue translate(CelAbstractSyntaxTree ast) {
+    ast.getTypeMap().values().forEach(this::collectEnumTypeNames);
     TranslatedValue result;
     CelBlock celBlock = CelBlock.extract(ast).orElse(null);
     if (celBlock != null) {
@@ -144,8 +201,9 @@ final class CelAstToZ3Translator {
     }
     collectReferences(result.z3Expr(), visited, listRefs, mapRefs, msgRefs, optRefs);
 
-    CelZ3ExtensionalityAxioms.generateAxioms(ctx, typeSystem, listRefs, mapRefs, msgRefs)
+    CelZ3ExtensionalityAxioms.generateAxioms(ctx, typeSystem, listRefs, msgRefs)
         .forEach(context::addConstraint);
+    typeSystem.registerMapRefs(mapRefs);
     // A present optional holds a CEL value, even when the optional is held by a dyn, and is the
     // optional of that value.
     for (Expr<?> ref : optRefs) {
@@ -276,7 +334,12 @@ final class CelAstToZ3Translator {
               // Basically prevents error being a counterexample of var == var
               context.addConstraint(ctx.mkNot(typeSystem.isError(v)));
 
-              BoolExpr constraint = typeConstraintGenerator.createTypeConstraint(v, exprId, ast);
+              // Keep the disjunction so nested time bounds on top-level vars don't slow the solver.
+              BoolExpr constraint =
+                  ctx.mkOr(
+                      typeSystem.isErrorOrUnknown(v),
+                      typeConstraintGenerator.createTypeConstraintForType(
+                          v, type, /* boundTimes= */ true));
               if (unknownIdentifiers.contains(n)) {
                 context.addConstraint(ctx.mkOr(typeSystem.isUnknown(v), constraint));
               } else {
@@ -284,14 +347,22 @@ final class CelAstToZ3Translator {
                 context.addConstraint(constraint);
               }
 
+              context.constrainHoldsEmpty(ctx.mkTrue(), v, type);
+              BoolExpr emptyApprox =
+                  context.recordEmptyApproximation(
+                      CelZ3TypeConstraintGenerator.isEmptyProtoType(type)
+                          ? ctx.mkTrue()
+                          : ctx.mkNot(typeSystem.isErrorOrUnknown(v)),
+                      type,
+                      v);
               return TranslatedValue.create(
                   v,
                   CelExpr.newBuilder().setIdent(ident).setId(exprId).build(),
                   typeSystem,
-                  /* isApproximate= */ ctx.mkFalse());
+                  emptyApprox);
             });
 
-    return TranslatedValue.create(tv.z3Expr(), celExpr, typeSystem, tv.isApproximate());
+    return tv.withZ3Expr(tv.z3Expr(), celExpr);
   }
 
   private TranslatedValue translateList(CelExpr celExpr, CelAbstractSyntaxTree ast) {
@@ -309,7 +380,7 @@ final class CelAstToZ3Translator {
         Expr<?> checkedValue =
             typeSystem.withRuntimeError(
                 elem.z3Expr(), ctx.mkNot(typeSystem.isOptional(elem.z3Expr())));
-        elem = TranslatedValue.create(checkedValue, element, typeSystem, elem.isApproximate());
+        elem = elem.withZ3Expr(checkedValue, element);
 
         Expr<?> optRef = typeSystem.getOptionalRef(elem.z3Expr());
         Expr<?> value = typeSystem.getOptionalValue(optRef);
@@ -322,7 +393,9 @@ final class CelAstToZ3Translator {
         values.add(value);
       } else {
         seq = typeSystem.mkConcatSafe(seq, ctx.mkUnit(elem.z3Expr()));
-        values.add(elem.z3Expr());
+        if (CelZ3Equality.mayBeContainer(context.guaranteedType(elem, ast))) {
+          values.add(elem.z3Expr());
+        }
       }
       elementsTv.add(elem);
     }
@@ -335,7 +408,7 @@ final class CelAstToZ3Translator {
             s -> {
               Expr<?> ref = typeSystem.mkListRefConst(LIST_REF_PREFIX);
               context.addConstraint(ctx.mkEq(typeSystem.getSeq(ref), s));
-              propagateTruncatedTypeConstraint(typeSystem.wrapList(ref), values);
+              context.propagateTruncatedTypeConstraint(typeSystem.wrapList(ref), values);
               return ref;
             });
 
@@ -345,7 +418,6 @@ final class CelAstToZ3Translator {
 
   private TranslatedValue translateMap(CelExpr celExpr, CelAbstractSyntaxTree ast) {
     CelExpr.CelMap createMap = celExpr.map();
-    Expr<?> mapRef = typeSystem.mkMapRefConst(MAP_REF_PREFIX);
 
     ArrayExpr mapValues = ctx.mkConstArray(typeSystem.celValueSort(), typeSystem.mkUnknown());
     ArrayExpr mapPresence = ctx.mkConstArray(typeSystem.celValueSort(), ctx.mkFalse());
@@ -388,9 +460,7 @@ final class CelAstToZ3Translator {
       if (entryAst.optionalEntry()) {
         Expr<?> checkedValue =
             typeSystem.withRuntimeError(value, ctx.mkNot(typeSystem.isOptional(value)));
-        valueTv =
-            TranslatedValue.create(
-                checkedValue, entryAst.value(), typeSystem, valueTv.isApproximate());
+        valueTv = valueTv.withZ3Expr(checkedValue, entryAst.value());
         Expr<?> optRef = typeSystem.getOptionalRef(checkedValue);
         finalPresence = typeSystem.optHasValue(optRef);
         finalValue = typeSystem.getOptionalValue(optRef);
@@ -411,30 +481,29 @@ final class CelAstToZ3Translator {
               ctx.mkITE(finalPresence, ctx.mkStore(mapPresence, key, ctx.mkTrue()), mapPresence);
     }
 
-    context.addConstraint(ctx.mkEq(typeSystem.getMapValues(mapRef), mapValues));
-    context.addConstraint(ctx.mkEq(typeSystem.getMapPresence(mapRef), mapPresence));
-    context.addConstraint(ctx.mkEq(typeSystem.getMapKeys(mapRef), keysSeq));
+    Expr<?> mapRef =
+        mapLiteralCache.computeIfAbsent(
+            MapLiteralKey.create(mapValues, mapPresence, keysSeq),
+            k -> {
+              Expr<?> ref = typeSystem.mkMapRefConst(MAP_REF_PREFIX);
+              context.addConstraint(ctx.mkEq(typeSystem.getMapValues(ref), k.values()));
+              context.addConstraint(ctx.mkEq(typeSystem.getMapPresence(ref), k.presence()));
+              context.addConstraint(ctx.mkEq(typeSystem.getMapKeys(ref), k.keys()));
+              context.propagateTruncatedTypeConstraint(typeSystem.wrapMap(ref), values);
+              return ref;
+            });
 
     Expr<?> result =
         typeSystem.withRuntimeError(
             typeSystem.wrapMap(mapRef), CelZ3Exprs.mkOrFlattened(ctx, invalidKeys));
-    propagateTruncatedTypeConstraint(result, values);
     return TranslatedValue.propagateStrict(ctx, typeSystem, result, celExpr, elementsTv);
   }
 
-  /**
-   * Marks {@code container} as having a truncated type constraint if any of {@code elements} has
-   * one, unless it is an error or unknown: those are shared terms that hold no elements.
-   */
-  private void propagateTruncatedTypeConstraint(Expr<?> container, Iterable<Expr<?>> elements) {
-    BoolExpr hasTruncated =
-        ctx.mkOr(
-            typeSystem.isErrorOrUnknown(container),
-            typeSystem.hasTruncatedTypeConstraint(container));
-    for (Expr<?> element : elements) {
-      context.addConstraint(
-          ctx.mkImplies(typeSystem.hasTruncatedTypeConstraint(element), hasTruncated));
+  private void collectEnumTypeNames(CelType type) {
+    if (type instanceof EnumType) {
+      enumTypeNames.add(type.name());
     }
+    type.parameters().forEach(this::collectEnumTypeNames);
   }
 
   private TranslatedValue translateBlock(
@@ -479,34 +548,29 @@ final class CelAstToZ3Translator {
 
     return operatorTranslator
         .translateFunctionCall(functionName, args, exprId, ast)
-        .map(
-            tv -> {
-              if (mayEmbedArgs(functionName, ast.getTypeOrThrow(exprId))) {
-                propagateTruncatedTypeConstraint(
-                    tv.z3Expr(), Iterables.transform(args, TranslatedValue::z3Expr));
-              }
-              return TranslatedValue.create(tv.z3Expr(), expr, typeSystem, tv.isApproximate());
-            })
-        .orElseGet(
-            () -> {
-              // Uninterpreted function
-              Sort[] argSorts = new Sort[args.size()];
-              Arrays.fill(argSorts, 0, args.size(), typeSystem.celValueSort());
-              FuncDecl<?> funcDecl =
-                  typeSystem.internFuncDecl(
-                      uninterpretedFunctionSymbol(exprId, ast),
-                      argSorts,
-                      typeSystem.celValueSort());
+        .map(tv -> {
+          if (mayEmbedArgs(functionName, ast.getTypeOrThrow(exprId))) {
+            context.propagateTruncatedTypeConstraint(
+                tv.z3Expr(), Iterables.transform(args, TranslatedValue::z3Expr));
+          }
+          return tv.withZ3Expr(tv.z3Expr(), expr);
+        })
+        .orElseGet(() -> {
+          // Uninterpreted function
+          Sort[] argSorts = new Sort[args.size()];
+          Arrays.fill(argSorts, 0, args.size(), typeSystem.celValueSort());
+          FuncDecl<?> funcDecl =
+              typeSystem.internFuncDecl(
+                  uninterpretedFunctionSymbol(exprId, ast), argSorts, typeSystem.celValueSort());
 
-              Expr<?>[] exprArgs = args.stream().map(TranslatedValue::z3Expr).toArray(Expr[]::new);
-              Expr<?> callRes = ctx.mkApp(funcDecl, exprArgs);
-              context.addConstraint(
-                  typeConstraintGenerator.createTypeConstraint(callRes, exprId, ast));
-              context.addConstraint(ctx.mkNot(typeSystem.isUnknown(callRes)));
-              context.addConstraint(ctx.mkNot(typeSystem.isError(callRes)));
+          Expr<?>[] exprArgs = args.stream().map(TranslatedValue::z3Expr).toArray(Expr[]::new);
+          Expr<?> callRes = ctx.mkApp(funcDecl, exprArgs);
+          typeSystem.requireMapExtensionality(ctx.mkTrue());
+          context.addConstraint(ctx.mkNot(typeSystem.isUnknown(callRes)));
 
-              // The solver picks the result freely, so a model depending on it is never exact.
-              return TranslatedValue.propagateStrict(
+          // The solver picks the result freely, so a model depending on it is never exact.
+          TranslatedValue result =
+              TranslatedValue.propagateStrict(
                   ctx,
                   typeSystem,
                   functionName,
@@ -514,7 +578,21 @@ final class CelAstToZ3Translator {
                   Optional.of(expr),
                   /* baseTaint= */ context.recordCallApproximation(functionName, ctx.mkTrue()),
                   args);
-            });
+          BoolExpr notError =
+              ast.getReferenceOrThrow(exprId).overloadIds().stream()
+                      .noneMatch(FALLIBLE_TIME_OVERLOADS::contains)
+                  ? ctx.mkNot(typeSystem.isError(callRes))
+                  : ctx.mkTrue();
+          context.addConstraint(
+              CelZ3Exprs.mkOrFlattened(
+                  ctx,
+                  result.mayHaveUnverifiedEntry(),
+                  CelZ3Exprs.mkAndFlattened(
+                      ctx,
+                      notError,
+                      typeConstraintGenerator.createTypeConstraint(callRes, exprId, ast))));
+          return result;
+        });
   }
 
   /**
@@ -541,6 +619,19 @@ final class CelAstToZ3Translator {
         && !functionName.equals(Operator.CONDITIONAL.getFunction());
   }
 
+  @AutoValue
+  abstract static class MapLiteralKey {
+    abstract Expr<?> values();
+
+    abstract Expr<?> presence();
+
+    abstract Expr<?> keys();
+
+    static MapLiteralKey create(Expr<?> values, Expr<?> presence, Expr<?> keys) {
+      return new AutoValue_CelAstToZ3Translator_MapLiteralKey(values, presence, keys);
+    }
+  }
+
   CelAstToZ3Translator(
       Context ctx,
       int comprehensionUnrollLimit,
@@ -550,34 +641,37 @@ final class CelAstToZ3Translator {
       CelDescriptorPool descriptorPool,
       boolean parameterizeUnknowns) {
     this.ctx = ctx;
-    this.typeSystem =
-        new CelZ3TypeSystem(
-            ctx,
-            parameterizeUnknowns,
-            Stream.concat(
-                    DefaultTypeProvider.getInstance().types().stream(),
-                    typeProvider.types().stream()
-                        .filter(
-                            t -> t instanceof StructType && !CelTypes.isWellKnownType(t.name())))
-                .map(CelType::name)
-                .collect(toImmutableSet()));
+    ImmutableSet<String> typeNames =
+        Stream.concat(
+                DefaultTypeProvider.getInstance().types().stream(),
+                typeProvider.types().stream()
+                    .filter(t -> t instanceof StructType && !CelTypes.isWellKnownType(t.name())))
+            .map(CelType::name)
+            .collect(toImmutableSet());
+    this.typeSystem = new CelZ3TypeSystem(ctx, parameterizeUnknowns, typeNames);
     this.context =
         new CelZ3TranslationContext(ctx, typeSystem, comprehensionUnrollLimit, typeProvider);
     this.typeConstraintGenerator = context.typeConstraintGenerator();
-    this.operatorTranslator = new CelZ3OperatorTranslator(context, functionRegistry);
-    this.comprehensionTranslator = new CelZ3ComprehensionTranslator(context, this::translateExpr);
     DefaultValues defaultValues = new DefaultValues(context);
-    FieldValidator fieldValidator = new FieldValidator(context);
+    FieldValidator fieldValidator = new FieldValidator(context, defaultValues);
+    ProtoStructModel protoStructModel =
+        new ProtoStructModel(context, descriptorPool, defaultValues);
     this.structTranslator =
         new CelZ3StructTranslator(
             context,
             this::translateExpr,
             fieldValidator,
             defaultValues,
-            new ProtoStructModel(context, descriptorPool, defaultValues),
+            protoStructModel,
             new DefaultStructModel(context, defaultValues));
-    this.selectTranslator = new SelectTranslator(context, this::translateExpr, defaultValues);
+    this.equality = new CelZ3Equality(context, protoStructModel);
+    this.operatorTranslator = new CelZ3OperatorTranslator(context, functionRegistry, equality);
+    this.comprehensionTranslator = new CelZ3ComprehensionTranslator(context, this::translateExpr);
+    this.selectTranslator =
+        new SelectTranslator(context, this::translateExpr, defaultValues, protoStructModel);
     this.unknownIdentifiers = unknownIdentifiers;
     this.listLiteralCache = new HashMap<>();
+    this.enumTypeNames = new LinkedHashSet<>();
+    this.mapLiteralCache = new HashMap<>();
   }
 }

@@ -85,21 +85,17 @@ final class DefaultValues {
                 CelKind.MAP,
                 kind -> {
                   Expr<?> ref = typeSystem.mkMapRefConst(EMPTY_MAP_PREFIX);
-                  context.addConstraint(
-                      ctx.mkEq(
-                          typeSystem.getMapPresence(ref),
-                          ctx.mkConstArray(typeSystem.celValueSort(), ctx.mkFalse())));
-                  context.addConstraint(
-                      ctx.mkEq(
-                          typeSystem.getMapValues(ref),
-                          ctx.mkConstArray(typeSystem.celValueSort(), typeSystem.mkUnknown())));
-                  context.addConstraint(
-                      ctx.mkEq(
-                          typeSystem.getMapKeys(ref),
-                          ctx.mkEmptySeq(ctx.mkSeqSort(typeSystem.celValueSort()))));
+                  context.addConstraint(typeSystem.isEmptyMapRef(ref));
                   return ref;
                 }));
       case STRUCT:
+        if (CelZ3TypeConstraintGenerator.isEmptyProtoType(type)) {
+          context.addConstraint(typeSystem.emptyMessageDefinition());
+          return ctx.mkITE(
+              typeSystem.emptyAsMap(),
+              getDefaultValueForType(MapValueModel.DYN_MAP),
+              typeSystem.emptyMessage());
+        }
         Expr<?> msgRef =
             emptyMessageCache.computeIfAbsent(
                 type.name(),
