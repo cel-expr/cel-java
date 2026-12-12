@@ -64,11 +64,12 @@ public final class ProtoLiteCelValueConverter extends BaseProtoCelValueConverter
   private static final String MAP_VALUE_FIELD_NAME = "value";
   static final int MAP_KEY_FIELD_NUMBER = 1;
   static final int MAP_VALUE_FIELD_NUMBER = 2;
-  // Protobuf's default recursion limit. Nested Anys are unwrapped in a loop since each payload is
-  // parsed afresh, outside that limit.
-  private static final int MAX_ANY_NESTING_DEPTH = 100;
+  // Protobuf's default recursion limit, enforced separately where messages are walked outside the
+  // parser, such as nested Anys and message equality.
+  static final int MAX_MESSAGE_NESTING_DEPTH = 100;
 
   private final CelLiteDescriptorPool descriptorPool;
+  private final ProtoLiteEquality protoLiteEquality;
 
   public static ProtoLiteCelValueConverter newInstance(
       CelLiteDescriptorPool celLiteDescriptorPool) {
@@ -225,13 +226,33 @@ public final class ProtoLiteCelValueConverter extends BaseProtoCelValueConverter
     return fromWellKnownProto(msg, checkNotNull(wellKnownProto));
   }
 
+  /** Returns whether {@code x} and {@code y} are equal in CEL, if they are messages it knows. */
+  public Optional<Boolean> messageEquals(MessageLite x, MessageLite y) {
+    if (x.getClass() != y.getClass()) {
+      return descriptorPool.findDescriptor(x).isPresent()
+              || descriptorPool.findDescriptor(y).isPresent()
+          ? Optional.of(false)
+          : Optional.empty();
+    }
+    return descriptorPool
+        .findDescriptor(x)
+        .map(descriptor -> protoLiteEquality.equals(x, y, descriptor));
+  }
+
+  /** Returns a hash code for {@code message} consistent with {@link #messageEquals}. */
+  public Optional<Integer> messageHashCode(MessageLite message) {
+    return descriptorPool
+        .findDescriptor(message)
+        .map(descriptor -> protoLiteEquality.hashCode(message, descriptor));
+  }
+
   @Override
   protected Object fromWellKnownProto(MessageLiteOrBuilder msg, WellKnownProto wellKnownProto) {
     if (wellKnownProto != WellKnownProto.ANY_VALUE) {
       return super.fromWellKnownProto(msg, wellKnownProto);
     }
     Any any = (Any) msg;
-    for (int depth = 0; depth < MAX_ANY_NESTING_DEPTH; depth++) {
+    for (int depth = 0; depth < MAX_MESSAGE_NESTING_DEPTH; depth++) {
       String typeUrl = any.getTypeUrl();
       int pos = typeUrl.lastIndexOf('/');
       if (pos < 0 || pos == typeUrl.length() - 1) {
@@ -249,7 +270,7 @@ public final class ProtoLiteCelValueConverter extends BaseProtoCelValueConverter
     }
     throw new IllegalArgumentException(
         "Unpacking failed for message: google.protobuf.Any (nesting exceeds "
-            + MAX_ANY_NESTING_DEPTH
+            + MAX_MESSAGE_NESTING_DEPTH
             + ")");
   }
 
@@ -805,5 +826,6 @@ public final class ProtoLiteCelValueConverter extends BaseProtoCelValueConverter
 
   private ProtoLiteCelValueConverter(CelLiteDescriptorPool celLiteDescriptorPool) {
     this.descriptorPool = checkNotNull(celLiteDescriptorPool);
+    this.protoLiteEquality = new ProtoLiteEquality(celLiteDescriptorPool);
   }
 }
