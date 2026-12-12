@@ -17,6 +17,12 @@ package dev.cel.common.internal;
 import static com.google.common.truth.Truth.assertThat;
 
 import com.google.protobuf.Any;
+import com.google.protobuf.ByteString;
+import com.google.protobuf.DescriptorProtos.DescriptorProto;
+import com.google.protobuf.DescriptorProtos.FieldDescriptorProto;
+import com.google.protobuf.DescriptorProtos.FileDescriptorProto;
+import com.google.protobuf.Descriptors.Descriptor;
+import com.google.protobuf.Descriptors.FileDescriptor;
 import com.google.protobuf.DynamicMessage;
 import com.google.protobuf.InvalidProtocolBufferException;
 import com.google.protobuf.Message;
@@ -25,6 +31,7 @@ import com.google.protobuf.UnknownFieldSet;
 import com.google.protobuf.Value;
 import com.google.testing.junit.testparameterinjector.TestParameter;
 import com.google.testing.junit.testparameterinjector.TestParameterInjector;
+import dev.cel.common.CelDescriptorUtil;
 import dev.cel.expr.conformance.proto3.TestAllTypes;
 import dev.cel.expr.conformance.proto3.TestAllTypes.NestedEnum;
 import dev.cel.expr.conformance.proto3.TestAllTypes.NestedMessage;
@@ -295,6 +302,78 @@ public final class ProtoEqualityTest {
 
     assertThat(protoEquality.equals(dynAny, dynAny2)).isTrue();
     assertThat(protoEquality.hashCode(dynAny)).isEqualTo(protoEquality.hashCode(dynAny2));
+  }
+
+  @Test
+  public void equalsAny_partialAndMalformedPayloads_useOrderSensitiveRawByteFallback()
+      throws Exception {
+    Any malformed1 =
+        Any.newBuilder()
+            .setTypeUrl("type.googleapis.com/google.protobuf.Struct")
+            .setValue(ByteString.copyFrom(new byte[] {0x08}))
+            .build();
+    Any malformed2 = malformed1.toBuilder().build();
+    Any malformedDifferent =
+        malformed1.toBuilder().setValue(ByteString.copyFrom(new byte[] {0x09})).build();
+    assertThat(protoEquality.equals(malformed1, malformed2)).isTrue();
+    assertThat(protoEquality.equals(malformed1, malformedDifferent)).isFalse();
+    assertThat(protoEquality.hashCode(malformed1)).isEqualTo(protoEquality.hashCode(malformed2));
+
+    FileDescriptor file =
+        FileDescriptor.buildFrom(
+            FileDescriptorProto.newBuilder()
+                .setName("partial_req.proto")
+                .setPackage("test")
+                .addMessageType(
+                    DescriptorProto.newBuilder()
+                        .setName("PartialReq")
+                        .addField(
+                            FieldDescriptorProto.newBuilder()
+                                .setName("id")
+                                .setNumber(1)
+                                .setLabel(FieldDescriptorProto.Label.LABEL_REQUIRED)
+                                .setType(FieldDescriptorProto.Type.TYPE_INT32))
+                        .addField(
+                            FieldDescriptorProto.newBuilder()
+                                .setName("a")
+                                .setNumber(2)
+                                .setLabel(FieldDescriptorProto.Label.LABEL_OPTIONAL)
+                                .setType(FieldDescriptorProto.Type.TYPE_INT32))
+                        .addField(
+                            FieldDescriptorProto.newBuilder()
+                                .setName("b")
+                                .setNumber(3)
+                                .setLabel(FieldDescriptorProto.Label.LABEL_OPTIONAL)
+                                .setType(FieldDescriptorProto.Type.TYPE_INT32)))
+                .build(),
+            new FileDescriptor[0]);
+    Descriptor reqDesc = file.findMessageTypeByName("PartialReq");
+    ProtoEquality eqWithPool =
+        new ProtoEquality(
+            DynamicProto.create(
+                DefaultMessageFactory.create(
+                    DefaultDescriptorPool.create(
+                        CelDescriptorUtil.getAllDescriptorsFromFileDescriptor(file)))));
+    ByteString fieldA =
+        DynamicMessage.newBuilder(reqDesc)
+            .setField(reqDesc.findFieldByName("a"), 1)
+            .buildPartial()
+            .toByteString();
+    ByteString fieldB =
+        DynamicMessage.newBuilder(reqDesc)
+            .setField(reqDesc.findFieldByName("b"), 2)
+            .buildPartial()
+            .toByteString();
+    Any partialAb1 =
+        Any.newBuilder()
+            .setTypeUrl("type.googleapis.com/test.PartialReq")
+            .setValue(fieldA.concat(fieldB))
+            .build();
+    Any partialAb2 = partialAb1.toBuilder().build();
+    Any partialBa = partialAb1.toBuilder().setValue(fieldB.concat(fieldA)).build();
+
+    assertThat(eqWithPool.equals(partialAb1, partialAb2)).isTrue();
+    assertThat(eqWithPool.equals(partialAb1, partialBa)).isFalse();
   }
 
   @SuppressWarnings("ImmutableEnumChecker") // Test only
