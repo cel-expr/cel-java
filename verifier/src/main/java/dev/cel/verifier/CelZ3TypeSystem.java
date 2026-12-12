@@ -33,6 +33,7 @@ import com.microsoft.z3.DatatypeSort;
 import com.microsoft.z3.Expr;
 import com.microsoft.z3.FPExpr;
 import com.microsoft.z3.FPNum;
+import com.microsoft.z3.FPSort;
 import com.microsoft.z3.FuncDecl;
 import com.microsoft.z3.IntExpr;
 import com.microsoft.z3.IntNum;
@@ -47,6 +48,7 @@ import java.math.RoundingMode;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.Iterator;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -70,6 +72,8 @@ public final class CelZ3TypeSystem {
 
   /** Number of nanoseconds per second. */
   public static final long NANOS_PER_SECOND = 1_000_000_000L;
+
+  private static final long MAX_UINT32 = 0xFFFFFFFFL;
 
   private static final String MIN_TIMESTAMP_NANOS =
       totalNanosString(ProtoTimeUtils.TIMESTAMP_SECONDS_MIN, 0);
@@ -159,9 +163,11 @@ public final class CelZ3TypeSystem {
   private static final String FUNC_MSG_VALUES = "msg_values";
   private static final String FUNC_MSG_PRESENCE = "msg_presence";
   private static final String FUNC_MSG_TYPE_NAME = "msg_type_name";
+  private static final String FUNC_NON_STRUCT_TYPE_NAME = "!non_struct_type_name";
   private static final String FUNC_HAS_TRUNCATED_TYPE_CONSTRAINT = "!has_truncated_type_constraint";
   private static final String FUNC_TRUNCATE_DOUBLE = "!truncate_double";
   private static final String FUNC_HAS_FRACTION = "!has_fraction";
+  private static final String FUNC_NARROW_FLOAT = "!narrow_float";
 
   private final Context ctx;
   private final Map<FuncDeclKey, FuncDecl<?>> funcDeclCache;
@@ -201,17 +207,22 @@ public final class CelZ3TypeSystem {
   private final FuncDecl msgValuesFunc;
   private final FuncDecl msgPresenceFunc;
   private final FuncDecl msgTypeNameFunc;
+  private final FuncDecl<BoolSort> nonStructTypeNameFunc;
   private final FuncDecl<?> hasTruncatedTypeConstraintFunc;
   private final FuncDecl<IntSort> truncateDoubleFunc;
   private final FuncDecl<BoolSort> hasFractionFunc;
+  private final FuncDecl<FPSort> narrowFloatFunc;
   // Doubles whose truncation and fraction are still uninterpreted, in order of first use.
   private final Set<FPExpr> undefinedDoubles;
+  // Doubles whose float32 narrowing is still uninterpreted, mapped to when they are active.
+  private final Map<FPExpr, BoolExpr> undefinedFloats;
   // The names of the runtime types the environment declares.
   private final ImmutableSet<String> typeNames;
   // Valid values that preferKnownTypeNamesOver may still steer away from unknown type names.
   private final Set<Expr<?>> unrestrictedTypeValues;
 
   private final boolean parameterizeUnknowns;
+  private boolean hasValidStructTypeConstraint;
 
   public Expr<?> mkListRefConst(String prefix) {
     return ctx.mkFreshConst(prefix, listRefSort);
@@ -695,6 +706,26 @@ public final class CelZ3TypeSystem {
     return isMessage(val);
   }
 
+  /** Returns whether {@code typeName} is a non-struct runtime type name. */
+  BoolExpr isNonStructTypeName(String typeName) {
+    return (BoolExpr) ctx.mkApp(nonStructTypeNameFunc, ctx.mkString(typeName));
+  }
+
+  boolean hasValidStructTypeConstraint() {
+    return hasValidStructTypeConstraint;
+  }
+
+  /**
+   * Returns a constraint forbidding {@code val} from taking a non-struct runtime type name if it is
+   * a struct.
+   */
+  public BoolExpr isValidStructTypeName(Expr<?> val) {
+    hasValidStructTypeConstraint = true;
+    return ctx.mkImplies(
+        isStruct(val),
+        ctx.mkNot(ctx.mkApp(nonStructTypeNameFunc, getMsgTypeName(getMessageRef(val)))));
+  }
+
   /** Checks if the given CelValue is null. */
   public BoolExpr isNull(Expr<?> val) {
     return (BoolExpr) ctx.mkApp(nullCons.getTesterDecl(), val);
@@ -817,6 +848,24 @@ public final class CelZ3TypeSystem {
     return ctx.mkOr(
         ctx.mkGt(result, ctx.mkInt(CelNumericBounds.MAX_INT64)),
         ctx.mkLt(result, ctx.mkInt(CelNumericBounds.MIN_INT64)));
+  }
+
+  /** Returns whether {@code val}, if an int, fits in a signed 32-bit integer. */
+  BoolExpr inInt32Range(Expr<?> val) {
+    IntExpr intVal = getInt(val);
+    return ctx.mkImplies(
+        isInt(val),
+        ctx.mkAnd(
+            ctx.mkGe(intVal, ctx.mkInt(Integer.MIN_VALUE)),
+            ctx.mkLe(intVal, ctx.mkInt(Integer.MAX_VALUE))));
+  }
+
+  /** Returns whether {@code val}, if a uint, fits in an unsigned 32-bit integer. */
+  BoolExpr inUint32Range(Expr<?> val) {
+    IntExpr uintVal = getUint(val);
+    return ctx.mkImplies(
+        isUint(val),
+        ctx.mkAnd(ctx.mkGe(uintVal, ctx.mkInt(0)), ctx.mkLe(uintVal, ctx.mkInt(MAX_UINT32))));
   }
 
   /**
@@ -1012,6 +1061,21 @@ public final class CelZ3TypeSystem {
         ctx.mkITE(ctx.mkFPIsZero(d), ctx.mkInt(0), applyUndefined(truncateDoubleFunc, d));
   }
 
+  /** Returns {@code d} narrowed to single precision and widened back to double. */
+  FPExpr narrowToFloat(BoolExpr guard, FPExpr d) {
+    undefinedFloats.merge(d, guard, (a, b) -> CelZ3Exprs.mkOrFlattened(ctx, a, b));
+    return (FPExpr) ctx.mkApp(narrowFloatFunc, d);
+  }
+
+  /** Narrows {@code val} to single precision when it is a double, leaving other kinds unchanged. */
+  Expr<?> narrowToFloatIfDouble(BoolExpr guard, Expr<?> val) {
+    BoolExpr isDouble = isDouble(val);
+    return ctx.mkITE(
+        isDouble,
+        wrapDouble(narrowToFloat(CelZ3Exprs.mkAndFlattened(ctx, guard, isDouble), getDouble(val))),
+        val);
+  }
+
   /** Returns exact definitions for the tracked doubles whose values {@code model} gets wrong. */
   ImmutableList<BoolExpr> defineDoublesContradictedBy(Model model) {
     ImmutableList.Builder<BoolExpr> definitions = ImmutableList.builder();
@@ -1033,7 +1097,28 @@ public final class CelZ3TypeSystem {
         definitions.add(defineDouble(d));
       }
     }
+    defineFloatsContradictedBy(model, definitions);
     return definitions.build();
+  }
+
+  private void defineFloatsContradictedBy(
+      Model model, ImmutableList.Builder<BoolExpr> definitions) {
+    for (Iterator<Map.Entry<FPExpr, BoolExpr>> it = undefinedFloats.entrySet().iterator();
+        it.hasNext(); ) {
+      Map.Entry<FPExpr, BoolExpr> entry = it.next();
+      if (!model.evaluate(entry.getValue(), /* completion= */ true).isTrue()) {
+        continue;
+      }
+      FPExpr d = entry.getKey();
+      double value = evalDouble(model, d);
+      double actual = evalDouble(model, ctx.mkApp(narrowFloatFunc, d));
+      if (Double.doubleToLongBits((float) value) != Double.doubleToLongBits(actual)) {
+        it.remove();
+        definitions.add(defineFloatNarrowing(d));
+        // Define one float at a time so multi-element sequences only bit-blast the active slot.
+        break;
+      }
+    }
   }
 
   /**
@@ -1091,6 +1176,19 @@ public final class CelZ3TypeSystem {
         ctx.mkAnd(
             ctx.mkEq(ctx.mkApp(truncateDoubleFunc, d), truncated),
             ctx.mkEq(ctx.mkApp(hasFractionFunc, d), hasFraction)));
+  }
+
+  private double evalDouble(Model model, Expr<FPSort> expr) {
+    return toJavaDouble((FPNum) model.evaluate(expr, /* completion= */ true));
+  }
+
+  private BoolExpr defineFloatNarrowing(FPExpr d) {
+    FPExpr narrowed =
+        ctx.mkFPToFP(
+            ctx.mkFPRoundNearestTiesToEven(),
+            ctx.mkFPToFP(ctx.mkFPRoundNearestTiesToEven(), d, ctx.mkFPSortSingle()),
+            ctx.mkFPSortDouble());
+    return ctx.mkEq(ctx.mkApp(narrowFloatFunc, d), narrowed);
   }
 
   // False for NaN and infinities.
@@ -1281,6 +1379,8 @@ public final class CelZ3TypeSystem {
             ctx.mkArraySort(ctx.getStringSort(), ctx.getBoolSort()));
     this.msgTypeNameFunc =
         ctx.mkFuncDecl(FUNC_MSG_TYPE_NAME, new Sort[] {this.messageRefSort}, ctx.getStringSort());
+    this.nonStructTypeNameFunc =
+        ctx.mkFuncDecl(FUNC_NON_STRUCT_TYPE_NAME, ctx.getStringSort(), ctx.getBoolSort());
     this.hasTruncatedTypeConstraintFunc =
         ctx.mkFuncDecl(
             FUNC_HAS_TRUNCATED_TYPE_CONSTRAINT, new Sort[] {this.celValueSort}, ctx.getBoolSort());
@@ -1288,7 +1388,10 @@ public final class CelZ3TypeSystem {
         ctx.mkFuncDecl(FUNC_TRUNCATE_DOUBLE, ctx.mkFPSortDouble(), ctx.getIntSort());
     this.hasFractionFunc =
         ctx.mkFuncDecl(FUNC_HAS_FRACTION, ctx.mkFPSortDouble(), ctx.getBoolSort());
+    this.narrowFloatFunc =
+        ctx.mkFuncDecl(FUNC_NARROW_FLOAT, ctx.mkFPSortDouble(), ctx.mkFPSortDouble());
     this.undefinedDoubles = new LinkedHashSet<>();
+    this.undefinedFloats = new LinkedHashMap<>();
     this.typeNames = typeNames;
     this.unrestrictedTypeValues = new LinkedHashSet<>();
     this.parameterizeUnknowns = parameterizeUnknowns;
