@@ -58,9 +58,11 @@ final class MapValueModel implements ValueModel {
       CelAbstractSyntaxTree ast,
       List<BoolExpr> taints,
       CelZ3Equality equality) {
-    return CelZ3Equality.isExact(a.staticType(ast), b.staticType(ast))
+    CelType typeA = a.staticType(ast);
+    return CelZ3Equality.isExact(typeA, b.staticType(ast))
+            && ((MapType) typeA).valueType().kind() != CelKind.LIST
             && (a.isLiteral(ExprKind.Kind.MAP) || b.isLiteral(ExprKind.Kind.MAP))
-        ? equalAtLiteralKeys(a, b)
+        ? equalAtLiteralKeys(a, b, taints, equality)
         : unrolledEqual(a, b, ast, taints, equality);
   }
 
@@ -112,22 +114,22 @@ final class MapValueModel implements ValueModel {
                       .createTypeConstraintForType(operand.z3Expr(), DYN_MAP)));
         }
       }
+    } else {
+      taints.add(equality.truncatedFieldRuleTaint(a, b, entries.size()));
     }
     for (int i = 0; i < size; i++) {
       BoolExpr inBounds = ctx.mkLt(ctx.mkInt(i), length);
       Expr<?> key = ctx.mkNth(keys, ctx.mkInt(i)).simplify();
-      ImmutableList<CelZ3TypeSystem.EqualKey> equalKeys = typeSystem.equalKeys(key);
+      ImmutableList<CelZ3TypeSystem.EqualKey> equalKeys = typeSystem.equalMapKeys(key);
       BoolExpr hasKey = typeSystem.hasEqualKey(other, equalKeys);
       Expr<?> otherValue = typeSystem.valueAtEqualKey(other, equalKeys);
       context.constrainValidValue(ctx.mkAnd(isOtherMap, inBounds, hasKey), otherValue);
       TranslatedValue valueEquality =
           equality.translate(
-              TranslatedValue.create(
+              map.withZ3Expr(
                   ctx.mkSelect(values, key),
-                  inEntryOrder ? Optional.of(entries.get(i).value()) : Optional.empty(),
-                  typeSystem,
-                  map.isApproximate()),
-              TranslatedValue.create(otherValue, typeSystem, otherMap.isApproximate()),
+                  inEntryOrder ? Optional.of(entries.get(i).value()) : Optional.empty()),
+              otherMap.withZ3Expr(otherValue, Optional.empty()),
               ast,
               /* isEquals= */ true,
               /* shallow= */ !isLiteral);
@@ -155,7 +157,8 @@ final class MapValueModel implements ValueModel {
 
   // Maps whose keys and values compare by their terms are equal when they have the same keys, and
   // the same values at the literal's keys (performance only).
-  private BoolExpr equalAtLiteralKeys(TranslatedValue a, TranslatedValue b) {
+  private BoolExpr equalAtLiteralKeys(
+      TranslatedValue a, TranslatedValue b, List<BoolExpr> taints, CelZ3Equality equality) {
     boolean isLiteralA = a.isLiteral(ExprKind.Kind.MAP);
     Expr<?> literalRef = typeSystem.getMapRef((isLiteralA ? a : b).z3Expr());
     Expr<?> otherRef = typeSystem.getMapRef((isLiteralA ? b : a).z3Expr());
@@ -169,6 +172,7 @@ final class MapValueModel implements ValueModel {
     equalities.add(
         ctx.mkEq(typeSystem.getMapPresence(literalRef), typeSystem.getMapPresence(otherRef)));
     int size = (isLiteralA ? a : b).celExpr().get().map().entries().size();
+    taints.add(equality.truncatedFieldRuleTaint(a, b, size));
     for (int i = 0; i < size; i++) {
       Expr<?> key = ctx.mkNth(keys, ctx.mkInt(i));
       equalities.add(

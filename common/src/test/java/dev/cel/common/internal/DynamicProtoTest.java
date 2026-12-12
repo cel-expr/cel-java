@@ -23,7 +23,12 @@ import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableSet;
 import com.google.common.io.Resources;
 import com.google.protobuf.Any;
+import com.google.protobuf.ByteString;
+import com.google.protobuf.DescriptorProtos.DescriptorProto;
+import com.google.protobuf.DescriptorProtos.FieldDescriptorProto;
+import com.google.protobuf.DescriptorProtos.FileDescriptorProto;
 import com.google.protobuf.DescriptorProtos.FileDescriptorSet;
+import com.google.protobuf.DescriptorProtos.UninterpretedOption.NamePart;
 import com.google.protobuf.Descriptors.Descriptor;
 import com.google.protobuf.Descriptors.FieldDescriptor;
 import com.google.protobuf.Descriptors.FileDescriptor;
@@ -39,6 +44,7 @@ import dev.cel.common.CelDescriptors;
 import dev.cel.testing.testdata.MultiFile;
 import dev.cel.testing.testdata.SingleFile;
 import java.io.IOException;
+import java.util.Optional;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.junit.runners.JUnit4;
@@ -162,6 +168,89 @@ public final class DynamicProtoTest {
   }
 
   @Test
+  public void unpack_malformedWireBytes_throwsInvalidProtocolBufferException() {
+    DynamicProto dynamicProto = DynamicProto.create(DefaultMessageFactory.INSTANCE);
+
+    InvalidProtocolBufferException e =
+        assertThrows(
+            InvalidProtocolBufferException.class, () -> dynamicProto.unpack(MALFORMED_STRUCT_ANY));
+
+    assertThat(e).hasMessageThat().contains("the input ended unexpectedly");
+  }
+
+  @Test
+  public void maybeUnpackAny_malformedWireBytes_returnsEmpty() {
+    DynamicProto dynamicProto = DynamicProto.create(DefaultMessageFactory.INSTANCE);
+
+    assertThat(dynamicProto.maybeUnpackAny(MALFORMED_STRUCT_ANY)).isEmpty();
+  }
+
+  @Test
+  public void unpack_missingRequiredField_throwsInvalidProtocolBufferException() throws Exception {
+    DynamicProto dynamicProto = newDynamicProto(requiredFieldFileDescriptor());
+    Any missingRequired = Any.newBuilder().setTypeUrl("type.googleapis.com/test.Req").build();
+
+    InvalidProtocolBufferException e =
+        assertThrows(
+            InvalidProtocolBufferException.class, () -> dynamicProto.unpack(missingRequired));
+
+    assertThat(e).hasMessageThat().contains("Message missing required fields: id");
+  }
+
+  @Test
+  public void maybeUnpackAny_missingRequiredField_returnsEmpty() throws Exception {
+    DynamicProto dynamicProto = newDynamicProto(requiredFieldFileDescriptor());
+    Any missingRequired = Any.newBuilder().setTypeUrl("type.googleapis.com/test.Req").build();
+
+    assertThat(dynamicProto.maybeUnpackAny(missingRequired)).isEmpty();
+  }
+
+  @Test
+  public void unpack_nestedMissingRequiredField_throwsInvalidProtocolBufferException()
+      throws Exception {
+    FileDescriptor file = requiredFieldFileDescriptor();
+    Descriptor outerDescriptor = file.findMessageTypeByName("Outer");
+    Descriptor reqDescriptor = file.findMessageTypeByName("Req");
+    DynamicMessage partialOuter =
+        DynamicMessage.newBuilder(outerDescriptor)
+            .setField(
+                outerDescriptor.findFieldByName("req"),
+                DynamicMessage.getDefaultInstance(reqDescriptor))
+            .buildPartial();
+    DynamicProto dynamicProto = newDynamicProto(file);
+    Any nestedMissing =
+        Any.newBuilder()
+            .setTypeUrl("type.googleapis.com/test.Outer")
+            .setValue(partialOuter.toByteString())
+            .build();
+
+    InvalidProtocolBufferException e =
+        assertThrows(
+            InvalidProtocolBufferException.class, () -> dynamicProto.unpack(nestedMissing));
+
+    assertThat(e).hasMessageThat().contains("Message missing required fields: req.id");
+  }
+
+  @Test
+  public void maybeAdaptDynamicMessage_partialLinkedMessage_succeeds() throws Exception {
+    Descriptor namePartDescriptor = NamePart.getDescriptor();
+    DynamicMessage partialDynamic =
+        DynamicMessage.newBuilder(namePartDescriptor)
+            .setField(namePartDescriptor.findFieldByName("name_part"), "foo")
+            .buildPartial();
+    DynamicProto dynamicProto =
+        DynamicProto.create(typeName ->
+            typeName.equals(namePartDescriptor.getFullName())
+                ? Optional.of(NamePart.newBuilder())
+                : Optional.empty());
+
+    Message adapted = dynamicProto.maybeAdaptDynamicMessage(partialDynamic);
+
+    assertThat(adapted).isInstanceOf(NamePart.class);
+    assertThat(adapted).isEqualTo(NamePart.newBuilder().setNamePart("foo").buildPartial());
+  }
+
+  @Test
   public void unpackDynamicMessageType() throws Exception {
     FileDescriptorSet fds = TextFormat.parse(readFile("value.fds"), FileDescriptorSet.class);
     ImmutableSet<FileDescriptor> files =
@@ -266,6 +355,47 @@ public final class DynamicProtoTest {
     assertThat(unpacked).isInstanceOf(DynamicMessage.class);
     assertThat(dynamicProto.maybeAdaptDynamicMessage((DynamicMessage) unpacked))
         .isSameInstanceAs(unpacked);
+  }
+
+  private static final Any MALFORMED_STRUCT_ANY =
+      Any.newBuilder()
+          .setTypeUrl("type.googleapis.com/google.protobuf.Struct")
+          .setValue(ByteString.copyFrom(new byte[] {0x08}))
+          .build();
+
+  private static DynamicProto newDynamicProto(FileDescriptor file) {
+    return DynamicProto.create(
+        DefaultMessageFactory.create(
+            DefaultDescriptorPool.create(
+                CelDescriptorUtil.getAllDescriptorsFromFileDescriptor(file))));
+  }
+
+  private static FileDescriptor requiredFieldFileDescriptor() throws Exception {
+    return FileDescriptor.buildFrom(
+        FileDescriptorProto.newBuilder()
+            .setName("req.proto")
+            .setPackage("test")
+            .addMessageType(
+                DescriptorProto.newBuilder()
+                    .setName("Req")
+                    .addField(
+                        FieldDescriptorProto.newBuilder()
+                            .setName("id")
+                            .setNumber(1)
+                            .setLabel(FieldDescriptorProto.Label.LABEL_REQUIRED)
+                            .setType(FieldDescriptorProto.Type.TYPE_INT32)))
+            .addMessageType(
+                DescriptorProto.newBuilder()
+                    .setName("Outer")
+                    .addField(
+                        FieldDescriptorProto.newBuilder()
+                            .setName("req")
+                            .setNumber(1)
+                            .setLabel(FieldDescriptorProto.Label.LABEL_OPTIONAL)
+                            .setType(FieldDescriptorProto.Type.TYPE_MESSAGE)
+                            .setTypeName(".test.Req")))
+            .build(),
+        new FileDescriptor[0]);
   }
 
   private static String readFile(String path) throws IOException {

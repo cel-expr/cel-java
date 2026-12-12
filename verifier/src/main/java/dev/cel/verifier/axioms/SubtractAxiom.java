@@ -53,11 +53,14 @@ final class SubtractAxiom {
                   CelZ3TypeSystem::checkIntOverflow))
           .addBinaryOverloadTranslator(
               StandardFunction.Overload.Arithmetic.SUBTRACT_TIMESTAMP_TIMESTAMP.celOverloadDecl(),
-              createSubtractTranslator(
-                  CelZ3TypeSystem::getTimestamp,
-                  CelZ3TypeSystem::getTimestamp,
-                  CelZ3TypeSystem::wrapDuration,
-                  CelZ3TypeSystem::checkDurationOverflow))
+              (ctx, ts, sink, l, r) -> {
+                IntExpr a1 = ts.getTimestamp(l);
+                IntExpr a2 = ts.getTimestamp(r);
+                Expr<?> result = ts.wrapDuration((IntExpr) ctx.mkSub(a1, a2));
+                BoolExpr overflow =
+                    ctx.mkOr(ts.checkTimestampOverflow(a1), ts.checkTimestampOverflow(a2));
+                return Optional.of(ts.withRuntimeError(result, overflow));
+              })
           .addBinaryOverloadTranslator(
               StandardFunction.Overload.Arithmetic.SUBTRACT_TIMESTAMP_DURATION.celOverloadDecl(),
               createSubtractTranslator(

@@ -14,7 +14,10 @@
 
 package dev.cel.verifier;
 
+import static com.google.common.collect.ImmutableMap.toImmutableMap;
+
 import com.google.common.collect.ImmutableList;
+import com.google.common.collect.ImmutableMap;
 import com.microsoft.z3.BoolExpr;
 import com.microsoft.z3.Context;
 import com.microsoft.z3.Expr;
@@ -24,13 +27,21 @@ import com.microsoft.z3.SeqExpr;
 import com.microsoft.z3.Sort;
 import dev.cel.common.CelAbstractSyntaxTree;
 import dev.cel.common.Operator;
+import dev.cel.common.ast.CelExpr;
+import dev.cel.common.ast.CelExpr.CelStruct;
+import dev.cel.common.ast.CelExpr.ExprKind;
+import dev.cel.common.types.CelKind;
 import dev.cel.common.types.CelType;
 import dev.cel.common.types.ListType;
 import dev.cel.common.types.SimpleType;
+import dev.cel.common.types.StructType;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
+import java.util.function.IntFunction;
 import java.util.stream.Stream;
 
 /** CEL equality, dispatched to the {@link ValueModel} of each kind of value compared. */
@@ -41,6 +52,7 @@ final class CelZ3Equality {
   private final Context ctx;
   private final CelZ3TypeSystem typeSystem;
   private final CelZ3TranslationContext context;
+  private final ProtoStructModel protoStructModel;
   private final int comprehensionUnrollLimit;
   private final NumericValueModel numericModel;
   private final ListValueModel listModel;
@@ -78,10 +90,7 @@ final class CelZ3Equality {
             approximateEqualityWhere(
                 context.recordApproximation(
                     "comparisons of lists, maps, messages or optionals read out of lists and maps",
-                    bothContainers(
-                        z3Arg0,
-                        z3Arg1,
-                        ctx.mkAnd(typeSystem.isMessage(z3Arg0), typeSystem.isMessage(z3Arg1)))),
+                    bothContainersOrMessages(z3Arg0, z3Arg1)),
                 z3Arg0,
                 z3Arg1,
                 /* exact= */ ctx.mkEq(z3Arg0, z3Arg1),
@@ -90,7 +99,19 @@ final class CelZ3Equality {
         // Lists, maps and optionals compare by CEL equality, unless their guaranteed types make it
         // their terms'.
         structuralEq = typeSystem.getStructuralEquality(z3Arg0, z3Arg1);
-        if (!isExact(context.guaranteedType(arg0, ast), context.guaranteedType(arg1, ast))) {
+        CelType guaranteed0 = context.guaranteedType(arg0, ast);
+        BoolExpr dynContainers = ctx.mkFalse();
+        if (isExact(guaranteed0, context.guaranteedType(arg1, ast))) {
+          if (guaranteed0.kind() == CelKind.MAP) {
+            structuralEq =
+                approximateEqualityWhere(
+                    context.distinctTruncatedMaps(z3Arg0, z3Arg1),
+                    z3Arg0,
+                    z3Arg1,
+                    structuralEq,
+                    taints);
+          }
+        } else {
           Optional<ValueModel> model =
               containers.stream().filter(m -> m.hasKind(type0) || m.hasKind(type1)).findFirst();
           if (model.isPresent()) {
@@ -99,20 +120,26 @@ final class CelZ3Equality {
                     ctx.mkITE(
                         both(model.get(), z3Arg0, z3Arg1),
                         model.get().equal(arg0, arg1, ast, taints, this),
-                        structuralEq);
+                        ctx.mkEq(z3Arg0, z3Arg1));
           } else if (!CelZ3OperatorTranslator.isStaticallyKnown(type0)
               && !CelZ3OperatorTranslator.isStaticallyKnown(type1)) {
-            // Performance only: a side with a known type isn't a list, map or optional here.
-            structuralEq =
-                approximateEqualityWhere(
-                    context.recordApproximation(
-                        "comparisons of lists, maps or optionals typed dyn",
-                        bothContainers(z3Arg0, z3Arg1)),
-                    z3Arg0,
-                    z3Arg1,
-                    structuralEq,
-                    taints);
+            dynContainers =
+                context.recordApproximation(
+                    "comparisons of lists, maps or optionals typed dyn",
+                    bothContainers(z3Arg0, z3Arg1));
+            structuralEq = ctx.mkEq(z3Arg0, z3Arg1);
           }
+        }
+        BoolExpr keyOrdersDiffer =
+            mayBeMessage(type0) && mayBeMessage(type1)
+                ? messagesMayDifferInKeyOrders(z3Arg0, z3Arg1, fields(arg0, ast, arg1, ast))
+                : ctx.mkFalse();
+        typeSystem.requireMapExtensionality(keyOrdersDiffer);
+        BoolExpr msgMapApprox =
+            context.recordApproximation("comparisons of messages holding maps", keyOrdersDiffer);
+        BoolExpr approx = CelZ3Exprs.mkOrFlattened(ctx, dynContainers, msgMapApprox);
+        if (!approx.isFalse()) {
+          structuralEq = approximateEqualityWhere(approx, z3Arg0, z3Arg1, structuralEq, taints);
         }
       }
       equality =
@@ -132,6 +159,164 @@ final class CelZ3Equality {
             arg0,
             arg1)
         .withApproximation(CelZ3Exprs.mkOrFlattened(ctx, taints));
+  }
+
+  BoolExpr resultsMayDifferInKeyOrders(
+      TranslatedValue arg0,
+      CelAbstractSyntaxTree ast0,
+      TranslatedValue arg1,
+      CelAbstractSyntaxTree ast1) {
+    CelType type0 = ast0.getResultType();
+    CelType type1 = ast1.getResultType();
+    if (!mayNestMap(type0) || !mayNestMap(type1)) {
+      return ctx.mkFalse();
+    }
+    typeSystem.requireMapExtensionality(ctx.mkTrue());
+    Expr<?> z3Expr0 = arg0.z3Expr();
+    Expr<?> z3Expr1 = arg1.z3Expr();
+    SeqExpr<?> seq0 = typeSystem.getSeq(typeSystem.getListRef(z3Expr0));
+    SeqExpr<?> seq1 = typeSystem.getSeq(typeSystem.getListRef(z3Expr1));
+    IntExpr listLen = ctx.mkLength(seq0);
+    Expr<?> mapRef0 = typeSystem.getMapRef(z3Expr0);
+    Expr<?> mapRef1 = typeSystem.getMapRef(z3Expr1);
+    SeqExpr<?> keys0 = typeSystem.getMapKeys(mapRef0);
+    IntExpr mapLen = ctx.mkLength(keys0);
+    Expr<?> optRef0 = typeSystem.getOptionalRef(z3Expr0);
+    Expr<?> optRef1 = typeSystem.getOptionalRef(z3Expr1);
+    Expr<?> optVal0 = typeSystem.getOptionalValue(optRef0);
+    Expr<?> optVal1 = typeSystem.getOptionalValue(optRef1);
+    return CelZ3Exprs.mkOrFlattened(
+        ctx,
+        CelZ3Exprs.mkAndFlattened(
+            ctx,
+            both(listModel, z3Expr0, z3Expr1),
+            ctx.mkEq(listLen, ctx.mkLength(seq1)),
+            unrolledDiffChecks(
+                listLen, i -> ctx.mkNth(seq0, ctx.mkInt(i)), i -> ctx.mkNth(seq1, ctx.mkInt(i)))),
+        CelZ3Exprs.mkAndFlattened(
+            ctx,
+            typeSystem.isMap(z3Expr0),
+            typeSystem.isMap(z3Expr1),
+            ctx.mkEq(mapLen, ctx.mkLength(typeSystem.getMapKeys(mapRef1))),
+            ctx.mkGt(mapLen, ctx.mkInt(0)),
+            unrolledDiffChecks(
+                mapLen,
+                i -> typeSystem.getMapValue(mapRef0, ctx.mkNth(keys0, ctx.mkInt(i))),
+                i -> typeSystem.getMapValue(mapRef1, ctx.mkNth(keys0, ctx.mkInt(i))))),
+        ctx.mkAnd(
+            typeSystem.isOptional(z3Expr0),
+            typeSystem.isOptional(z3Expr1),
+            typeSystem.optHasValue(optRef0),
+            typeSystem.optHasValue(optRef1),
+            ctx.mkNot(ctx.mkEq(optVal0, optVal1)),
+            bothContainersOrMessages(optVal0, optVal1)),
+        messagesMayDifferInKeyOrders(z3Expr0, z3Expr1, fields(arg0, ast0, arg1, ast1)));
+  }
+
+  private BoolExpr unrolledDiffChecks(
+      IntExpr len, IntFunction<Expr<?>> leftAt, IntFunction<Expr<?>> rightAt) {
+    List<BoolExpr> checks = new ArrayList<>();
+    for (int i = 0; i < comprehensionUnrollLimit; i++) {
+      Expr<?> left = leftAt.apply(i);
+      Expr<?> right = rightAt.apply(i);
+      checks.add(
+          ctx.mkImplies(
+              ctx.mkAnd(ctx.mkLt(ctx.mkInt(i), len), ctx.mkNot(ctx.mkEq(left, right))),
+              bothContainersOrMessages(left, right)));
+    }
+    return CelZ3Exprs.mkAndFlattened(ctx, checks);
+  }
+
+  private BoolExpr messagesMayDifferInKeyOrders(
+      Expr<?> z3Expr0, Expr<?> z3Expr1, Optional<ImmutableMap<String, Boolean>> fields) {
+    Expr<?> ref0 = typeSystem.getMessageRef(z3Expr0);
+    Expr<?> ref1 = typeSystem.getMessageRef(z3Expr1);
+    BoolExpr valuesDiffer;
+    if (!fields.isPresent()) {
+      valuesDiffer = ctx.mkNot(ctx.mkEq(z3Expr0, z3Expr1));
+    } else {
+      List<BoolExpr> mapsDiffer = new ArrayList<>();
+      List<BoolExpr> othersEqual = new ArrayList<>();
+      for (Map.Entry<String, Boolean> field : fields.get().entrySet()) {
+        BoolExpr equal =
+            ctx.mkEq(
+                typeSystem.getMsgFieldValue(ref0, field.getKey()),
+                typeSystem.getMsgFieldValue(ref1, field.getKey()));
+        if (field.getValue()) {
+          mapsDiffer.add(ctx.mkNot(equal));
+        } else {
+          othersEqual.add(equal);
+        }
+      }
+      othersEqual.add(CelZ3Exprs.mkOrFlattened(ctx, mapsDiffer));
+      valuesDiffer = CelZ3Exprs.mkAndFlattened(ctx, othersEqual);
+    }
+    return CelZ3Exprs.mkAndFlattened(
+        ctx,
+        valuesDiffer,
+        typeSystem.isMessage(z3Expr0),
+        typeSystem.isMessage(z3Expr1),
+        ctx.mkEq(typeSystem.getMsgTypeName(ref0), typeSystem.getMsgTypeName(ref1)),
+        ctx.mkEq(typeSystem.getMsgPresence(ref0), typeSystem.getMsgPresence(ref1)));
+  }
+
+  private Optional<ImmutableMap<String, Boolean>> fields(
+      TranslatedValue arg0,
+      CelAbstractSyntaxTree ast0,
+      TranslatedValue arg1,
+      CelAbstractSyntaxTree ast1) {
+    Optional<ImmutableMap<String, Boolean>> lit0 = literalFields(arg0, ast0);
+    Optional<ImmutableMap<String, Boolean>> lit1 = literalFields(arg1, ast1);
+    if (lit1.isPresent() && (!lit0.isPresent() || !lit1.get().containsValue(true))) {
+      return lit1;
+    }
+    return lit0.isPresent() ? lit0 : typeFields(arg0.staticType(ast0), arg1.staticType(ast1));
+  }
+
+  private static Optional<ImmutableMap<String, Boolean>> literalFields(
+      TranslatedValue arg, CelAbstractSyntaxTree ast) {
+    Optional<CelExpr> expr = arg.celExpr();
+    if (!expr.isPresent() || expr.get().getKind() != ExprKind.Kind.STRUCT) {
+      return Optional.empty();
+    }
+    Map<String, Boolean> mayHoldMap = new LinkedHashMap<>();
+    for (CelStruct.Entry entry : expr.get().struct().entries()) {
+      boolean mayHold = mayHoldMap(ast.getTypeOrThrow(entry.value().id()));
+      if (entry.optionalEntry()) {
+        mayHoldMap.merge(entry.fieldKey(), mayHold, Boolean::logicalOr);
+      } else {
+        mayHoldMap.put(entry.fieldKey(), mayHold);
+      }
+    }
+    return Optional.of(ImmutableMap.copyOf(mayHoldMap));
+  }
+
+  private Optional<ImmutableMap<String, Boolean>> typeFields(CelType... types) {
+    for (CelType type : types) {
+      if (type.kind() != CelKind.STRUCT) {
+        continue;
+      }
+      Optional<StructType> structType = context.findStructType(type.name());
+      if (!structType.isPresent() || !protoStructModel.hasFixedFields(structType.get())) {
+        return Optional.empty();
+      }
+      return Optional.of(
+          structType.get().fields().stream()
+              .collect(toImmutableMap(StructType.Field::name, field -> mayHoldMap(field.type()))));
+    }
+    return Optional.empty();
+  }
+
+  private static boolean mayBeMessage(CelType type) {
+    return type.kind() == CelKind.STRUCT || !CelZ3OperatorTranslator.isStaticallyKnown(type);
+  }
+
+  private static boolean mayHoldMap(CelType type) {
+    return type.kind() == CelKind.MAP || mayNestMap(type);
+  }
+
+  private static boolean mayNestMap(CelType type) {
+    return mayBeMessage(type) || type.parameters().stream().anyMatch(CelZ3Equality::mayHoldMap);
   }
 
   /**
@@ -200,6 +385,11 @@ final class CelZ3Equality {
             .toArray(BoolExpr[]::new));
   }
 
+  private BoolExpr bothContainersOrMessages(Expr<?> z3Expr0, Expr<?> z3Expr1) {
+    return bothContainers(
+        z3Expr0, z3Expr1, ctx.mkAnd(typeSystem.isMessage(z3Expr0), typeSystem.isMessage(z3Expr1)));
+  }
+
   // Where the recorded approximation holds, the verifier doesn't model the result, so it's the
   // given uninterpreted relation there.
   private BoolExpr approximateWhere(
@@ -230,6 +420,20 @@ final class CelZ3Equality {
     return approximateWhere(approximation, relation, exact, taints);
   }
 
+  /**
+   * Taints a comparison against a container literal longer than the unroll limit when either side
+   * has truncated selected-field rules.
+   */
+  BoolExpr truncatedFieldRuleTaint(TranslatedValue a, TranslatedValue b, int literalSize) {
+    if (literalSize <= comprehensionUnrollLimit) {
+      return ctx.mkFalse();
+    }
+    return context.recordUnrollLimitApproximation(
+        ctx.mkOr(
+            typeSystem.hasTruncatedFieldRule(a.z3Expr()),
+            typeSystem.hasTruncatedFieldRule(b.z3Expr())));
+  }
+
   /** Lists and maps compared up to the unroll limit may differ past it. */
   BoolExpr approximatePastUnrollLimit(
       IntExpr length, Expr<?> z3Expr0, Expr<?> z3Expr1, List<BoolExpr> taints) {
@@ -254,10 +458,13 @@ final class CelZ3Equality {
       return ctx.mkFalse();
     }
     return context.recordUnrollLimitApproximation(
-        CelZ3Exprs.mkOrFlattened(
+        CelZ3Exprs.mkAndFlattened(
             ctx,
-            typeSystem.hasTruncatedTypeConstraint(a.z3Expr()),
-            typeSystem.hasTruncatedTypeConstraint(b.z3Expr())));
+            context.anyTruncatedTypeConstraint(),
+            CelZ3Exprs.mkOrFlattened(
+                ctx,
+                typeSystem.hasTruncatedTypeConstraint(a.z3Expr()),
+                typeSystem.hasTruncatedTypeConstraint(b.z3Expr()))));
   }
 
   /** Whether values of these types are equal exactly when their terms are. */
@@ -278,17 +485,20 @@ final class CelZ3Equality {
         return true;
       case LIST:
       case MAP:
-        return type.parameters().stream().allMatch(CelZ3Equality::hasStructuralEquality);
+        // Equal maps in lists or maps may differ in their terms, with keys in different orders.
+        return type.parameters().stream()
+            .allMatch(t -> t.kind() != CelKind.MAP && hasStructuralEquality(t));
       default:
         // Doubles (NaN, -0.0), dyn, messages and the rest compare by CEL equality.
         return false;
     }
   }
 
-  CelZ3Equality(CelZ3TranslationContext context) {
+  CelZ3Equality(CelZ3TranslationContext context, ProtoStructModel protoStructModel) {
     this.ctx = context.ctx();
     this.typeSystem = context.typeSystem();
     this.context = context;
+    this.protoStructModel = protoStructModel;
     this.comprehensionUnrollLimit = context.comprehensionUnrollLimit();
     this.numericModel = new NumericValueModel(context);
     this.listModel = new ListValueModel(context);

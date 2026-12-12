@@ -46,23 +46,15 @@ import java.util.Set;
 final class CelZ3ExtensionalityAxioms {
 
   private static final String FUNC_MK_LIST_REF = "!mkListRef";
-  private static final String FUNC_MK_MAP_REF = "!mkMapRef";
   private static final String FUNC_MK_MSG_REF = "!mkMsgRef";
 
   static ImmutableList<BoolExpr> generateAxioms(
-      Context ctx,
-      CelZ3TypeSystem typeSystem,
-      Set<Expr<?>> listRefs,
-      Set<Expr<?>> mapRefs,
-      Set<Expr<?>> msgRefs) {
+      Context ctx, CelZ3TypeSystem typeSystem, Set<Expr<?>> listRefs, Set<Expr<?>> msgRefs) {
 
     ImmutableList.Builder<BoolExpr> axioms = ImmutableList.builder();
 
     if (!listRefs.isEmpty()) {
       addListAxioms(ctx, typeSystem, listRefs, axioms);
-    }
-    if (!mapRefs.isEmpty()) {
-      addMapAxioms(ctx, typeSystem, mapRefs, axioms);
     }
     if (!msgRefs.isEmpty()) {
       addMessageAxioms(ctx, typeSystem, msgRefs, axioms);
@@ -94,38 +86,6 @@ final class CelZ3ExtensionalityAxioms {
       if (isAppOf(ref, typeSystem.listCons().getAccessorDecls()[0])) {
         Expr<?> inner = ref.getArgs()[0];
         axiom = ctx.mkImplies(typeSystem.isList(inner), axiom);
-      }
-      axioms.add(axiom);
-    }
-  }
-
-  private static void addMapAxioms(
-      Context ctx,
-      CelZ3TypeSystem typeSystem,
-      Set<Expr<?>> refs,
-      ImmutableList.Builder<BoolExpr> axioms) {
-
-    Sort mapRefSort = typeSystem.mapRefSort();
-    Sort valuesSort = ctx.mkArraySort(typeSystem.celValueSort(), typeSystem.celValueSort());
-    Sort presenceSort = ctx.mkArraySort(typeSystem.celValueSort(), ctx.getBoolSort());
-
-    FuncDecl<?> mkMapRef =
-        typeSystem.internFuncDecl(
-            FUNC_MK_MAP_REF, new Sort[] {valuesSort, presenceSort}, mapRefSort);
-
-    for (Expr<?> ref : refs) {
-      if (isAppOf(ref, FUNC_MK_MAP_REF)) {
-        continue;
-      }
-      Expr<?> ufApp =
-          ctx.mkApp(mkMapRef, typeSystem.getMapValues(ref), typeSystem.getMapPresence(ref));
-      // Ground assertion: f_map(values(ref), presence(ref)) = ref
-      BoolExpr axiom = ctx.mkEq(ufApp, ref);
-
-      // Guard the axiom with type check if the reference is extracted from a CelValue
-      if (isAppOf(ref, typeSystem.mapCons().getAccessorDecls()[0])) {
-        Expr<?> inner = ref.getArgs()[0];
-        axiom = ctx.mkImplies(typeSystem.isMap(inner), axiom);
       }
       axioms.add(axiom);
     }
