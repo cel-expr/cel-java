@@ -43,10 +43,15 @@ import dev.cel.common.CelSource;
 import dev.cel.common.ast.CelConstant;
 import dev.cel.common.ast.CelExpr;
 import dev.cel.common.ast.CelExpr.ExprKind.Kind;
+import dev.cel.common.types.CelType;
+import dev.cel.common.types.CelTypeProvider;
 import dev.cel.common.types.CelV1AlphaTypes;
 import dev.cel.common.types.ListType;
+import dev.cel.common.types.OpaqueType;
 import dev.cel.common.types.SimpleType;
 import dev.cel.common.types.StructTypeReference;
+import dev.cel.common.types.TypeType;
+import dev.cel.common.values.OpaqueValue;
 import dev.cel.compiler.CelCompiler;
 import dev.cel.compiler.CelCompilerFactory;
 import dev.cel.expr.conformance.proto3.TestAllTypes;
@@ -58,6 +63,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicReference;
+import org.junit.Assume;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 
@@ -71,10 +77,7 @@ public class CelRuntimeTest {
     Cel cel =
         runtimeFlavor
             .builder()
-            .setOptions(
-                CelOptions.current()
-                    .enableProtoDifferencerEquality(true)
-                    .build())
+            .setOptions(CelOptions.current().enableProtoDifferencerEquality(true).build())
             .addVar("a", StructTypeReference.create(AttributeContext.getDescriptor().getFullName()))
             .addVar("b", StructTypeReference.create(AttributeContext.getDescriptor().getFullName()))
             .addMessageTypes(AttributeContext.getDescriptor())
@@ -150,10 +153,7 @@ public class CelRuntimeTest {
             .setContainer(CelContainer.ofName("cel.expr.conformance.test"))
             .addVar("unknown_attr", SimpleType.INT)
             .addVar("my_list", ListType.create(SimpleType.INT))
-            .setOptions(
-                CelOptions.current()
-                    .enableUnknownTracking(true)
-                    .build())
+            .setOptions(CelOptions.current().enableUnknownTracking(true).build())
             .build();
 
     CelUnknownSet result =
@@ -180,10 +180,7 @@ public class CelRuntimeTest {
     Cel cel =
         runtimeFlavor
             .builder()
-            .setOptions(
-                CelOptions.current()
-                    .enableUnknownTracking(true)
-                    .build())
+            .setOptions(CelOptions.current().enableUnknownTracking(true).build())
             .setContainer(CelContainer.ofName("com.google"))
             .addVar("com.google.a", SimpleType.BOOL)
             .addVar("com.google.b", SimpleType.BOOL)
@@ -206,10 +203,7 @@ public class CelRuntimeTest {
     Cel cel =
         runtimeFlavor
             .builder()
-            .setOptions(
-                CelOptions.current()
-                    .enableUnknownTracking(true)
-                    .build())
+            .setOptions(CelOptions.current().enableUnknownTracking(true).build())
             .setContainer(CelContainer.ofName("com.google"))
             .addVar("com.google.a", SimpleType.BOOL)
             .addVar("com.google.b", SimpleType.BOOL)
@@ -466,7 +460,7 @@ public class CelRuntimeTest {
             .build();
     CelAbstractSyntaxTree ast = cel.compile("variable").getAst();
     CelVariableResolver resolver =
-        (name) -> name.equals("variable") ? Optional.of("hello") : Optional.empty();
+        name -> name.equals("variable") ? Optional.of("hello") : Optional.empty();
 
     String result = (String) cel.createProgram(ast).trace(resolver, listener);
 
@@ -488,18 +482,12 @@ public class CelRuntimeTest {
     Cel celWithShortCircuit =
         runtimeFlavor
             .builder()
-            .setOptions(
-                CelOptions.current()
-                    .enableShortCircuiting(true)
-                    .build())
+            .setOptions(CelOptions.current().enableShortCircuiting(true).build())
             .build();
     Cel cel =
         runtimeFlavor
             .builder()
-            .setOptions(
-                CelOptions.current()
-                    .enableShortCircuiting(false)
-                    .build())
+            .setOptions(CelOptions.current().enableShortCircuiting(false).build())
             .build();
     CelAbstractSyntaxTree ast = cel.compile(expression).getAst();
 
@@ -536,10 +524,7 @@ public class CelRuntimeTest {
         runtimeFlavor
             .builder()
             .addVar("x", SimpleType.BOOL)
-            .setOptions(
-                CelOptions.current()
-                    .enableShortCircuiting(false)
-                    .build())
+            .setOptions(CelOptions.current().enableShortCircuiting(false).build())
             .build();
     CelAbstractSyntaxTree ast = cel.compile(source).getAst();
 
@@ -568,10 +553,7 @@ public class CelRuntimeTest {
         runtimeFlavor
             .builder()
             .addVar("x", SimpleType.BOOL)
-            .setOptions(
-                CelOptions.current()
-                    .enableShortCircuiting(false)
-                    .build())
+            .setOptions(CelOptions.current().enableShortCircuiting(false).build())
             .build();
     CelAbstractSyntaxTree ast = cel.compile(source).getAst();
 
@@ -597,18 +579,12 @@ public class CelRuntimeTest {
     Cel celWithShortCircuit =
         runtimeFlavor
             .builder()
-            .setOptions(
-                CelOptions.current()
-                    .enableShortCircuiting(true)
-                    .build())
+            .setOptions(CelOptions.current().enableShortCircuiting(true).build())
             .build();
     Cel cel =
         runtimeFlavor
             .builder()
-            .setOptions(
-                CelOptions.current()
-                    .enableShortCircuiting(false)
-                    .build())
+            .setOptions(CelOptions.current().enableShortCircuiting(false).build())
             .build();
     CelAbstractSyntaxTree ast = cel.compile(expression).getAst();
 
@@ -641,10 +617,7 @@ public class CelRuntimeTest {
         runtimeFlavor
             .builder()
             .addVar("x", SimpleType.BOOL)
-            .setOptions(
-                CelOptions.current()
-                    .enableShortCircuiting(false)
-                    .build())
+            .setOptions(CelOptions.current().enableShortCircuiting(false).build())
             .build();
     CelAbstractSyntaxTree ast = cel.compile(source).getAst();
 
@@ -677,10 +650,7 @@ public class CelRuntimeTest {
         runtimeFlavor
             .builder()
             .addVar("x", SimpleType.BOOL)
-            .setOptions(
-                CelOptions.current()
-                    .enableShortCircuiting(false)
-                    .build())
+            .setOptions(CelOptions.current().enableShortCircuiting(false).build())
             .build();
     CelAbstractSyntaxTree ast = cel.compile(source).getAst();
 
@@ -703,10 +673,7 @@ public class CelRuntimeTest {
     Cel cel =
         runtimeFlavor
             .builder()
-            .setOptions(
-                CelOptions.current()
-                    .enableShortCircuiting(false)
-                    .build())
+            .setOptions(CelOptions.current().enableShortCircuiting(false).build())
             .build();
     CelAbstractSyntaxTree ast = cel.compile("true ? false : true").getAst();
 
@@ -733,10 +700,7 @@ public class CelRuntimeTest {
         runtimeFlavor
             .builder()
             .addVar("x", SimpleType.BOOL)
-            .setOptions(
-                CelOptions.current()
-                    .enableShortCircuiting(false)
-                    .build())
+            .setOptions(CelOptions.current().enableShortCircuiting(false).build())
             .build();
     CelAbstractSyntaxTree ast = cel.compile(source).getAst();
 
@@ -768,18 +732,12 @@ public class CelRuntimeTest {
     Cel celWithShortCircuit =
         runtimeFlavor
             .builder()
-            .setOptions(
-                CelOptions.current()
-                    .enableShortCircuiting(true)
-                    .build())
+            .setOptions(CelOptions.current().enableShortCircuiting(true).build())
             .build();
     Cel cel =
         runtimeFlavor
             .builder()
-            .setOptions(
-                CelOptions.current()
-                    .enableShortCircuiting(false)
-                    .build())
+            .setOptions(CelOptions.current().enableShortCircuiting(false).build())
             .build();
     CelAbstractSyntaxTree ast = cel.compile(expression).getAst();
 
@@ -799,10 +757,7 @@ public class CelRuntimeTest {
     Cel cel =
         runtimeFlavor
             .builder()
-            .setOptions(
-                CelOptions.current()
-                    .enableShortCircuiting(false)
-                    .build())
+            .setOptions(CelOptions.current().enableShortCircuiting(false).build())
             .build();
     CelAbstractSyntaxTree ast = cel.compile("true ? (1 / 0) : 2").getAst();
     CelRuntime.Program program = cel.createProgram(ast);
@@ -829,10 +784,7 @@ public class CelRuntimeTest {
                     args -> {
                       throw new IllegalArgumentException("custom error");
                     }))
-            .setOptions(
-                CelOptions.current()
-                    .enableShortCircuiting(false)
-                    .build())
+            .setOptions(CelOptions.current().enableShortCircuiting(false).build())
             .build();
     CelAbstractSyntaxTree ast = cel.compile("true ? error_func() : false").getAst();
     CelRuntime.Program program = cel.createProgram(ast);
@@ -868,10 +820,7 @@ public class CelRuntimeTest {
                     args -> {
                       throw new IllegalArgumentException("error 2");
                     }))
-            .setOptions(
-                CelOptions.current()
-                    .enableShortCircuiting(false)
-                    .build())
+            .setOptions(CelOptions.current().enableShortCircuiting(false).build())
             .build();
     CelAbstractSyntaxTree ast = cel.compile("error_1() && error_2()").getAst();
     CelRuntime.Program program = cel.createProgram(ast);
@@ -907,10 +856,7 @@ public class CelRuntimeTest {
                     args -> {
                       throw new IllegalArgumentException("error 2");
                     }))
-            .setOptions(
-                CelOptions.current()
-                    .enableShortCircuiting(false)
-                    .build())
+            .setOptions(CelOptions.current().enableShortCircuiting(false).build())
             .build();
     CelAbstractSyntaxTree ast = cel.compile("error_1() || error_2()").getAst();
     CelRuntime.Program program = cel.createProgram(ast);
@@ -1064,5 +1010,246 @@ public class CelRuntimeTest {
         .isEqualTo(CelUnknownSet.create(CelAttribute.create("attr_member")));
     assertThat(cel.createProgram(cel.compile("unkVarargs(1, 2, 3) + 1").getAst()).eval())
         .isEqualTo(CelUnknownSet.create(CelAttribute.create("attr_varargs")));
+  }
+
+  @Test
+  @SuppressWarnings("deprecation") // Testing deprecated setTypeProvider behavior.
+  public void setTypeProvider_replacesPreviouslyConfiguredProviders() throws Exception {
+    Assume.assumeTrue(runtimeFlavor.equals(CelRuntimeFlavor.PLANNER));
+    OpaqueType typeA = OpaqueType.create("custom.A", SimpleType.DYN);
+    OpaqueType typeB = OpaqueType.create("custom.B", SimpleType.DYN);
+    Cel cel =
+        runtimeFlavor
+            .builder()
+            .addVar("x", SimpleType.DYN)
+            .addTypeProvider(typeProvider(typeA))
+            .setTypeProvider(typeProvider(typeB))
+            .build();
+    CelAbstractSyntaxTree ast = cel.compile("type(x)").getAst();
+
+    Object resolvedA = evalType(cel, ast, "custom.A");
+    Object resolvedB = evalType(cel, ast, "custom.B");
+
+    assertThat(resolvedA).isEqualTo(TypeType.create(OpaqueType.create("custom.A")));
+    assertThat(resolvedB).isEqualTo(TypeType.create(typeB));
+  }
+
+  @Test
+  public void addTypeProvider_overlappingTypeName_firstRegisteredWins() throws Exception {
+    Assume.assumeTrue(runtimeFlavor.equals(CelRuntimeFlavor.PLANNER));
+    OpaqueType firstShared = OpaqueType.create("custom.Shared", SimpleType.INT);
+    OpaqueType secondShared = OpaqueType.create("custom.Shared", SimpleType.STRING);
+    OpaqueType onlySecond = OpaqueType.create("custom.Second", SimpleType.DYN);
+    Cel cel =
+        runtimeFlavor
+            .builder()
+            .addVar("x", SimpleType.DYN)
+            .addTypeProvider(typeProvider(firstShared))
+            .addTypeProvider(typeProvider(secondShared, onlySecond))
+            .build();
+    CelAbstractSyntaxTree ast = cel.compile("type(x)").getAst();
+
+    Object resolvedShared = evalType(cel, ast, "custom.Shared");
+    Object resolvedSecond = evalType(cel, ast, "custom.Second");
+
+    assertThat(resolvedShared).isEqualTo(TypeType.create(firstShared));
+    assertThat(resolvedSecond).isEqualTo(TypeType.create(onlySecond));
+  }
+
+  @Test
+  public void addRuntimeLibraries_registeredBeforeUserTypeProvider_userProviderTakesPrecedence()
+      throws Exception {
+    Assume.assumeTrue(runtimeFlavor.equals(CelRuntimeFlavor.PLANNER));
+    OpaqueType userShared = OpaqueType.create("custom.Shared", SimpleType.STRING);
+    OpaqueType libAShared = OpaqueType.create("custom.Shared", SimpleType.INT);
+    OpaqueType libALibConflict = OpaqueType.create("custom.LibConflict", SimpleType.INT);
+    OpaqueType libBLibConflict = OpaqueType.create("custom.LibConflict", SimpleType.STRING);
+    OpaqueType libBOnly = OpaqueType.create("custom.LibB", SimpleType.DYN);
+    CelRuntimeLibrary libA =
+        builder -> builder.addTypeProvider(typeProvider(libAShared, libALibConflict));
+    CelRuntimeLibrary libB =
+        builder -> builder.addTypeProvider(typeProvider(libBLibConflict, libBOnly));
+    Cel cel =
+        runtimeFlavor
+            .builder()
+            .addRuntimeLibraries(libA, libB)
+            .addTypeProvider(typeProvider(userShared))
+            .addVar("x", SimpleType.DYN)
+            .build();
+    CelAbstractSyntaxTree ast = cel.compile("type(x)").getAst();
+
+    Object resolvedShared = evalType(cel, ast, "custom.Shared");
+    Object resolvedLibConflict = evalType(cel, ast, "custom.LibConflict");
+    Object resolvedLibB = evalType(cel, ast, "custom.LibB");
+
+    assertThat(resolvedShared).isEqualTo(TypeType.create(userShared));
+    assertThat(resolvedLibConflict).isEqualTo(TypeType.create(libALibConflict));
+    assertThat(resolvedLibB).isEqualTo(TypeType.create(libBOnly));
+  }
+
+  @Test
+  public void addRuntimeLibraries_registeredAfterUserTypeProvider_userProviderTakesPrecedence()
+      throws Exception {
+    Assume.assumeTrue(runtimeFlavor.equals(CelRuntimeFlavor.PLANNER));
+    OpaqueType userShared = OpaqueType.create("custom.Shared", SimpleType.STRING);
+    OpaqueType libAShared = OpaqueType.create("custom.Shared", SimpleType.INT);
+    OpaqueType libALibConflict = OpaqueType.create("custom.LibConflict", SimpleType.INT);
+    OpaqueType libBLibConflict = OpaqueType.create("custom.LibConflict", SimpleType.STRING);
+    OpaqueType libBOnly = OpaqueType.create("custom.LibB", SimpleType.DYN);
+    CelRuntimeLibrary libA =
+        builder -> builder.addTypeProvider(typeProvider(libAShared, libALibConflict));
+    CelRuntimeLibrary libB =
+        builder -> builder.addTypeProvider(typeProvider(libBLibConflict, libBOnly));
+    Cel cel =
+        runtimeFlavor
+            .builder()
+            .addTypeProvider(typeProvider(userShared))
+            .addRuntimeLibraries(libA, libB)
+            .addVar("x", SimpleType.DYN)
+            .build();
+    CelAbstractSyntaxTree ast = cel.compile("type(x)").getAst();
+
+    Object resolvedShared = evalType(cel, ast, "custom.Shared");
+    Object resolvedLibConflict = evalType(cel, ast, "custom.LibConflict");
+    Object resolvedLibB = evalType(cel, ast, "custom.LibB");
+
+    assertThat(resolvedShared).isEqualTo(TypeType.create(userShared));
+    assertThat(resolvedLibConflict).isEqualTo(TypeType.create(libALibConflict));
+    assertThat(resolvedLibB).isEqualTo(TypeType.create(libBOnly));
+  }
+
+  @Test
+  public void build_calledTwice_doesNotLeakLibraryTypeProviders() throws Exception {
+    Assume.assumeTrue(runtimeFlavor.equals(CelRuntimeFlavor.PLANNER));
+    OpaqueType libType = OpaqueType.create("custom.Shared", SimpleType.INT);
+    OpaqueType userOverride = OpaqueType.create("custom.Shared", SimpleType.STRING);
+    CelRuntimeLibrary lib = builder -> builder.addTypeProvider(typeProvider(libType));
+    CelRuntimeBuilder runtimeBuilder =
+        runtimeFlavor.builder().build().toRuntimeBuilder().addLibraries(lib);
+    CelAbstractSyntaxTree ast =
+        runtimeFlavor.builder().addVar("x", SimpleType.DYN).build().compile("type(x)").getAst();
+
+    CelRuntime first = runtimeBuilder.build();
+    // Add a user provider that should override the library provider on the second build.
+    // If the library provider leaked during the first build(), it will precede this new user
+    // provider and incorrectly win the resolution.
+    CelRuntime second = runtimeBuilder.addTypeProvider(typeProvider(userOverride)).build();
+
+    assertThat(evalType(first, ast, "custom.Shared")).isEqualTo(TypeType.create(libType));
+    assertThat(evalType(second, ast, "custom.Shared")).isEqualTo(TypeType.create(userOverride));
+  }
+
+  @Test
+  public void toRuntimeBuilder_preservesUserTypeProvidersAndExcludesLibraryProviders()
+      throws Exception {
+    Assume.assumeTrue(runtimeFlavor.equals(CelRuntimeFlavor.PLANNER));
+    OpaqueType userA = OpaqueType.create("custom.UserA", SimpleType.DYN);
+    OpaqueType userB = OpaqueType.create("custom.UserB", SimpleType.DYN);
+    OpaqueType libType = OpaqueType.create("custom.Shared", SimpleType.INT);
+    OpaqueType userOverride = OpaqueType.create("custom.Shared", SimpleType.STRING);
+    CelRuntimeLibrary lib = builder -> builder.addTypeProvider(typeProvider(libType));
+    Cel cel =
+        runtimeFlavor
+            .builder()
+            .addVar("x", SimpleType.DYN)
+            .addRuntimeLibraries(lib)
+            .addTypeProvider(typeProvider(userA))
+            .addTypeProvider(typeProvider(userB))
+            .build();
+    CelAbstractSyntaxTree ast = cel.compile("type(x)").getAst();
+
+    // Add a user provider overriding custom.Shared on the rebuilt builder. If the library
+    // provider had been copied as a user provider by toRuntimeBuilder(), it would precede
+    // userOverride and win resolution.
+    CelRuntime rebuilt = cel.toRuntimeBuilder().addTypeProvider(typeProvider(userOverride)).build();
+
+    assertThat(evalType(cel, ast, "custom.Shared")).isEqualTo(TypeType.create(libType));
+    assertThat(evalType(rebuilt, ast, "custom.UserA")).isEqualTo(TypeType.create(userA));
+    assertThat(evalType(rebuilt, ast, "custom.UserB")).isEqualTo(TypeType.create(userB));
+    assertThat(evalType(rebuilt, ast, "custom.Shared")).isEqualTo(TypeType.create(userOverride));
+  }
+
+  @Test
+  public void toRuntimeBuilder_addTypeProvider_appendsToPreservedProviders() throws Exception {
+    Assume.assumeTrue(runtimeFlavor.equals(CelRuntimeFlavor.PLANNER));
+    OpaqueType userA = OpaqueType.create("custom.UserA", SimpleType.DYN);
+    OpaqueType userB = OpaqueType.create("custom.UserB", SimpleType.DYN);
+    OpaqueType conflictA = OpaqueType.create("custom.Conflict", SimpleType.INT);
+    OpaqueType conflictB = OpaqueType.create("custom.Conflict", SimpleType.STRING);
+    Cel cel =
+        runtimeFlavor
+            .builder()
+            .addVar("x", SimpleType.DYN)
+            .addTypeProvider(typeProvider(userA, conflictA))
+            .build();
+    CelAbstractSyntaxTree ast = cel.compile("type(x)").getAst();
+
+    CelRuntime withAdded =
+        cel.toRuntimeBuilder().addTypeProvider(typeProvider(userB, conflictB)).build();
+
+    assertThat(evalType(withAdded, ast, "custom.UserA")).isEqualTo(TypeType.create(userA));
+    assertThat(evalType(withAdded, ast, "custom.UserB")).isEqualTo(TypeType.create(userB));
+    assertThat(evalType(withAdded, ast, "custom.Conflict")).isEqualTo(TypeType.create(conflictA));
+  }
+
+  @Test
+  @SuppressWarnings("deprecation") // Testing deprecated setTypeProvider behavior.
+  public void toRuntimeBuilder_setTypeProvider_replacesPreservedProviders() throws Exception {
+    Assume.assumeTrue(runtimeFlavor.equals(CelRuntimeFlavor.PLANNER));
+    OpaqueType userA = OpaqueType.create("custom.UserA", SimpleType.DYN);
+    OpaqueType userB = OpaqueType.create("custom.UserB", SimpleType.DYN);
+    OpaqueType persistentLib = OpaqueType.create("custom.PersistentLib", SimpleType.DYN);
+    CelRuntimeLibrary lib = builder -> builder.addTypeProvider(typeProvider(persistentLib));
+    Cel cel =
+        runtimeFlavor
+            .builder()
+            .addVar("x", SimpleType.DYN)
+            .addRuntimeLibraries(lib)
+            .addTypeProvider(typeProvider(userA))
+            .build();
+    CelAbstractSyntaxTree ast = cel.compile("type(x)").getAst();
+
+    CelRuntime withReplaced = cel.toRuntimeBuilder().setTypeProvider(typeProvider(userB)).build();
+
+    assertThat(evalType(withReplaced, ast, "custom.UserA"))
+        .isEqualTo(TypeType.create(OpaqueType.create("custom.UserA")));
+    assertThat(evalType(withReplaced, ast, "custom.UserB")).isEqualTo(TypeType.create(userB));
+    assertThat(evalType(withReplaced, ast, "custom.PersistentLib"))
+        .isEqualTo(TypeType.create(persistentLib));
+  }
+
+  private static Object evalType(CelRuntime runtime, CelAbstractSyntaxTree ast, String typeName)
+      throws Exception {
+    return runtime.createProgram(ast).eval(ImmutableMap.of("x", opaqueValue(typeName)));
+  }
+
+  private static OpaqueValue opaqueValue(String typeName) {
+    OpaqueType opaqueType = OpaqueType.create(typeName);
+    return new OpaqueValue() {
+      @Override
+      public Object value() {
+        return this;
+      }
+
+      @Override
+      public OpaqueType celType() {
+        return opaqueType;
+      }
+    };
+  }
+
+  private static CelTypeProvider typeProvider(CelType... celTypes) {
+    ImmutableList<CelType> types = ImmutableList.copyOf(celTypes);
+    return new CelTypeProvider() {
+      @Override
+      public ImmutableList<CelType> types() {
+        return types;
+      }
+
+      @Override
+      public Optional<CelType> findType(String typeName) {
+        return types.stream().filter(t -> t.name().equals(typeName)).findFirst();
+      }
+    };
   }
 }

@@ -14,6 +14,7 @@
 
 package dev.cel.extensions;
 
+import static com.google.common.base.Preconditions.checkNotNull;
 import static com.google.common.collect.ImmutableSet.toImmutableSet;
 
 import com.google.common.collect.ImmutableSet;
@@ -448,6 +449,63 @@ public final class CelExtensions {
   }
 
   /**
+   * Extended functions for IP addresses and CIDR blocks ({@code net.IP}, {@code net.CIDR}).
+   *
+   * <p>Refer to README.md for available functions.
+   *
+   * <p>Note: Runtime evaluation is only supported for the planner runtime (e.g., {@code
+   * CelRuntimeFactory.plannerRuntimeBuilder()}, {@code CelFactory.plannerCelBuilder()}) and {@code
+   * CelLiteRuntime}.
+   */
+  public static CelNetworkExtensions network() {
+    return CelNetworkExtensions.library().latest();
+  }
+
+  /**
+   * Extended functions for IP addresses and CIDR blocks ({@code net.IP}, {@code net.CIDR}).
+   *
+   * <p>Supported versions are {@code 0}, {@code 1}, and {@link Integer#MAX_VALUE}. Refer to
+   * README.md for functions available in each version.
+   *
+   * <p>Note: Runtime evaluation is only supported for the planner runtime (e.g., {@code
+   * CelRuntimeFactory.plannerRuntimeBuilder()}, {@code CelFactory.plannerCelBuilder()}) and {@code
+   * CelLiteRuntime}.
+   *
+   * @throws IllegalArgumentException if {@code version} is not supported.
+   */
+  public static CelNetworkExtensions network(int version) {
+    return CelNetworkExtensions.library().version(version);
+  }
+
+  /**
+   * Extended functions for IP addresses and CIDR blocks ({@code net.IP}, {@code net.CIDR}).
+   *
+   * <p>This will include only the specific functions denoted by {@link
+   * CelNetworkExtensions.Function}.
+   *
+   * <p>Note: Runtime evaluation is only supported for the planner runtime (e.g., {@code
+   * CelRuntimeFactory.plannerRuntimeBuilder()}, {@code CelFactory.plannerCelBuilder()}) and {@code
+   * CelLiteRuntime}.
+   */
+  public static CelNetworkExtensions network(CelNetworkExtensions.Function... functions) {
+    return network(ImmutableSet.copyOf(checkNotNull(functions)));
+  }
+
+  /**
+   * Extended functions for IP addresses and CIDR blocks ({@code net.IP}, {@code net.CIDR}).
+   *
+   * <p>This will include only the specific functions denoted by {@link
+   * CelNetworkExtensions.Function}.
+   *
+   * <p>Note: Runtime evaluation is only supported for the planner runtime (e.g., {@code
+   * CelRuntimeFactory.plannerRuntimeBuilder()}, {@code CelFactory.plannerCelBuilder()}) and {@code
+   * CelLiteRuntime}.
+   */
+  public static CelNetworkExtensions network(Set<CelNetworkExtensions.Function> functions) {
+    return new CelNetworkExtensions(checkNotNull(functions));
+  }
+
+  /**
    * Extended functions for Two Variable Comprehensions Expressions.
    *
    * <p>Refer to README.md for available functions.
@@ -526,6 +584,8 @@ public final class CelExtensions {
                 .map(CelListsExtensions.Function::getFunction),
             EnumSet.allOf(CelRegexExtensions.Function.class).stream()
                 .map(CelRegexExtensions.Function::getFunction),
+            EnumSet.allOf(CelNetworkExtensions.Function.class).stream()
+                .map(CelNetworkExtensions.Function::getFunction),
             Stream.of(
                     CelOptionalLibrary.Function.VALUE,
                     CelOptionalLibrary.Function.HAS_VALUE,
@@ -550,6 +610,8 @@ public final class CelExtensions {
         return CelListsExtensions.library();
       case "math":
         return CelMathExtensions.library();
+      case "network":
+        return CelNetworkExtensions.library();
       case "optional":
         return CelOptionalLibrary.library();
       case "protos":
