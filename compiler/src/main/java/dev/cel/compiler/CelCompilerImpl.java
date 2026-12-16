@@ -253,8 +253,16 @@ public final class CelCompilerImpl implements CelCompiler, EnvVisitable {
     }
 
     @Override
+    @Deprecated
+    @SuppressWarnings("deprecation") // Retained for deprecated setTypeProvider delegation.
     public CelCompilerBuilder setTypeProvider(CelTypeProvider celTypeProvider) {
-      checkerBuilder.setTypeProvider(celTypeProvider);
+      checkerBuilder.setTypeProvider(checkNotNull(celTypeProvider));
+      return this;
+    }
+
+    @Override
+    public CelCompilerBuilder addTypeProvider(CelTypeProvider celTypeProvider) {
+      checkerBuilder.addTypeProvider(checkNotNull(celTypeProvider));
       return this;
     }
 

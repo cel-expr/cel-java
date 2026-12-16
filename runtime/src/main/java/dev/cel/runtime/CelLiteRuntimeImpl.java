@@ -32,8 +32,10 @@ import dev.cel.runtime.planner.ProgramPlanner;
 import dev.cel.runtime.standard.CelStandardFunction;
 import java.util.Arrays;
 import java.util.HashMap;
+import java.util.LinkedHashSet;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 
 @ThreadSafe
 final class CelLiteRuntimeImpl implements CelLiteRuntime {
@@ -42,7 +44,7 @@ final class CelLiteRuntimeImpl implements CelLiteRuntime {
   private final ImmutableList<CelFunctionBinding> customFunctionBindings;
   private final ImmutableSet<CelStandardFunction> celStandardFunctions;
   private final CelValueProvider celValueProvider;
-  private final CelTypeProvider celTypeProvider;
+  private final ImmutableSet<CelTypeProvider> celTypeProviders;
   private final CelContainer celContainer;
   private final ImmutableSet<CelLiteRuntimeLibrary> runtimeLibraries;
 
@@ -65,8 +67,8 @@ final class CelLiteRuntimeImpl implements CelLiteRuntime {
       builder.setValueProvider(celValueProvider);
     }
 
-    if (celTypeProvider != null) {
-      builder.setTypeProvider(celTypeProvider);
+    for (CelTypeProvider typeProvider : celTypeProviders) {
+      builder.addTypeProvider(typeProvider);
     }
 
     return builder;
@@ -82,7 +84,7 @@ final class CelLiteRuntimeImpl implements CelLiteRuntime {
     @VisibleForTesting CelValueProvider celValueProvider;
     private CelContainer container;
     @VisibleForTesting final ImmutableSet.Builder<String> lateBoundFunctionNamesBuilder;
-    @VisibleForTesting CelTypeProvider celTypeProvider;
+    private final Set<CelTypeProvider> celTypeProviders;
 
     @Override
     public CelLiteRuntimeBuilder setOptions(CelOptions celOptions) {
@@ -149,8 +151,17 @@ final class CelLiteRuntimeImpl implements CelLiteRuntime {
     }
 
     @Override
+    @Deprecated
     public CelLiteRuntimeBuilder setTypeProvider(CelTypeProvider celTypeProvider) {
-      this.celTypeProvider = celTypeProvider;
+      CelTypeProvider provider = checkNotNull(celTypeProvider);
+      celTypeProviders.clear();
+      celTypeProviders.add(provider);
+      return this;
+    }
+
+    @Override
+    public CelLiteRuntimeBuilder addTypeProvider(CelTypeProvider celTypeProvider) {
+      celTypeProviders.add(checkNotNull(celTypeProvider));
       return this;
     }
 
@@ -192,6 +203,9 @@ final class CelLiteRuntimeImpl implements CelLiteRuntime {
       assertAllowedCelOptions(celOptions);
       ImmutableList<CelFunctionBinding> userFunctionBindings =
           ImmutableList.copyOf(customFunctionBindings.values());
+      // Snapshot user-configured type providers before libraries run so toRuntimeBuilder() excludes
+      // library-registered providers.
+      ImmutableSet<CelTypeProvider> userTypeProviders = ImmutableSet.copyOf(celTypeProviders);
       RuntimeHelpers runtimeHelpers = RuntimeHelpers.create();
       // MessageLite.equals compares unknown fields by wire order, unlike full Message.equals, so
       // version-skewed messages with reordered unknown fields would otherwise compare unequal.
@@ -207,12 +221,12 @@ final class CelLiteRuntimeImpl implements CelLiteRuntime {
           lib.setRuntimeOptions(this);
         }
       }
+      CelTypeProvider combinedTypeProvider = buildTypeProvider();
 
-      CelTypeProvider celTypeProvider = DefaultTypeProvider.getInstance();
-      if (this.celTypeProvider != null) {
-        celTypeProvider =
-            new CelTypeProvider.CombinedCelTypeProvider(celTypeProvider, this.celTypeProvider);
-      }
+      // Restore user-configured type providers so a subsequent build() does not treat
+      // library-registered providers from this build as user-configured.
+      celTypeProviders.clear();
+      celTypeProviders.addAll(userTypeProviders);
 
       DefaultDispatcher.Builder dispatcherBuilder = DefaultDispatcher.newBuilder();
       ImmutableSet<CelStandardFunction> standardFunctions = standardFunctionBuilder.build();
@@ -221,7 +235,7 @@ final class CelLiteRuntimeImpl implements CelLiteRuntime {
             standardFunction.newFunctionBindings(
                 celOptions,
                 runtimeEquality,
-                celTypeProvider,
+                combinedTypeProvider,
                 celValueProvider.celValueConverter())) {
           addBindingToDispatcher(dispatcherBuilder, func);
         }
@@ -233,7 +247,7 @@ final class CelLiteRuntimeImpl implements CelLiteRuntime {
 
       ProgramPlanner planner =
           ProgramPlanner.newPlanner(
-              celTypeProvider,
+              combinedTypeProvider,
               celValueProvider,
               dispatcherBuilder.build(),
               celValueProvider.celValueConverter(),
@@ -252,8 +266,19 @@ final class CelLiteRuntimeImpl implements CelLiteRuntime {
           standardFunctions,
           runtimeLibs,
           celValueProvider,
-          celTypeProvider,
+          userTypeProviders,
           container);
+    }
+
+    private CelTypeProvider buildTypeProvider() {
+      if (celTypeProviders.isEmpty()) {
+        return DefaultTypeProvider.getInstance();
+      }
+      return new CelTypeProvider.CombinedCelTypeProvider(
+          ImmutableList.<CelTypeProvider>builder()
+              .add(DefaultTypeProvider.getInstance())
+              .addAll(celTypeProviders)
+              .build());
     }
 
     private Builder() {
@@ -274,6 +299,7 @@ final class CelLiteRuntimeImpl implements CelLiteRuntime {
       this.standardFunctionBuilder = ImmutableSet.builder();
       this.runtimeLibrariesBuilder = ImmutableSet.builder();
       this.lateBoundFunctionNamesBuilder = ImmutableSet.builder();
+      this.celTypeProviders = new LinkedHashSet<>();
       this.container = CelContainer.newBuilder().build();
     }
   }
@@ -289,7 +315,7 @@ final class CelLiteRuntimeImpl implements CelLiteRuntime {
       ImmutableSet<CelStandardFunction> celStandardFunctions,
       ImmutableSet<CelLiteRuntimeLibrary> runtimeLibraries,
       CelValueProvider celValueProvider,
-      CelTypeProvider celTypeProvider,
+      ImmutableSet<CelTypeProvider> celTypeProviders,
       CelContainer celContainer) {
     this.planner = planner;
     this.celOptions = celOptions;
@@ -297,7 +323,7 @@ final class CelLiteRuntimeImpl implements CelLiteRuntime {
     this.celStandardFunctions = celStandardFunctions;
     this.runtimeLibraries = runtimeLibraries;
     this.celValueProvider = celValueProvider;
-    this.celTypeProvider = celTypeProvider;
+    this.celTypeProviders = celTypeProviders;
     this.celContainer = celContainer;
   }
 }
