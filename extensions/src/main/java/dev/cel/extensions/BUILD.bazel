@@ -602,6 +602,37 @@ cel_android_library(
 )
 
 java_library(
+    name = "network_types",
+    srcs = ["CelIpAddress.java"],
+    tags = [
+    ],
+    deps = [
+        "//:auto_value",
+        "//common/types",
+        "//common/values",
+        "@maven//:com_google_errorprone_error_prone_annotations",
+        "@maven//:com_google_guava_guava",
+        "@maven//:org_jspecify_jspecify",
+    ],
+)
+
+cel_android_library(
+    name = "network_types_android",
+    srcs = ["CelIpAddress.java"],
+    tags = [
+    ],
+    visibility = ["//:internal"],
+    deps = [
+        "//:auto_value",
+        "//common/types:types_android",
+        "//common/values:values_android",
+        "@maven//:com_google_errorprone_error_prone_annotations",
+        "@maven//:org_jspecify_jspecify",
+        "@maven_android//:com_google_guava_guava",
+    ],
+)
+
+java_library(
     name = "comprehensions",
     srcs = ["CelComprehensionsExtensions.java"],
     tags = [

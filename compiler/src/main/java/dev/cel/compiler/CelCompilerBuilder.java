@@ -155,15 +155,32 @@ public interface CelCompilerBuilder {
   /**
    * Set the {@code typeProvider} for use with type-checking expressions.
    *
-   * @deprecated Use {@link #setTypeProvider(CelTypeProvider)} instead.
+   * @deprecated Use {@link #addTypeProvider(CelTypeProvider)} instead.
    */
   @CanIgnoreReturnValue
   @Deprecated
   CelCompilerBuilder setTypeProvider(TypeProvider typeProvider);
 
-  /** Set the {@code celTypeProvider} for use with type-checking expressions. */
+  /**
+   * Sets the {@code celTypeProvider} for use with type-checking expressions, replacing any
+   * previously configured type providers.
+   *
+   * @deprecated Use {@link #addTypeProvider(CelTypeProvider)} instead.
+   */
   @CanIgnoreReturnValue
+  @Deprecated
   CelCompilerBuilder setTypeProvider(CelTypeProvider celTypeProvider);
+
+  /**
+   * Adds a {@link CelTypeProvider} for use with type-checking expressions, preserving any
+   * previously configured type providers.
+   *
+   * <p>When multiple type providers are configured, types are resolved in the following precedence
+   * order: built-in and descriptor-backed proto types, user-configured providers in registration
+   * order, and then library-registered providers in registration order.
+   */
+  @CanIgnoreReturnValue
+  CelCompilerBuilder addTypeProvider(CelTypeProvider celTypeProvider);
 
   /**
    * Add message {@link Descriptor}s to the use for type-checking and object creation at
