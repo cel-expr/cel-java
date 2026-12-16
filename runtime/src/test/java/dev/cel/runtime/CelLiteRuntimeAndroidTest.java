@@ -51,6 +51,7 @@ import dev.cel.extensions.CelComprehensionsRuntimeLibrary;
 import dev.cel.extensions.CelEncoderRuntimeLibrary;
 import dev.cel.extensions.CelListsRuntimeLibrary;
 import dev.cel.extensions.CelMathRuntimeLibrary;
+import dev.cel.extensions.CelNetworkRuntimeLibrary;
 import dev.cel.extensions.CelOptionalRuntimeLibrary;
 import dev.cel.extensions.CelRegexRuntimeLibrary;
 import dev.cel.extensions.CelSetsRuntimeLibrary;
@@ -914,6 +915,22 @@ public class CelLiteRuntimeAndroidTest {
                         .putFields("a", Value.newBuilder().setNumberValue(1.0).build()))
                 .setSingleValue(Value.newBuilder().setStringValue("x").build())
                 .build());
+  }
+
+  @Test
+  public void eval_networkExtension_returnsTrue() throws Exception {
+    CelLiteRuntime runtime =
+        CelLiteRuntimeFactory.newLiteRuntimeBuilder()
+            .setStandardFunctions(CelStandardFunctions.ALL_STANDARD_FUNCTIONS)
+            .addLibraries(CelNetworkRuntimeLibrary.network())
+            .build();
+    // Expr: cidr('192.168.1.5/24').masked().containsIP(ip('192.168.1.42')) &&
+    // type(ip('::1')) == net.IP
+    CelAbstractSyntaxTree ast = readCheckedExpr("compiled_network_cidr_contains_ip");
+
+    boolean result = (boolean) runtime.createProgram(ast).eval();
+
+    assertThat(result).isTrue();
   }
 
   private enum CelOptionsTestCase {

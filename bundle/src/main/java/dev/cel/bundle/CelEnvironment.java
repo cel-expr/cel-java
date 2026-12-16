@@ -73,17 +73,19 @@ public abstract class CelEnvironment {
 
   @VisibleForTesting
   static final ImmutableMap<String, CanonicalCelExtension> CEL_EXTENSION_CONFIG_MAP =
-      ImmutableMap.of(
-          "bindings", CanonicalCelExtension.BINDINGS,
-          "encoders", CanonicalCelExtension.ENCODERS,
-          "lists", CanonicalCelExtension.LISTS,
-          "math", CanonicalCelExtension.MATH,
-          "optional", CanonicalCelExtension.OPTIONAL,
-          "protos", CanonicalCelExtension.PROTOS,
-          "regex", CanonicalCelExtension.REGEX,
-          "sets", CanonicalCelExtension.SETS,
-          "strings", CanonicalCelExtension.STRINGS,
-          "two-var-comprehensions", CanonicalCelExtension.COMPREHENSIONS);
+      ImmutableMap.<String, CanonicalCelExtension>builder()
+          .put("bindings", CanonicalCelExtension.BINDINGS)
+          .put("encoders", CanonicalCelExtension.ENCODERS)
+          .put("lists", CanonicalCelExtension.LISTS)
+          .put("math", CanonicalCelExtension.MATH)
+          .put("network", CanonicalCelExtension.NETWORK)
+          .put("optional", CanonicalCelExtension.OPTIONAL)
+          .put("protos", CanonicalCelExtension.PROTOS)
+          .put("regex", CanonicalCelExtension.REGEX)
+          .put("sets", CanonicalCelExtension.SETS)
+          .put("strings", CanonicalCelExtension.STRINGS)
+          .put("two-var-comprehensions", CanonicalCelExtension.COMPREHENSIONS)
+          .buildOrThrow();
 
   private static final ImmutableMap<String, ObjIntConsumer<CelOptions.Builder>> LIMIT_HANDLERS =
       ImmutableMap.of(
@@ -257,24 +259,24 @@ public abstract class CelEnvironment {
       throws CelEnvironmentException {
     celOptions = applyEnvironmentOptions(celOptions);
     try {
-      CelTypeProvider celTypeProvider = celCompiler.getTypeProvider();
+      ImmutableList<CelCompilerLibrary> compilerExtensions = resolveCompilerExtensions(celOptions);
+      CelTypeProvider envTypeProvider = resolveTypeProvider(celCompiler, compilerExtensions);
       CelCompilerBuilder compilerBuilder =
           celCompiler
               .toCompilerBuilder()
               .setOptions(celOptions)
-              .setTypeProvider(celTypeProvider)
               .addVarDeclarations(
                   variables().stream()
-                      .map(v -> v.toCelVarDecl(celTypeProvider))
+                      .map(v -> v.toCelVarDecl(envTypeProvider))
                       .collect(toImmutableList()))
               .addFunctionDeclarations(
                   functions().stream()
-                      .map(f -> f.toCelFunctionDecl(celTypeProvider))
+                      .map(f -> f.toCelFunctionDecl(envTypeProvider))
                       .collect(toImmutableList()));
 
       container().ifPresent(compilerBuilder::setContainer);
 
-      addAllCompilerExtensions(compilerBuilder, celOptions);
+      compilerBuilder.addLibraries(compilerExtensions);
 
       applyStandardLibrarySubset(compilerBuilder);
 
@@ -305,6 +307,20 @@ public abstract class CelEnvironment {
     }
   }
 
+  private CelTypeProvider resolveTypeProvider(
+      CelCompiler celCompiler, ImmutableList<CelCompilerLibrary> compilerExtensions) {
+    // Build a temporary checker only when extension libraries may provide custom types needed to
+    // resolve declared variables or functions.
+    if (compilerExtensions.isEmpty() || (variables().isEmpty() && functions().isEmpty())) {
+      return celCompiler.getTypeProvider();
+    }
+    return celCompiler
+        .toCheckerBuilder()
+        .addLibraries(compilerExtensions)
+        .build()
+        .getTypeProvider();
+  }
+
   private CelOptions applyEnvironmentOptions(CelOptions celOptions) {
     CelOptions.Builder optionsBuilder = celOptions.toBuilder();
     for (FeatureFlag featureFlag : features()) {
@@ -325,19 +341,17 @@ public abstract class CelEnvironment {
     return optionsBuilder.build();
   }
 
-  private void addAllCompilerExtensions(
-      CelCompilerBuilder celCompilerBuilder, CelOptions celOptions) {
+  private ImmutableList<CelCompilerLibrary> resolveCompilerExtensions(CelOptions celOptions) {
     // TODO: Add capability to accept user defined exceptions
+    ImmutableList.Builder<CelCompilerLibrary> compilerExtensions = ImmutableList.builder();
     for (ExtensionConfig extensionConfig : extensions()) {
       CanonicalCelExtension extension = getExtensionOrThrow(extensionConfig.name());
-      if (extension.compilerExtensionProvider() != null) {
-        CelCompilerLibrary celCompilerLibrary =
-            extension
-                .compilerExtensionProvider()
-                .getCelCompilerLibrary(celOptions, extensionConfig.version());
-        celCompilerBuilder.addLibraries(celCompilerLibrary);
-      }
+      compilerExtensions.add(
+          extension
+              .compilerExtensionProvider()
+              .getCelCompilerLibrary(celOptions, extensionConfig.version()));
     }
+    return compilerExtensions.build();
   }
 
   private CelRuntime extendRuntime(CelRuntime celRuntime, CelOptions celOptions) {
@@ -1010,6 +1024,9 @@ public abstract class CelEnvironment {
     MATH(
         (options, version) -> CelExtensions.math(options, version),
         (options, version) -> CelExtensions.math(options, version)),
+    NETWORK(
+        (options, version) -> CelExtensions.network(version),
+        (options, version) -> CelExtensions.network(version)),
     OPTIONAL(
         (options, version) -> CelExtensions.optional(version),
         (options, version) -> CelExtensions.optional(version)),

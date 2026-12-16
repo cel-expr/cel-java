@@ -17,6 +17,7 @@ package dev.cel.bundle;
 import static com.google.common.truth.Truth.assertThat;
 import static org.junit.Assert.assertThrows;
 
+import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.ImmutableSet;
 import com.google.testing.junit.testparameterinjector.TestParameter;
 import com.google.testing.junit.testparameterinjector.TestParameterInjector;
@@ -25,6 +26,7 @@ import dev.cel.bundle.CelEnvironment.ExtensionConfig;
 import dev.cel.bundle.CelEnvironment.LibrarySubset;
 import dev.cel.bundle.CelEnvironment.LibrarySubset.FunctionSelector;
 import dev.cel.bundle.CelEnvironment.TypeDecl;
+import dev.cel.bundle.CelEnvironment.VariableDecl;
 import dev.cel.common.CelAbstractSyntaxTree;
 import dev.cel.common.CelContainer;
 import dev.cel.common.CelOptions;
@@ -40,9 +42,11 @@ import dev.cel.common.types.OptionalType;
 import dev.cel.common.types.SimpleType;
 import dev.cel.common.types.TypeParamType;
 import dev.cel.common.types.TypeType;
+import dev.cel.common.values.OpaqueValue;
 import dev.cel.compiler.CelCompiler;
 import dev.cel.compiler.CelCompilerFactory;
 import dev.cel.parser.CelStandardMacro;
+import dev.cel.runtime.CelFunctionBinding;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 
@@ -50,6 +54,24 @@ import org.junit.runner.RunWith;
 public class CelEnvironmentTest {
 
   private static final CelOptions CEL_OPTIONS = CelOptions.DEFAULT;
+
+  private static final String NETWORK_TYPES_ENV_YAML =
+      "name: network-policy\n"
+          + "extensions:\n"
+          + "- name: network\n"
+          + "  version: latest\n"
+          + "variables:\n"
+          + "- name: client_ip\n"
+          + "  type_name: net.IP\n"
+          + "- name: allowed_subnet\n"
+          + "  type_name: net.CIDR\n"
+          + "functions:\n"
+          + "- name: defaultSubnet\n"
+          + "  overloads:\n"
+          + "  - id: ip_default_subnet\n"
+          + "    args:\n"
+          + "    - net.IP\n"
+          + "    return: net.CIDR\n";
 
   @Test
   public void newBuilder_defaults() {
@@ -91,6 +113,7 @@ public class CelEnvironmentTest {
             ExtensionConfig.latest("encoders"),
             ExtensionConfig.latest("lists"),
             ExtensionConfig.latest("math"),
+            ExtensionConfig.latest("network"),
             ExtensionConfig.latest("optional"),
             ExtensionConfig.latest("protos"),
             ExtensionConfig.latest("regex"),
@@ -104,13 +127,96 @@ public class CelEnvironmentTest {
     CelAbstractSyntaxTree ast =
         cel.compile(
                 "cel.bind(x, 10, math.greatest([1,x])) < int(' 11  '.trim()) &&"
-                    + " optional.none().orValue(true) && [].flatten() == []")
+                    + " optional.none().orValue(true) && [].flatten() == [] &&"
+                    + " cidr('10.0.0.0/8').containsIP(ip('10.0.0.1')) &&"
+                    + " type(ip('10.0.0.1')) == net.IP")
             .getAst();
     boolean result = (boolean) cel.createProgram(ast).eval();
 
     assertThat(extensionConfigs.size()).isEqualTo(CelEnvironment.CEL_EXTENSION_CONFIG_MAP.size());
     assertThat(extensionConfigs.size()).isEqualTo(CanonicalCelExtension.values().length);
     assertThat(result).isTrue();
+  }
+
+  @Test
+  public void extend_networkTypeDeclarations_variablesAndFunctions_succeeds() throws Exception {
+    Cel networkCel =
+        CelEnvironment.newBuilder()
+            .addExtensions(ExtensionConfig.latest("network"))
+            .build()
+            .extend(CelFactory.plannerCelBuilder().build(), CEL_OPTIONS);
+    OpaqueValue ipValue =
+        (OpaqueValue)
+            networkCel.createProgram(networkCel.compile("ip('10.1.2.3')").getAst()).eval();
+    OpaqueValue subnetValue =
+        (OpaqueValue)
+            networkCel.createProgram(networkCel.compile("cidr('10.0.0.0/8')").getAst()).eval();
+    Cel baseCel =
+        CelFactory.plannerCelBuilder()
+            .addFunctionBindings(
+                CelFunctionBinding.from(
+                    "ip_default_subnet", OpaqueValue.class, unused -> subnetValue))
+            .build();
+
+    CelEnvironment parsedEnv = CelEnvironmentYamlParser.newInstance().parse(NETWORK_TYPES_ENV_YAML);
+    Cel cel = parsedEnv.extend(baseCel, CEL_OPTIONS);
+    CelAbstractSyntaxTree ast =
+        cel.compile(
+                "allowed_subnet.containsIP(client_ip) &&"
+                    + " defaultSubnet(client_ip).containsIP(client_ip)")
+            .getAst();
+    boolean result =
+        (boolean)
+            cel.createProgram(ast)
+                .eval(ImmutableMap.of("client_ip", ipValue, "allowed_subnet", subnetValue));
+
+    assertThat(parsedEnv.variables())
+        .containsExactly(
+            VariableDecl.create("client_ip", TypeDecl.create("net.IP")),
+            VariableDecl.create("allowed_subnet", TypeDecl.create("net.CIDR")));
+    assertThat(result).isTrue();
+  }
+
+  @Test
+  public void extendCompiler_networkExtensionEnabled_resolvesNetworkTypes(
+      @TestParameter NetworkDeclarationTestCase testCase) throws Exception {
+    CelEnvironment parsedEnv = CelEnvironmentYamlParser.newInstance().parse(testCase.yaml);
+    CelCompiler baseCompiler = CelCompilerFactory.standardCelCompilerBuilder().build();
+
+    CelCompiler extendedCompiler = parsedEnv.extend(baseCompiler, CEL_OPTIONS);
+    CelAbstractSyntaxTree ast = extendedCompiler.compile(testCase.expr).getAst();
+
+    assertThat(ast.getResultType()).isEqualTo(SimpleType.BOOL);
+  }
+
+  @Test
+  public void extendCompiler_networkTypesWithoutNetworkExtension_throws(
+      @TestParameter({"net.IP", "net.CIDR"}) String typeName) {
+    CelEnvironment env =
+        CelEnvironment.newBuilder()
+            .setVariables(VariableDecl.create("x", TypeDecl.create(typeName)))
+            .build();
+    CelCompiler baseCompiler = CelCompilerFactory.standardCelCompilerBuilder().build();
+
+    CelEnvironmentException thrown =
+        assertThrows(CelEnvironmentException.class, () -> env.extend(baseCompiler, CEL_OPTIONS));
+
+    assertThat(thrown).hasMessageThat().contains("Undefined type name: " + typeName);
+  }
+
+  @Test
+  public void extendCel_networkTypesWithoutNetworkExtension_throws(
+      @TestParameter({"net.IP", "net.CIDR"}) String typeName) {
+    CelEnvironment env =
+        CelEnvironment.newBuilder()
+            .setVariables(VariableDecl.create("x", TypeDecl.create(typeName)))
+            .build();
+    Cel baseCel = CelFactory.plannerCelBuilder().build();
+
+    CelEnvironmentException thrown =
+        assertThrows(CelEnvironmentException.class, () -> env.extend(baseCel, CEL_OPTIONS));
+
+    assertThat(thrown).hasMessageThat().contains("Undefined type name: " + typeName);
   }
 
   @Test
@@ -658,5 +764,57 @@ public class CelEnvironmentTest {
     assertThrows(IllegalArgumentException.class, () -> parameterizedDyn.toCelType(typeProvider));
     assertThrows(
         IllegalArgumentException.class, () -> parameterizedTimestamp.toCelType(typeProvider));
+  }
+
+  @Test
+  public void typeDecl_networkTypesWithoutNetworkExtension_throws(
+      @TestParameter({"net.IP", "net.CIDR"}) String typeName) {
+    CelTypeProvider typeProvider =
+        CelCompilerFactory.standardCelCompilerBuilder().build().getTypeProvider();
+    TypeDecl typeDecl = TypeDecl.create(typeName);
+
+    IllegalArgumentException thrown =
+        assertThrows(IllegalArgumentException.class, () -> typeDecl.toCelType(typeProvider));
+
+    assertThat(thrown).hasMessageThat().contains("Undefined type name: " + typeName);
+  }
+
+  private enum NetworkDeclarationTestCase {
+    VARIABLES_AND_FUNCTIONS(
+        NETWORK_TYPES_ENV_YAML,
+        "allowed_subnet.containsIP(client_ip) &&"
+            + " defaultSubnet(client_ip).containsIP(client_ip)"),
+    VARIABLES_ONLY(
+        "name: network-variables-only\n"
+            + "extensions:\n"
+            + "- name: network\n"
+            + "  version: latest\n"
+            + "variables:\n"
+            + "- name: client_ip\n"
+            + "  type_name: net.IP\n"
+            + "- name: allowed_subnet\n"
+            + "  type_name: net.CIDR\n",
+        "allowed_subnet.containsIP(client_ip)"),
+    FUNCTIONS_ONLY(
+        "name: network-functions-only\n"
+            + "extensions:\n"
+            + "- name: network\n"
+            + "  version: latest\n"
+            + "functions:\n"
+            + "- name: defaultSubnet\n"
+            + "  overloads:\n"
+            + "  - id: ip_default_subnet\n"
+            + "    args:\n"
+            + "    - net.IP\n"
+            + "    return: net.CIDR\n",
+        "defaultSubnet(ip('10.1.2.3')).containsIP('10.1.2.3')");
+
+    private final String yaml;
+    private final String expr;
+
+    NetworkDeclarationTestCase(String yaml, String expr) {
+      this.yaml = yaml;
+      this.expr = expr;
+    }
   }
 }
