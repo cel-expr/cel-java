@@ -28,6 +28,7 @@ import dev.cel.common.types.MapType;
 import dev.cel.common.types.OptionalType;
 import dev.cel.common.types.SimpleType;
 import dev.cel.common.types.TypeType;
+import dev.cel.common.values.OpaqueValue;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -65,6 +66,13 @@ public class TypeResolverTest {
   public void resolveTypeName_wellKnownObjectType(@TestParameter WellKnownObjectTestCase testCase) {
     assertThat(TypeResolver.resolveTypeName(testCase.obj))
         .isEqualTo(testCase.expectedTypeType.containingTypeName());
+  }
+
+  @Test
+  public void resolveTypeName_celValue_returnsCelTypeName() {
+    OpaqueValue opaqueValue = OpaqueValue.create("custom_opaque", "payload");
+
+    assertThat(TypeResolver.resolveTypeName(opaqueValue)).isEqualTo("custom_opaque");
   }
 
   @Test
