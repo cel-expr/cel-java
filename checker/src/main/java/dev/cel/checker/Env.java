@@ -711,44 +711,53 @@ public class Env {
     CelFunctionDecl current = getDeclGroup().getFunction(decl.name());
     CelFunctionDecl.Builder builder =
         current != null ? current.toBuilder() : CelFunctionDecl.newBuilder().setName(decl.name());
+    boolean allAdded = true;
     for (CelOverloadDecl overload : decl.overloads()) {
-      addOverload(builder, overload);
+      if (!addOverload(builder, overload)) {
+        allAdded = false;
+      }
     }
-    getDeclGroup().putFunction(builder.build());
+    // A function new to this scope whose overloads were all added is the declaration itself.
+    getDeclGroup().putFunction(current == null && allAdded ? decl : builder.build());
     return this;
   }
 
   /**
    * Attempt to extend the declaration with a new overload. This reports an error if the overload
    * overlaps with existing ones or with a macro.
+   *
+   * @return whether the overload was added
    */
-  private void addOverload(CelFunctionDecl.Builder builder, CelOverloadDecl overload) {
-    // Compute the type of the overload with all type parameters replaced by DYN.
-    // We are using a property of Types.substitute which replaces all unbound type
-    // parameters by DYN.
-    ImmutableMap<CelType, CelType> emptySubs = ImmutableMap.of();
+  private boolean addOverload(CelFunctionDecl.Builder builder, CelOverloadDecl overload) {
+    ImmutableSet<CelOverloadDecl> existingOverloads = builder.overloads();
+    if (!existingOverloads.isEmpty()) {
+      // Compute the type of the overload with all type parameters replaced by DYN.
+      // We are using a property of Types.substitute which replaces all unbound type
+      // parameters by DYN.
+      ImmutableMap<CelType, CelType> emptySubs = ImmutableMap.of();
 
-    CelType overloadFunction =
-        CelTypes.createFunctionType(overload.resultType(), overload.parameterTypes());
-    CelType overloadTypeErased = Types.substitute(emptySubs, overloadFunction, true);
+      CelType overloadFunction =
+          CelTypes.createFunctionType(overload.resultType(), overload.parameterTypes());
+      CelType overloadTypeErased = Types.substitute(emptySubs, overloadFunction, true);
 
-    // Loop over existing overloads to find any overlap.
-    for (CelOverloadDecl existing : builder.overloads()) {
-      CelType existingFunction =
-          CelTypes.createFunctionType(existing.resultType(), existing.parameterTypes());
-      CelType existingTypeErased = Types.substitute(emptySubs, existingFunction, true);
-      boolean overlap =
-          Types.isAssignable(emptySubs, overloadTypeErased, existingTypeErased) != null
-              || Types.isAssignable(emptySubs, existingTypeErased, overloadTypeErased) != null;
-      if (overlap && existing.isInstanceFunction() == overload.isInstanceFunction()) {
-        reportError(
-            /* exprId= */ 0,
-            /* position= */ 0,
-            "overlapping overload for name '%s' (type '%s' cannot be distinguished from '%s')",
-            builder.name(),
-            CelTypes.format(existingFunction),
-            CelTypes.format(overloadFunction));
-        return;
+      // Loop over existing overloads to find any overlap.
+      for (CelOverloadDecl existing : existingOverloads) {
+        CelType existingFunction =
+            CelTypes.createFunctionType(existing.resultType(), existing.parameterTypes());
+        CelType existingTypeErased = Types.substitute(emptySubs, existingFunction, true);
+        boolean overlap =
+            Types.isAssignable(emptySubs, overloadTypeErased, existingTypeErased) != null
+                || Types.isAssignable(emptySubs, existingTypeErased, overloadTypeErased) != null;
+        if (overlap && existing.isInstanceFunction() == overload.isInstanceFunction()) {
+          reportError(
+              /* exprId= */ 0,
+              /* position= */ 0,
+              "overlapping overload for name '%s' (type '%s' cannot be distinguished from '%s')",
+              builder.name(),
+              CelTypes.format(existingFunction),
+              CelTypes.format(overloadFunction));
+          return false;
+        }
       }
     }
 
@@ -763,10 +772,11 @@ public class Env {
             "overload for name '%s' with %s argument(s) overlaps with predefined macro",
             builder.name(),
             macro.getDefinition().getArgumentCount());
-        return;
+        return false;
       }
     }
     builder.addOverloads(overload);
+    return true;
   }
 
   /** Search for the named identifier declaration in either comprehension or other scopes. */
