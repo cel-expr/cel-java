@@ -254,15 +254,15 @@ public final class ProtoLiteCelValueConverter extends BaseProtoCelValueConverter
     Any any = (Any) msg;
     for (int depth = 0; depth < MAX_MESSAGE_NESTING_DEPTH; depth++) {
       String typeUrl = any.getTypeUrl();
-      int pos = typeUrl.lastIndexOf('/');
-      if (pos < 0 || pos == typeUrl.length() - 1) {
-        throw new IllegalArgumentException(
-            "Unpacking failed for message: google.protobuf.Any (malformed type URL: '"
-                + typeUrl
-                + "')");
-      }
+      String typeName =
+          typeNameOf(typeUrl)
+              .orElseThrow(() ->
+                  new IllegalArgumentException(
+                      "Unpacking failed for message: google.protobuf.Any (malformed type URL: '"
+                          + typeUrl
+                          + "')"));
       // Same path as a message field.
-      Object unpacked = readMessageField(any.getValue(), typeUrl.substring(pos + 1));
+      Object unpacked = readMessageField(any.getValue(), typeName);
       if (!(unpacked instanceof Any)) {
         return finalizeFieldValue(unpacked);
       }
@@ -808,6 +808,13 @@ public final class ProtoLiteCelValueConverter extends BaseProtoCelValueConverter
 
   private static boolean isPackable(FieldLiteDescriptor fieldDescriptor) {
     return fieldDescriptor.getProtoFieldType().toWireFormatFieldType().isPackable();
+  }
+
+  static Optional<String> typeNameOf(String typeUrl) {
+    int pos = typeUrl.lastIndexOf('/');
+    return pos < 0 || pos == typeUrl.length() - 1
+        ? Optional.empty()
+        : Optional.of(typeUrl.substring(pos + 1));
   }
 
   private static void skipWireField(int tag, CodedInputStream inputStream) throws IOException {

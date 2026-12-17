@@ -21,11 +21,14 @@ import static java.util.Arrays.stream;
 import static org.junit.Assert.assertThrows;
 
 import com.google.common.collect.ImmutableList;
+import com.google.protobuf.Any;
 import com.google.protobuf.ByteString;
 import com.google.protobuf.DoubleValue;
 import com.google.protobuf.Duration;
 import com.google.protobuf.ExtensionRegistryLite;
 import com.google.protobuf.FloatValue;
+import com.google.protobuf.Int32Value;
+import com.google.protobuf.Int64Value;
 import com.google.protobuf.InvalidProtocolBufferException;
 import com.google.protobuf.ListValue;
 import com.google.protobuf.Message;
@@ -44,6 +47,8 @@ import dev.cel.common.internal.DynamicProto;
 import dev.cel.common.internal.ProtoEquality;
 import dev.cel.common.values.RawProtoMessageLiteValueTest.WireWriter;
 import dev.cel.expr.conformance.proto2.TestAllTypes.NestedGroup;
+import dev.cel.expr.conformance.proto2.TestRequired;
+import dev.cel.expr.conformance.proto2.TestRequiredCelDescriptor;
 import dev.cel.expr.conformance.proto3.NestedTestAllTypes;
 import dev.cel.expr.conformance.proto3.NestedTestAllTypesCelDescriptor;
 import dev.cel.expr.conformance.proto3.TestAllTypes;
@@ -62,7 +67,8 @@ public final class ProtoLiteEqualityTest {
           TestAllTypesCelDescriptor.getDescriptor(),
           NestedTestAllTypesCelDescriptor.getDescriptor(),
           dev.cel.expr.conformance.proto2.TestAllTypesCelDescriptor.getDescriptor(),
-          dev.cel.expr.conformance.proto2.NestedTestAllTypesCelDescriptor.getDescriptor());
+          dev.cel.expr.conformance.proto2.NestedTestAllTypesCelDescriptor.getDescriptor(),
+          TestRequiredCelDescriptor.getDescriptor());
 
   private static final ProtoLiteCelValueConverter CONVERTER =
       ProtoLiteCelValueConverter.newInstance(DESCRIPTOR_POOL);
@@ -111,6 +117,12 @@ public final class ProtoLiteEqualityTest {
 
     assertThat(CONVERTER.messageEquals(withUnknownMapEnum, empty)).hasValue(true);
     assertThat(PROTO_EQUALITY.equals(withUnknownMapEnum, empty)).isFalse();
+  }
+
+  @Test
+  public void equals_any_divergesFromFullProto(@TestParameter AnyDivergentTestCase testCase) {
+    assertThat(CONVERTER.messageEquals(testCase.x, testCase.y)).hasValue(testCase.expected);
+    assertThat(CONVERTER.messageEquals(testCase.y, testCase.x)).hasValue(testCase.expected);
   }
 
   @Test
@@ -189,10 +201,22 @@ public final class ProtoLiteEqualityTest {
     return Value.newBuilder().setNumberValue(value).build();
   }
 
+  private static Any any(String typeUrl, ByteString value) {
+    return Any.newBuilder().setTypeUrl(typeUrl).setValue(value).build();
+  }
+
   private static Value nestedListValue(int listDepth, double leaf) {
     Value current = number(leaf);
     for (int i = 0; i < listDepth; i++) {
       current = Value.newBuilder().setListValue(ListValue.newBuilder().addValues(current)).build();
+    }
+    return current;
+  }
+
+  private static Any nestedAny(int anyDepth) {
+    Any current = Any.pack(TestAllTypes.newBuilder().setSingleInt32(1).build());
+    for (int i = 1; i < anyDepth; i++) {
+      current = Any.pack(current);
     }
     return current;
   }
@@ -233,9 +257,85 @@ public final class ProtoLiteEqualityTest {
   }
 
   @SuppressWarnings("ImmutableEnumChecker") // Test only
+  private enum AnyDivergentTestCase {
+    UNKNOWN_TYPE_URLS_DIFFER(
+        any("type.googleapis.com/unknown.TypeA", encode(out -> out.writeInt32(1, 7))),
+        any("type.googleapis.com/unknown.TypeB", encode(out -> out.writeInt32(1, 7))),
+        /* expected= */ false),
+    UNPACKABLE_VS_UNKNOWN_TYPE_URL(
+        Any.pack(TestAllTypes.newBuilder().setSingleInt32(7).build()),
+        any("type.googleapis.com/unknown.TypeA", encode(out -> out.writeInt32(1, 7))),
+        /* expected= */ false),
+    CORRUPT_PAYLOAD_SAME_BYTES(
+        any(
+            "type.googleapis.com/cel.expr.conformance.proto3.TestAllTypes",
+            ByteString.copyFromUtf8("test")),
+        any(
+            "type.googleapis.com/cel.expr.conformance.proto3.TestAllTypes",
+            ByteString.copyFromUtf8("test")),
+        /* expected= */ true),
+    CORRUPT_VS_VALID_PAYLOAD(
+        Any.pack(TestAllTypes.newBuilder().setSingleInt32(1).build()),
+        any(
+            "type.googleapis.com/cel.expr.conformance.proto3.TestAllTypes",
+            ByteString.copyFromUtf8("test")),
+        /* expected= */ false),
+    UNINITIALIZED_REQUIRED_FIELD_PARTIAL_UNPACK(
+        any(
+            "type.googleapis.com/" + TestRequired.getDescriptor().getFullName(),
+            encode(out -> {
+              out.writeInt32(998, 1);
+              out.writeInt32(999, 2);
+            })),
+        any(
+            "type.googleapis.com/" + TestRequired.getDescriptor().getFullName(),
+            encode(out -> {
+              out.writeInt32(999, 2);
+              out.writeInt32(998, 1);
+            })),
+        /* expected= */ true),
+    MAP_ENTRY_TYPE_URL_FALLS_BACK_TO_BYTES(
+        any(
+            "type.googleapis.com/google.protobuf.Struct.FieldsEntry",
+            encode(out -> {
+              out.writeString(1, "k");
+              out.writeBytes(2, number(-0.0).toByteString());
+            })),
+        any(
+            "type.googleapis.com/google.protobuf.Struct.FieldsEntry",
+            encode(out -> {
+              out.writeString(1, "k");
+              out.writeBytes(2, number(0.0).toByteString());
+            })),
+        /* expected= */ false),
+    PAYLOAD_PAST_RECURSION_LIMIT_FALLS_BACK_TO_BYTES(
+        Any.pack(nestedMessage(/* childCount= */ 100)),
+        Any.pack(nestedMessage(/* childCount= */ 100)),
+        /* expected= */ true),
+    UNPAIRED_SURROGATE_TYPE_URLS_UNEQUAL(
+        any("\uD800", ByteString.EMPTY), any("?", ByteString.EMPTY), /* expected= */ false),
+    FALLBACK_UNKNOWN_FIELDS_DIFFER(
+        parse(Any.getDefaultInstance(), out -> out.writeInt32(999, 1)),
+        parse(Any.getDefaultInstance(), out -> out.writeInt32(999, 2)),
+        /* expected= */ false),
+    ;
+
+    private final Any x;
+    private final Any y;
+    private final boolean expected;
+
+    AnyDivergentTestCase(Any x, Any y, boolean expected) {
+      this.x = x;
+      this.y = y;
+      this.expected = expected;
+    }
+  }
+
+  @SuppressWarnings("ImmutableEnumChecker") // Test only
   private enum DepthTestCase {
     MESSAGE(nestedMessage(/* childCount= */ 100)),
     LIST_VALUE(nestedListValue(/* listDepth= */ 51, /* leaf= */ 0.0)),
+    ANY(nestedAny(/* anyDepth= */ 101)),
     ;
 
     private final Message message;
@@ -491,6 +591,22 @@ public final class ProtoLiteEqualityTest {
         nestedListValue(/* listDepth= */ 50, /* leaf= */ -0.0),
         nestedListValue(/* listDepth= */ 50, /* leaf= */ 0.0),
         /* expected= */ true),
+    ANY_REENCODED_PAYLOAD_EQUAL(
+        any("/cel.expr.conformance.proto2.TestAllTypes", proto2Double(-0.0).toByteString()),
+        any("/cel.expr.conformance.proto2.TestAllTypes", proto2Double(0.0).toByteString()),
+        /* expected= */ true),
+    ANY_TYPE_URL_WITHOUT_SLASH_DOES_NOT_UNPACK(
+        any("cel.expr.conformance.proto2.TestAllTypes", proto2Double(-0.0).toByteString()),
+        any("cel.expr.conformance.proto2.TestAllTypes", proto2Double(0.0).toByteString()),
+        /* expected= */ false),
+    ANY_NAN_PAYLOAD_UNEQUAL(
+        Any.pack(TestAllTypes.newBuilder().setSingleDouble(Double.NaN).build()),
+        Any.pack(TestAllTypes.newBuilder().setSingleDouble(Double.NaN).build()),
+        /* expected= */ false),
+    ANY_VALUE_SIGNED_ZERO_EQUAL(
+        Any.pack(number(-0.0)), Any.pack(number(0.0)), /* expected= */ true),
+    ANY_DIFFERENT_PACKED_TYPES_UNEQUAL(
+        Any.pack(Int32Value.of(1)), Any.pack(Int64Value.of(1)), /* expected= */ false),
     ;
 
     private final Message x;

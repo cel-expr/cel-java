@@ -191,10 +191,6 @@ _TESTS_TO_SKIP_LITE_BASE = _TESTS_TO_SKIP_PLANNER + [
     "proto2_ext",
     "proto2/extensions_has",
     "proto2/extensions_get",
-
-    # TODO: Message equality does not yet unpack google.protobuf.Any in CelLiteRuntime.
-    "comparisons/eq_wrapper/eq_proto2_any_unpack_equal,eq_proto2_any_unpack_not_equal,eq_proto2_any_unpack_bytewise_fallback_not_equal,eq_proto2_any_unpack_bytewise_fallback_equal,eq_proto3_any_unpack_equal,eq_proto3_any_unpack_not_equal,eq_proto3_any_unpack_bytewise_fallback_not_equal,eq_proto3_any_unpack_bytewise_fallback_equal",
-    "comparisons/ne_literal/ne_proto2_any_unpack,ne_proto2_any_unpack_bytewise_fallback,ne_proto3_any_unpack,ne_proto3_any_unpack_bytewise_fallback",
 ]
 
 _TESTS_TO_SKIP_LITE = _TESTS_TO_SKIP_LITE_BASE + [

@@ -17,14 +17,18 @@ package dev.cel.common.values;
 import static com.google.common.base.Preconditions.checkArgument;
 import static com.google.common.base.Preconditions.checkNotNull;
 import static dev.cel.common.values.ProtoLiteCelValueConverter.MAX_MESSAGE_NESTING_DEPTH;
+import static dev.cel.common.values.ProtoLiteCelValueConverter.typeNameOf;
 
 import com.google.common.collect.ImmutableListMultimap;
 import com.google.errorprone.annotations.Immutable;
+import com.google.protobuf.Any;
 import com.google.protobuf.ByteString;
 import com.google.protobuf.CodedInputStream;
 import com.google.protobuf.CodedOutputStream;
 import com.google.protobuf.DoubleValue;
+import com.google.protobuf.ExtensionRegistryLite;
 import com.google.protobuf.FloatValue;
+import com.google.protobuf.InvalidProtocolBufferException;
 import com.google.protobuf.ListValue;
 import com.google.protobuf.MessageLite;
 import com.google.protobuf.Struct;
@@ -60,6 +64,22 @@ final class ProtoLiteEquality {
       MessageLite x, MessageLite y, MessageLiteDescriptor descriptor, int depth) {
     checkDepth(depth);
     if (!descriptor.hasGetters()) {
+      if (x instanceof Any) {
+        Any anyX = (Any) x;
+        Any anyY = (Any) y;
+        Optional<MessageLiteDescriptor> packed = packedDescriptor(anyX);
+        if (packed.isPresent() && packed.equals(packedDescriptor(anyY))) {
+          Optional<MessageLite> unpackedX = unpack(anyX, packed.get());
+          Optional<MessageLite> unpackedY =
+              unpackedX.isPresent() ? unpack(anyY, packed.get()) : Optional.empty();
+          if (unpackedY.isPresent()) {
+            return equals(unpackedX.get(), unpackedY.get(), packed.get(), depth + 1);
+          }
+        }
+        return anyX.getTypeUrl().equals(anyY.getTypeUrl())
+            && anyX.getValue().equals(anyY.getValue())
+            && bytesEqual(x, y);
+      }
       if (x instanceof Value || x instanceof Struct || x instanceof ListValue) {
         return jsonEquals(x, y, depth) && bytesEqual(x, y, descriptor);
       }
@@ -198,6 +218,26 @@ final class ProtoLiteEquality {
         return valueX.getStringValue().equals(valueY.getStringValue());
       default:
         return true;
+    }
+  }
+
+  private Optional<MessageLiteDescriptor> packedDescriptor(Any any) {
+    return typeNameOf(any.getTypeUrl())
+        .flatMap(descriptorPool::findDescriptor)
+        .filter(descriptor -> !descriptor.isMapEntry());
+  }
+
+  private static Optional<MessageLite> unpack(Any any, MessageLiteDescriptor descriptor) {
+    try {
+      // Partial, as in C++: a missing required field is no reason not to compare the rest.
+      return Optional.of(
+          descriptor
+              .newMessageBuilder()
+              .mergeFrom(any.getValue(), ExtensionRegistryLite.getEmptyRegistry())
+              .buildPartial());
+    } catch (InvalidProtocolBufferException e) {
+      // Includes payloads nested past protobuf's recursion limit, which then compare by bytes.
+      return Optional.empty();
     }
   }
 
