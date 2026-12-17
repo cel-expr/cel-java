@@ -148,7 +148,7 @@ public final class CelNativeTypesExtensions implements CelCompilerLibrary, CelRu
 
   @Override
   public void setCheckerOptions(CelCheckerBuilder checkerBuilder) {
-    checkerBuilder.setTypeProvider(registry);
+    checkerBuilder.addTypeProvider(registry);
   }
 
   /**
