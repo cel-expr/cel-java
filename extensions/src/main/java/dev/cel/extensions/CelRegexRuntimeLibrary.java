@@ -160,19 +160,42 @@ public final class CelRegexRuntimeLibrary implements CelLiteRuntimeLibrary {
 
     Pattern pattern = compileRegexPattern(regex);
     Matcher matcher = pattern.matcher(target);
-    StringBuffer sb = new StringBuffer();
-    int counter = 0;
+    StringBuilder sb = new StringBuilder();
+    int pos = 0;
+    int lastEnd = -1;
+    long counter = 0;
 
-    while (matcher.find()) {
-      if (replaceCount != -1 && counter >= replaceCount) {
-        break;
+    while ((replaceCount == -1 || counter < replaceCount)
+        && pos <= target.length()
+        && matcher.find(pos)) {
+      int matchStart = matcher.start();
+      int matchEnd = matcher.end();
+
+      if (pos < matchStart) {
+        sb.append(target, pos, matchStart);
       }
 
-      String processedReplacement = replaceStrValidator(matcher, replaceStr);
-      matcher.appendReplacement(sb, Matcher.quoteReplacement(processedReplacement));
+      if (lastEnd == matchStart && matchStart == matchEnd) {
+        // Disallow an empty match immediately following the previous match:
+        // advance past one Unicode code point without rewriting or counting it.
+        if (pos >= target.length()) {
+          break;
+        }
+        int charCount = Character.charCount(target.codePointAt(pos));
+        sb.append(target, pos, pos + charCount);
+        pos += charCount;
+        continue;
+      }
+
+      sb.append(replaceStrValidator(matcher, replaceStr));
+      pos = matchEnd;
+      lastEnd = matchEnd;
       counter++;
     }
-    matcher.appendTail(sb);
+
+    if (pos < target.length()) {
+      sb.append(target, pos, target.length());
+    }
 
     return sb.toString();
   }
@@ -224,14 +247,14 @@ public final class CelRegexRuntimeLibrary implements CelLiteRuntimeLibrary {
     Pattern pattern = compileRegexPattern(regex);
     Matcher matcher = pattern.matcher(target);
 
-    if (!matcher.find()) {
-      return Optional.empty();
-    }
-
     int groupCount = matcher.groupCount();
     if (groupCount > 1) {
       throw new IllegalArgumentException(
           "Regular expression has more than one capturing group: " + regex);
+    }
+
+    if (!matcher.find()) {
+      return Optional.empty();
     }
 
     String result = (groupCount == 1) ? matcher.group(1) : matcher.group(0);
@@ -250,15 +273,28 @@ public final class CelRegexRuntimeLibrary implements CelLiteRuntimeLibrary {
 
     ImmutableList.Builder<String> builder = ImmutableList.builder();
     boolean hasOneGroup = matcher.groupCount() == 1;
+    int pos = 0;
 
-    while (matcher.find()) {
+    while (pos <= target.length() && matcher.find(pos)) {
+      int matchStart = matcher.start();
+      int matchEnd = matcher.end();
+
       if (hasOneGroup) {
         String group = matcher.group(1);
-        if (group != null) {
+        if (group != null && !group.isEmpty()) {
           builder.add(group);
         }
       } else {
         builder.add(matcher.group(0));
+      }
+
+      if (matchStart == matchEnd) {
+        if (matchEnd >= target.length()) {
+          break;
+        }
+        pos = matchEnd + Character.charCount(target.codePointAt(matchEnd));
+      } else {
+        pos = matchEnd;
       }
     }
 
