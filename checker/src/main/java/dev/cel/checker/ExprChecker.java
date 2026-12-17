@@ -24,8 +24,9 @@ import com.google.common.base.Joiner;
 import com.google.common.base.Optional;
 import com.google.common.base.Strings;
 import com.google.common.collect.ImmutableList;
-import com.google.common.collect.Maps;
+import com.google.common.collect.ImmutableMap;
 import com.google.errorprone.annotations.CheckReturnValue;
+import dev.cel.checker.Types.TypeComplexityLimitExceededException;
 import dev.cel.common.CelAbstractSyntaxTree;
 import dev.cel.common.CelContainer;
 import dev.cel.common.CelFunctionDecl;
@@ -38,6 +39,7 @@ import dev.cel.common.Operator;
 import dev.cel.common.annotations.Internal;
 import dev.cel.common.ast.CelConstant;
 import dev.cel.common.ast.CelExpr;
+import dev.cel.common.ast.CelExprVisitor;
 import dev.cel.common.ast.CelMutableExpr;
 import dev.cel.common.ast.CelMutableExpr.CelMutableCall;
 import dev.cel.common.ast.CelMutableExpr.CelMutableComprehension;
@@ -122,10 +124,14 @@ public final class ExprChecker {
       return CelProtoAbstractSyntaxTree.fromCelAst(ast).toCheckedExpr();
     }
 
-    return CheckedExpr.newBuilder()
-        .setExpr(parsedExpr.getExpr())
-        .setSourceInfo(parsedExpr.getSourceInfo())
-        .build();
+    CheckedExpr.Builder checkedExpr =
+        CheckedExpr.newBuilder()
+            .setExpr(parsedExpr.getExpr())
+            .setSourceInfo(parsedExpr.getSourceInfo());
+    for (Long exprId : env.getTypeMap().keySet()) {
+      checkedExpr.putTypeMap(exprId, CelProtoTypes.ERROR);
+    }
+    return checkedExpr.build();
   }
 
   /**
@@ -152,24 +158,54 @@ public final class ExprChecker {
             new InferenceContext(),
             env.enableCompileTimeOverloadResolution(),
             env.enableHomogeneousLiterals(),
-            env.enableNamespacedDeclarations());
+            env.enableNamespacedDeclarations(),
+            env.maxTypeComplexity());
 
     CelMutableAst mutableAst = CelMutableAst.fromCelAst(ast);
-    checker.visit(mutableAst.expr());
-    if (expectedResultType.isPresent()) {
-      checker.assertType(mutableAst.expr(), expectedResultType.get());
-    }
-    // Walk over the final type map substituting any type parameters either by their bound value or
-    // by DYN.
-    Map<Long, CelType> typeMap =
-        Maps.transformValues(env.getTypeMap(), checker.inferenceContext::finalize);
+    int initialScopeDepth = env.scopeDepth();
+    try {
+      checker.visit(mutableAst.expr());
+      if (expectedResultType.isPresent()) {
+        checker.assertType(mutableAst.expr(), expectedResultType.get());
+      }
+      // Walk over the final type map substituting any type parameters either by their bound value
+      // or by DYN.
+      ImmutableMap.Builder<Long, CelType> typeMap =
+          ImmutableMap.builderWithExpectedSize(env.getTypeMap().size());
+      for (Map.Entry<Long, CelType> entry : env.getTypeMap().entrySet()) {
+        long exprId = entry.getKey();
+        typeMap.put(
+            exprId, checker.finalizeType(exprId, checker.getPosition(exprId), entry.getValue()));
+      }
 
-    CelAbstractSyntaxTree parsedAst = mutableAst.toParsedAst(/* retainSourcePositions= */ true);
-    return CelAbstractSyntaxTree.newCheckedAst(
-        parsedAst.getExpr(),
-        parsedAst.getSource().toBuilder().addAllExtensions(checker.extensions).build(),
-        env.getRefMap(),
-        typeMap);
+      CelAbstractSyntaxTree parsedAst = mutableAst.toParsedAst(/* retainSourcePositions= */ true);
+      return CelAbstractSyntaxTree.newCheckedAst(
+          parsedAst.getExpr(),
+          parsedAst.getSource().toBuilder().addAllExtensions(checker.extensions).build(),
+          env.getRefMap(),
+          typeMap.buildOrThrow());
+    } catch (TypeComplexityAbortException e) {
+      env.resetTypeAndRefMaps();
+      populateErrorTypes(env, ast);
+      return CelAbstractSyntaxTree.newParsedAst(ast.getExpr(), ast.getSource());
+    } finally {
+      while (env.scopeDepth() > initialScopeDepth) {
+        env.exitScope();
+      }
+    }
+  }
+
+  private static void populateErrorTypes(Env env, CelAbstractSyntaxTree ast) {
+    Map<Long, CelType> typeMap = env.getTypeMap();
+    new CelExprVisitor() {
+      @Override
+      public void visit(CelExpr expr) {
+        typeMap.put(expr.id(), SimpleType.ERROR);
+        if (expr.getKind() != CelExpr.ExprKind.Kind.NOT_SET) {
+          super.visit(expr);
+        }
+      }
+    }.visit(ast);
   }
 
   private final Env env;
@@ -183,6 +219,7 @@ public final class ExprChecker {
   private final boolean compileTimeOverloadResolution;
   private final boolean homogeneousLiterals;
   private final boolean namespacedDeclarations;
+  private final int maxTypeComplexity;
   private final Set<CelSource.Extension> extensions;
 
   /** Visit the {@code expr} value, routing to overloads based on the kind of expression. */
@@ -377,11 +414,13 @@ public final class ExprChecker {
     if (!type.kind().equals(CelKind.ERROR)) {
       if (!type.kind().equals(CelKind.TYPE)) {
         // expected type of types
+        type = specialize(expr, type);
         env.reportError(expr.id(), getPosition(expr), "'%s' is not a type", CelTypes.format(type));
       } else {
         messageType = ((TypeType) type).type();
         if (!messageType.kind().equals(CelKind.STRUCT)
             && !CelTypes.isWellKnownType(messageType.name())) {
+          messageType = specialize(expr, messageType);
           env.reportError(
               expr.id(),
               getPosition(expr),
@@ -416,14 +455,16 @@ public final class ExprChecker {
               value.id(), getPosition(value), valueType, OptionalType.create(valueType));
         }
       }
-      if (!inferenceContext.isAssignable(inferenceContext.specialize(valueType), fieldType)) {
+      CelType specializedValueType = specialize(entry.id(), getPosition(entry), valueType);
+      if (!isAssignable(entry.id(), getPosition(entry), specializedValueType, fieldType)) {
+        CelType checkedFieldType = specialize(entry.id(), getPosition(entry), fieldType);
         env.reportError(
             expr.id(),
             getPosition(entry),
             "expected type of field '%s' is '%s' but provided type is '%s'",
             entry.fieldKey(),
-            CelTypes.format(fieldType),
-            CelTypes.format(valueType));
+            CelTypes.format(checkedFieldType),
+            CelTypes.format(specializedValueType));
       }
     }
   }
@@ -452,11 +493,11 @@ public final class ExprChecker {
 
       valueTypes.add(valueType);
     }
-    env.setType(
+    setSubstitutedType(
         expr,
         MapType.create(
-            joinTypes("key", i -> entries.get(i).key(), keyTypes),
-            joinTypes("value", i -> entries.get(i).value(), valueTypes)));
+            joinTypes(expr, "key", i -> entries.get(i).key(), keyTypes),
+            joinTypes(expr, "value", i -> entries.get(i).value(), valueTypes)));
   }
 
   private void visit(CelMutableExpr expr, CelMutableList list) {
@@ -478,14 +519,15 @@ public final class ExprChecker {
 
       elemTypes.add(elemType);
     }
-    env.setType(expr, ListType.create(joinTypes("elem", elementsList::get, elemTypes)));
+    setSubstitutedType(
+        expr, ListType.create(joinTypes(expr, "elem", elementsList::get, elemTypes)));
   }
 
   private void visit(CelMutableExpr expr, CelMutableComprehension compre) {
     visit(compre.iterRange());
     visit(compre.accuInit());
     CelType accuType = env.getType(compre.accuInit());
-    CelType rangeType = inferenceContext.specialize(env.getType(compre.iterRange()));
+    CelType rangeType = specialize(compre.iterRange(), env.getType(compre.iterRange()));
     CelType varType;
     CelType varType2 = null;
     switch (rangeType.kind()) {
@@ -512,7 +554,8 @@ public final class ExprChecker {
         // Mark the range as DYN to avoid its free variable being associated with the wrong type
         // based on an earlier or later use. The isAssignable call will ensure that type
         // substitutions are updated for the type param.
-        inferenceContext.isAssignable(SimpleType.DYN, rangeType);
+        isAssignable(
+            compre.iterRange().id(), getPosition(compre.iterRange()), SimpleType.DYN, rangeType);
         // Mark the variable type as DYN.
         varType = SimpleType.DYN;
         varType2 = SimpleType.DYN;
@@ -547,7 +590,7 @@ public final class ExprChecker {
     visit(compre.result());
     env.exitScope();
 
-    env.setType(expr, inferenceContext.specialize(env.getType(compre.result())));
+    setSubstitutedType(expr, env.getType(compre.result()));
   }
 
   private CelReference makeReference(String name, CelVarDecl decl) {
@@ -583,16 +626,15 @@ public final class ExprChecker {
     }
     List<CelType> argTypes = new ArrayList<>();
     if (target != null) {
-      argTypes.add(inferenceContext.specialize(env.getType(target)));
+      argTypes.add(specialize(target, env.getType(target)));
     }
     for (CelMutableExpr arg : args) {
-      argTypes.add(inferenceContext.specialize(env.getType(arg)));
+      argTypes.add(specialize(arg, env.getType(arg)));
     }
     CelType resultType = null; // For most common result type.
-    String firstCandString = null;
+    ImmutableList<CelType> firstCandArgTypes = null;
     CelReference.Builder refBuilder = CelReference.newBuilder();
-    List<String> excludedCands = new ArrayList<>();
-    String expectedString = TypeFormatter.formatFunction(argTypes, target != null);
+    List<ImmutableList<CelType>> excludedCandArgTypes = new ArrayList<>();
     for (CelOverloadDecl overload : function.overloads()) {
       boolean isInstance = overload.isInstanceFunction();
       if ((target == null && isInstance) || (target != null && !isInstance)) {
@@ -607,17 +649,15 @@ public final class ExprChecker {
       }
       ImmutableList<CelType> candArgTypes =
           overloadType.parameters().subList(1, overloadType.parameters().size());
-      String candString =
-          TypeFormatter.formatFunction(inferenceContext.specialize(candArgTypes), target != null);
-      if (inferenceContext.isAssignable(argTypes, candArgTypes)) {
+      if (isAssignable(callExprId, position, argTypes, candArgTypes)) {
         // Collect overload id.
         refBuilder.addOverloadIds(overload.overloadId());
-        CelType fnResultType = inferenceContext.specialize(overloadType.parameters().get(0));
+        CelType fnResultType = specialize(callExprId, position, overloadType.parameters().get(0));
         if (resultType == null) {
           resultType = fnResultType;
-          firstCandString = candString;
+          firstCandArgTypes = candArgTypes;
         } else {
-          resultType = inferenceContext.specialize(resultType);
+          resultType = specialize(callExprId, position, resultType);
           if (!resultType.equals(fnResultType)) {
             // TODO: Consider joining result types of successful candidates when the
             // types are assignable, but not the same. Note, type assignability checks here seem to
@@ -631,13 +671,13 @@ public final class ExprChecker {
                 position,
                 "found more than one matching overload for '%s' applied to '%s': %s and also %s",
                 function.name(),
-                expectedString,
-                firstCandString,
-                candString);
+                TypeFormatter.formatFunction(argTypes, target != null),
+                TypeFormatter.formatFunction(firstCandArgTypes, target != null),
+                TypeFormatter.formatFunction(candArgTypes, target != null));
           }
         }
       } else {
-        excludedCands.add(candString);
+        excludedCandArgTypes.add(candArgTypes);
       }
     }
     if (resultType == null) {
@@ -646,12 +686,16 @@ public final class ExprChecker {
       // overload matches.
       boolean reportedBoolOperandsErrors = reportBoolOperandsErrors(function.name(), args);
       if (!reportedBoolOperandsErrors) {
+        List<String> excludedCands = new ArrayList<>(excludedCandArgTypes.size());
+        for (ImmutableList<CelType> candArgTypes : excludedCandArgTypes) {
+          excludedCands.add(TypeFormatter.formatFunction(candArgTypes, target != null));
+        }
         env.reportError(
             callExprId,
             position,
             "found no matching overload for '%s' applied to '%s'%s",
             function.name(),
-            expectedString,
+            TypeFormatter.formatFunction(argTypes, target != null),
             excludedCands.isEmpty()
                 ? ""
                 : " (candidates: " + Joiner.on(',').join(excludedCands) + ")");
@@ -682,13 +726,13 @@ public final class ExprChecker {
     boolean reported = false;
     for (CelMutableExpr arg : boolArgs) {
       CelType argType = env.getType(arg);
-      if (!inferenceContext.isAssignable(argType, SimpleType.BOOL)) {
+      if (!isAssignable(arg.id(), getPosition(arg), argType, SimpleType.BOOL)) {
         env.reportError(
             arg.id(),
             getPosition(arg),
             "expected type '%s' but found '%s'",
             CelTypes.format(SimpleType.BOOL),
-            CelTypes.format(inferenceContext.specialize(argType)));
+            CelTypes.format(specialize(arg, argType)));
         reported = true;
       }
     }
@@ -699,7 +743,7 @@ public final class ExprChecker {
   @SuppressWarnings("CheckReturnValue")
   private CelType visitSelectField(
       CelMutableExpr expr, CelMutableExpr operand, String field, boolean isOptional) {
-    CelType operandType = inferenceContext.specialize(env.getType(operand));
+    CelType operandType = specialize(operand, env.getType(operand));
     CelType resultType = SimpleType.ERROR;
 
     if (operandType instanceof OptionalType) {
@@ -727,7 +771,7 @@ public final class ExprChecker {
         // The assignability test will update the type substitutions for the type parameter with the
         // type DYN. This ensures that the operand type is appropriately flagged as DYN even though
         // it has already been assigned a TypeParam type from an earlier call flow.
-        inferenceContext.isAssignable(SimpleType.DYN, operandType);
+        isAssignable(operand.id(), getPosition(operand), SimpleType.DYN, operandType);
 
         // Mark the result type as DYN since no meaningful type inferences can be made from this
         // field selection.
@@ -745,7 +789,7 @@ public final class ExprChecker {
 
     // If the target type was optional coming in, then the result must be optional going out.
     if (isOptional) {
-      resultType = OptionalType.create(resultType);
+      resultType = specialize(expr, OptionalType.create(resultType));
     }
     return resultType;
   }
@@ -909,32 +953,87 @@ public final class ExprChecker {
   }
 
   private CelType joinTypes(
-      String typeVarPrefix, IntFunction<CelMutableExpr> exprAt, List<CelType> types) {
+      CelMutableExpr containerExpr,
+      String typeVarPrefix,
+      IntFunction<CelMutableExpr> exprAt,
+      List<CelType> types) {
     if (types.isEmpty()) {
       return inferenceContext.newTypeVar(typeVarPrefix);
     }
-    return inferenceContext
-        .join(
-            types,
-            (precedingJoin, mismatchIndex) -> {
-              if (homogeneousLiterals) {
-                CelMutableExpr expr = exprAt.apply(mismatchIndex);
-                reportTypeMismatch(
-                    expr.id(),
-                    getPosition(expr),
-                    inferenceContext.specialize(types.get(mismatchIndex)),
-                    precedingJoin);
-              }
-            })
-        .orElse(SimpleType.DYN);
+    try {
+      return inferenceContext
+          .join(
+              types,
+              (precedingJoin, mismatchIndex) -> {
+                if (homogeneousLiterals) {
+                  CelMutableExpr expr = exprAt.apply(mismatchIndex);
+                  reportTypeMismatch(
+                      expr.id(),
+                      getPosition(expr),
+                      specialize(expr, types.get(mismatchIndex)),
+                      precedingJoin);
+                }
+              },
+              maxTypeComplexity)
+          .orElse(SimpleType.DYN);
+    } catch (TypeComplexityLimitExceededException e) {
+      throw abortTypeComplexityLimit(containerExpr.id(), getPosition(containerExpr), e);
+    }
   }
 
   private void assertIsAssignable(long exprId, int position, CelType actual, CelType expected) {
-    actual = inferenceContext.specialize(actual);
-    expected = inferenceContext.specialize(expected);
-    if (!inferenceContext.isAssignable(actual, expected)) {
+    actual = specialize(exprId, position, actual);
+    expected = specialize(exprId, position, expected);
+    if (!isAssignable(exprId, position, actual, expected)) {
       reportTypeMismatch(exprId, position, actual, expected);
     }
+  }
+
+  private void setSubstitutedType(CelMutableExpr expr, CelType type) {
+    env.setType(expr, specialize(expr, type));
+  }
+
+  private CelType specialize(CelMutableExpr expr, CelType type) {
+    return specialize(expr.id(), getPosition(expr), type);
+  }
+
+  private CelType specialize(long exprId, int position, CelType type) {
+    try {
+      return inferenceContext.specialize(type, maxTypeComplexity);
+    } catch (TypeComplexityLimitExceededException e) {
+      throw abortTypeComplexityLimit(exprId, position, e);
+    }
+  }
+
+  private CelType finalizeType(long exprId, int position, CelType type) {
+    try {
+      return inferenceContext.finalize(type, maxTypeComplexity);
+    } catch (TypeComplexityLimitExceededException e) {
+      throw abortTypeComplexityLimit(exprId, position, e);
+    }
+  }
+
+  private boolean isAssignable(long exprId, int position, CelType actual, CelType expected) {
+    try {
+      return inferenceContext.isAssignable(actual, expected, maxTypeComplexity);
+    } catch (TypeComplexityLimitExceededException e) {
+      throw abortTypeComplexityLimit(exprId, position, e);
+    }
+  }
+
+  private boolean isAssignable(
+      long exprId, int position, List<CelType> actuals, List<CelType> expecteds) {
+    try {
+      return inferenceContext.isAssignable(actuals, expecteds, maxTypeComplexity);
+    } catch (TypeComplexityLimitExceededException e) {
+      throw abortTypeComplexityLimit(exprId, position, e);
+    }
+  }
+
+  private TypeComplexityAbortException abortTypeComplexityLimit(
+      long exprId, int position, TypeComplexityLimitExceededException cause) {
+    env.reportError(exprId, position, "maximum type complexity exceeded: %d", maxTypeComplexity);
+    return new TypeComplexityAbortException(cause);
   }
 
   private void reportTypeMismatch(long exprId, int position, CelType actual, CelType expected) {
@@ -955,12 +1054,15 @@ public final class ExprChecker {
   }
 
   private int getPosition(CelMutableExpr expr) {
-    Integer pos = positionMap.get(expr.id());
-    return pos == null ? 0 : pos;
+    return getPosition(expr.id());
   }
 
   private int getPosition(CelMutableStruct.Entry entry) {
-    Integer pos = positionMap.get(entry.id());
+    return getPosition(entry.id());
+  }
+
+  private int getPosition(long exprId) {
+    Integer pos = positionMap.get(exprId);
     return pos == null ? 0 : pos;
   }
 
@@ -971,7 +1073,8 @@ public final class ExprChecker {
       InferenceContext inferenceContext,
       boolean compileTimeOverloadResolution,
       boolean homogeneousLiterals,
-      boolean namespacedDeclarations) {
+      boolean namespacedDeclarations,
+      int maxTypeComplexity) {
     this.env = checkNotNull(env);
     this.celTypeProvider = env.getCelTypeProvider();
     this.legacyTypeProvider = env.getTypeProvider();
@@ -981,7 +1084,14 @@ public final class ExprChecker {
     this.compileTimeOverloadResolution = compileTimeOverloadResolution;
     this.homogeneousLiterals = homogeneousLiterals;
     this.namespacedDeclarations = namespacedDeclarations;
+    this.maxTypeComplexity = maxTypeComplexity;
     this.extensions = new HashSet<>();
+  }
+
+  private static final class TypeComplexityAbortException extends RuntimeException {
+    TypeComplexityAbortException(TypeComplexityLimitExceededException cause) {
+      super(cause);
+    }
   }
 
   /** Helper object for holding an overload resolution result. */

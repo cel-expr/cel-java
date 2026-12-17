@@ -27,6 +27,7 @@ java_library(
         "//common:cel_proto_decl_converter",
         "//common:cel_source",
         "//common:cel_validation_exception",
+        "//common:cel_validation_result",
         "//common:cel_var_decl",
         "//common:container",
         "//common:mutable_ast",

@@ -37,6 +37,26 @@ public final class CelOptionsTest {
     assertThat(CelOptions.current().build().enableUnknownTracking()).isFalse();
     assertThat(CelOptions.current().build().enablePrattParser()).isFalse();
     assertThat(CelOptions.current().build().enableIeee754ContainerEquality()).isTrue();
+    assertThat(CelOptions.DEFAULT.maxTypeComplexity()).isEqualTo(64);
+    assertThat(CelOptions.LEGACY.maxTypeComplexity()).isEqualTo(64);
+  }
+
+  @Test
+  public void maxTypeComplexity_positiveAndNegativeAllowed() {
+    CelOptions positive = CelOptions.current().maxTypeComplexity(10).build();
+    CelOptions disabled = CelOptions.current().maxTypeComplexity(-1).build();
+
+    assertThat(positive.maxTypeComplexity()).isEqualTo(10);
+    assertThat(disabled.maxTypeComplexity()).isEqualTo(-1);
+  }
+
+  @Test
+  public void maxTypeComplexity_zero_throws() {
+    CelOptions.Builder builder = CelOptions.current().maxTypeComplexity(0);
+
+    IllegalArgumentException e = assertThrows(IllegalArgumentException.class, builder::build);
+
+    assertThat(e).hasMessageThat().contains("maxTypeComplexity cannot be 0");
   }
 
   @Test

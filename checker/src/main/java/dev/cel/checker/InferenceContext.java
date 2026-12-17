@@ -14,8 +14,10 @@
 
 package dev.cel.checker;
 
+import com.google.common.base.Preconditions;
 import com.google.errorprone.annotations.CanIgnoreReturnValue;
 import com.google.errorprone.annotations.Immutable;
+import dev.cel.checker.Types.TypeComplexityLimitExceededException;
 import dev.cel.common.annotations.Internal;
 import dev.cel.common.types.CelKind;
 import dev.cel.common.types.CelType;
@@ -82,6 +84,24 @@ public class InferenceContext {
     }
   }
 
+  /**
+   * Checks whether type1 is assignable to type2 under refinement of the type substitution, subject
+   * to {@code maxTypeComplexity}. Returns true on success, and false on failure. The substitution
+   * in the type context is not modified on failure or when the limit is exceeded.
+   */
+  @CanIgnoreReturnValue
+  boolean isAssignable(CelType type1, CelType type2, int maxTypeComplexity)
+      throws TypeComplexityLimitExceededException {
+    Map<CelType, CelType> newSubs =
+        Types.isAssignable(substitution, type1, type2, maxTypeComplexity);
+    if (newSubs != null) {
+      substitution = newSubs;
+      return true;
+    } else {
+      return false;
+    }
+  }
+
   /** Same as {@link #isAssignable(CelType, CelType)} for lists of types. */
   public boolean isAssignable(List<CelType> list1, List<CelType> list2) {
     Map<CelType, CelType> newSubs = Types.isAssignable(substitution, list1, list2);
@@ -93,48 +113,88 @@ public class InferenceContext {
     }
   }
 
-  /** Joins non-empty {@code types}, or reports the preceding join and mismatch index. */
-  Optional<CelType> join(List<CelType> types, ObjIntConsumer<CelType> onMismatch) {
+  /**
+   * Same as {@link #isAssignable(CelType, CelType, int)} for lists of types, enforcing {@code
+   * maxTypeComplexity} per argument pair.
+   */
+  boolean isAssignable(List<CelType> list1, List<CelType> list2, int maxTypeComplexity)
+      throws TypeComplexityLimitExceededException {
+    Map<CelType, CelType> newSubs =
+        Types.isAssignable(substitution, list1, list2, maxTypeComplexity);
+    if (newSubs != null) {
+      substitution = newSubs;
+      return true;
+    } else {
+      return false;
+    }
+  }
+
+  /**
+   * Joins non-empty {@code types} subject to {@code maxTypeComplexity}, or reports the preceding
+   * join and mismatch index.
+   */
+  Optional<CelType> join(
+      List<CelType> types, ObjIntConsumer<CelType> onMismatch, int maxTypeComplexity)
+      throws TypeComplexityLimitExceededException {
+    Preconditions.checkArgument(maxTypeComplexity != 0, "maxTypeComplexity cannot be 0");
     Map<CelType, CelType> tentative = new HashMap<>(substitution);
-    int unified = unify(tentative, types);
+    int unified = unify(tentative, types, maxTypeComplexity);
     if (unified < types.size()) {
       Map<CelType, CelType> preceding = new HashMap<>(substitution);
-      unify(preceding, types.subList(0, unified));
-      onMismatch.accept(eliminateJoinVar(preceding, types.get(0)), unified);
+      unify(preceding, types.subList(0, unified), maxTypeComplexity);
+      onMismatch.accept(eliminateJoinVar(preceding, types.get(0), maxTypeComplexity), unified);
       return Optional.empty();
     }
-    CelType joined = eliminateJoinVar(tentative, types.get(0));
+    CelType joined = eliminateJoinVar(tentative, types.get(0), maxTypeComplexity);
     substitution = tentative;
     return Optional.of(joined);
   }
 
   @CanIgnoreReturnValue
-  private int unify(Map<CelType, CelType> subs, List<CelType> types) {
+  private int unify(Map<CelType, CelType> subs, List<CelType> types, int maxTypeComplexity)
+      throws TypeComplexityLimitExceededException {
     int unified = 0;
     while (unified < types.size()
-        && Types.internalIsAssignable(subs, substitution.keySet(), types.get(unified), JOIN_VAR)) {
+        && Types.internalIsAssignable(
+            subs, substitution.keySet(), types.get(unified), JOIN_VAR, maxTypeComplexity)) {
       unified++;
     }
     return unified;
   }
 
-  private CelType eliminateJoinVar(Map<CelType, CelType> subs, CelType firstType) {
+  private CelType eliminateJoinVar(
+      Map<CelType, CelType> subs, CelType firstType, int maxTypeComplexity)
+      throws TypeComplexityLimitExceededException {
     CelType joined = subs.remove(JOIN_VAR);
     if (joined == null) {
-      joined = specialize(firstType);
+      joined = specialize(firstType, maxTypeComplexity);
       subs.remove(joined);
     }
     for (Map.Entry<CelType, CelType> entry : subs.entrySet()) {
-      if (entry.getValue().equals(JOIN_VAR)) {
+      if (entry.getValue() == JOIN_VAR) {
         entry.setValue(joined);
       }
     }
-    return Types.substitute(subs, joined, /* typeParamToDyn= */ false);
+    return Types.substituteTypeParams(subs, joined, /* typeParamToDyn= */ false, maxTypeComplexity);
   }
 
   /** Specializes the given type using the substitution of this context. */
   public CelType specialize(CelType type) {
-    return Types.substitute(substitution, type, false);
+    try {
+      return specialize(type, /* maxTypeComplexity= */ -1);
+    } catch (TypeComplexityLimitExceededException e) {
+      throw new AssertionError(e);
+    }
+  }
+
+  /**
+   * Specializes the given type using the substitution of this context, throwing if the resulting
+   * type exceeds {@code maxTypeComplexity}.
+   */
+  CelType specialize(CelType type, int maxTypeComplexity)
+      throws TypeComplexityLimitExceededException {
+    return Types.substituteTypeParams(
+        substitution, type, /* typeParamToDyn= */ false, maxTypeComplexity);
   }
 
   /** Specializes using given type list of types using the substitution of this context. */
@@ -151,7 +211,21 @@ public class InferenceContext {
    * type parameters to DYN.
    */
   public CelType finalize(CelType type) {
-    return Types.substitute(substitution, type, true);
+    try {
+      return finalize(type, /* maxTypeComplexity= */ -1);
+    } catch (TypeComplexityLimitExceededException e) {
+      throw new AssertionError(e);
+    }
+  }
+
+  /**
+   * Finalizes the given type subject to {@code maxTypeComplexity} by applying the current type
+   * substitution and mapping all remaining type parameters to DYN.
+   */
+  CelType finalize(CelType type, int maxTypeComplexity)
+      throws TypeComplexityLimitExceededException {
+    return Types.substituteTypeParams(
+        substitution, type, /* typeParamToDyn= */ true, maxTypeComplexity);
   }
 
   @Immutable
