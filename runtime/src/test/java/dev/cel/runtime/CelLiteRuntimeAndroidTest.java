@@ -25,7 +25,9 @@ import com.google.common.truth.Correspondence;
 import com.google.protobuf.BoolValue;
 import com.google.protobuf.ByteString;
 import com.google.protobuf.BytesValue;
+import com.google.protobuf.CodedOutputStream;
 import com.google.protobuf.DoubleValue;
+import com.google.protobuf.ExtensionRegistryLite;
 import com.google.protobuf.FloatValue;
 import com.google.protobuf.Int32Value;
 import com.google.protobuf.Int64Value;
@@ -58,6 +60,7 @@ import dev.cel.extensions.CelStringRuntimeLibrary;
 import dev.cel.runtime.standard.EqualsOperator;
 import dev.cel.runtime.standard.IntFunction;
 import dev.cel.runtime.standard.IntFunction.IntOverload;
+import java.io.IOException;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
@@ -914,6 +917,46 @@ public class CelLiteRuntimeAndroidTest {
                         .putFields("a", Value.newBuilder().setNumberValue(1.0).build()))
                 .setSingleValue(Value.newBuilder().setStringValue("x").build())
                 .build());
+  }
+
+  @Test
+  public void eval_messageEquality_reorderedUnknownFields_returnsTrue() throws Exception {
+    ByteString field998 = encodeInt32Field(998, 1);
+    ByteString field999 = encodeInt32Field(999, 2);
+    TestAllTypes left =
+        TestAllTypes.parseFrom(field998.concat(field999), ExtensionRegistryLite.getEmptyRegistry());
+    TestAllTypes right =
+        TestAllTypes.parseFrom(field999.concat(field998), ExtensionRegistryLite.getEmptyRegistry());
+    CelLiteRuntime runtime =
+        CelLiteRuntimeFactory.newLiteRuntimeBuilder()
+            .setStandardFunctions(EqualsOperator.create())
+            .setValueProvider(
+                ProtoMessageLiteValueProvider.newInstance(
+                    TestAllTypesCelLiteDescriptor.getDescriptor(),
+                    NestedTestAllTypesCelLiteDescriptor.getDescriptor()))
+            .build();
+    // Expr: proto3.oneof_type.payload == proto3.oneof_type.child.payload
+    CelAbstractSyntaxTree ast = readCheckedExpr("compiled_proto3_message_equality");
+    TestAllTypes root =
+        TestAllTypes.newBuilder()
+            .setOneofType(
+                NestedTestAllTypes.newBuilder()
+                    .setPayload(left)
+                    .setChild(NestedTestAllTypes.newBuilder().setPayload(right)))
+            .build();
+
+    Object result = runtime.createProgram(ast).eval(ImmutableMap.of("proto3", root));
+
+    assertThat(left).isNotEqualTo(right);
+    assertThat(result).isEqualTo(true);
+  }
+
+  private static ByteString encodeInt32Field(int fieldNumber, int value) throws IOException {
+    ByteString.Output bytes = ByteString.newOutput();
+    CodedOutputStream out = CodedOutputStream.newInstance(bytes);
+    out.writeInt32(fieldNumber, value);
+    out.flush();
+    return bytes.toByteString();
   }
 
   private enum CelOptionsTestCase {

@@ -27,7 +27,6 @@ import com.google.protobuf.CodedInputStream;
 import dev.cel.common.exceptions.CelAttributeNotFoundException;
 import dev.cel.common.types.CelType;
 import dev.cel.common.types.StructTypeReference;
-import java.io.IOException;
 import java.util.Locale;
 import java.util.Objects;
 import java.util.Optional;
@@ -102,19 +101,7 @@ abstract class RawProtoMessageLiteValue extends StructValue<String, WireMessageL
   }
 
   private ImmutableListMultimap<Integer, ByteString> rawFields() {
-    ByteString bytes = toByteString();
-    ImmutableListMultimap.Builder<Integer, ByteString> fields = ImmutableListMultimap.builder();
-    CodedInputStream input = bytes.newCodedInput();
-    try {
-      for (int tag = input.readTag(); tag != 0; tag = input.readTag()) {
-        int start = input.getTotalBytesRead();
-        input.skipField(tag);
-        fields.put(tag, bytes.substring(start, input.getTotalBytesRead()));
-      }
-    } catch (IOException e) {
-      throw new IllegalArgumentException("Failed to decode proto message", e);
-    }
-    return fields.build();
+    return ProtoLiteEquality.rawFields(toByteString());
   }
 
   @Override

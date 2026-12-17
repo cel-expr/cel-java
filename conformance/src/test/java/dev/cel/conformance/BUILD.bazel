@@ -192,24 +192,9 @@ _TESTS_TO_SKIP_LITE_BASE = _TESTS_TO_SKIP_PLANNER + [
     "proto2/extensions_has",
     "proto2/extensions_get",
 
-    # TODO: Message equality is not yet supported in CelLiteRuntime.
-    "comparisons/eq_wrapper/eq_proto2,eq_proto3,eq_proto2_missing_fields_neq,eq_proto3_missing_fields_neq,eq_proto_nan_equal,eq_proto_different_types",
+    # TODO: Message equality does not yet unpack google.protobuf.Any in CelLiteRuntime.
     "comparisons/eq_wrapper/eq_proto2_any_unpack_equal,eq_proto2_any_unpack_not_equal,eq_proto2_any_unpack_bytewise_fallback_not_equal,eq_proto2_any_unpack_bytewise_fallback_equal,eq_proto3_any_unpack_equal,eq_proto3_any_unpack_not_equal,eq_proto3_any_unpack_bytewise_fallback_not_equal,eq_proto3_any_unpack_bytewise_fallback_equal",
-    "comparisons/ne_literal/ne_proto2,ne_proto3,ne_proto2_missing_fields_neq,ne_proto3_missing_fields_neq,ne_proto_nan_not_equal,ne_proto_different_types",
     "comparisons/ne_literal/ne_proto2_any_unpack,ne_proto2_any_unpack_bytewise_fallback,ne_proto3_any_unpack,ne_proto3_any_unpack_bytewise_fallback",
-    "proto2/quoted_fields/set_field_with_quoted_name",
-    "proto2/set_null/single_message,single_duration,single_timestamp",
-    "proto3/quoted_fields/set_field",
-    "proto3/set_null/single_message,single_duration,single_timestamp",
-    "wrappers/bool/to_null",
-    "wrappers/bytes/to_null",
-    "wrappers/double/to_null",
-    "wrappers/float/to_null",
-    "wrappers/int32/to_null",
-    "wrappers/int64/to_null",
-    "wrappers/string/to_null",
-    "wrappers/uint32/to_null",
-    "wrappers/uint64/to_null",
 ]
 
 _TESTS_TO_SKIP_LITE = _TESTS_TO_SKIP_LITE_BASE + [

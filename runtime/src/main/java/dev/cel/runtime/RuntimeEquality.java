@@ -172,7 +172,6 @@ public class RuntimeEquality {
   }
 
   boolean protoEquals(MessageLiteOrBuilder x, MessageLiteOrBuilder y) {
-    // TODO: Implement when CelLiteDescriptor is available
     throw unsupportedProtoEquality();
   }
 

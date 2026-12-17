@@ -64,6 +64,7 @@ java_library(
         ":compiled_proto2_select_wrappers",
         ":compiled_proto3_deep_traversal",
         ":compiled_proto3_message_creation",
+        ":compiled_proto3_message_equality",
         ":compiled_proto3_select_map_fields",
         ":compiled_proto3_select_primitives",
         ":compiled_proto3_select_primitives_all_ored",
@@ -260,6 +261,13 @@ compile_cel(
     name = "compiled_proto3_deep_traversal",
     environment = "//testing/environment:proto3_message_variables",
     expression = "proto3.oneof_type.payload.repeated_string",
+    proto_srcs = ["@cel_conformance//proto/cel/expr/conformance/proto3:test_all_types_proto"],
+)
+
+compile_cel(
+    name = "compiled_proto3_message_equality",
+    environment = "//testing/environment:proto3_message_variables",
+    expression = "proto3.oneof_type.payload == proto3.oneof_type.child.payload",
     proto_srcs = ["@cel_conformance//proto/cel/expr/conformance/proto3:test_all_types_proto"],
 )
 

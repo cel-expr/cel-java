@@ -40,20 +40,26 @@ import com.google.testing.junit.testparameterinjector.TestParameters;
 import dev.cel.common.CelAbstractSyntaxTree;
 import dev.cel.common.CelContainer;
 import dev.cel.common.CelFunctionDecl;
+import dev.cel.common.CelOptions;
 import dev.cel.common.CelOverloadDecl;
 import dev.cel.common.internal.ProtoTimeUtils;
 import dev.cel.common.types.ProtoMessageTypeProvider;
 import dev.cel.common.types.SimpleType;
 import dev.cel.common.types.StructTypeReference;
 import dev.cel.common.values.CelByteString;
+import dev.cel.common.values.CombinedCelValueProvider;
 import dev.cel.common.values.NullValue;
 import dev.cel.common.values.ProtoMessageLiteValueProvider;
 import dev.cel.compiler.CelCompiler;
 import dev.cel.compiler.CelCompilerFactory;
+import dev.cel.expr.conformance.proto3.NestedTestAllTypes;
+import dev.cel.expr.conformance.proto3.NestedTestAllTypesCelDescriptor;
 import dev.cel.expr.conformance.proto3.TestAllTypes;
 import dev.cel.expr.conformance.proto3.TestAllTypes.NestedEnum;
 import dev.cel.expr.conformance.proto3.TestAllTypes.NestedMessage;
 import dev.cel.expr.conformance.proto3.TestAllTypesCelDescriptor;
+import dev.cel.extensions.CelExtensions;
+import dev.cel.extensions.CelListsRuntimeLibrary;
 import dev.cel.parser.CelStandardMacro;
 import dev.cel.runtime.standard.EqualsOperator;
 import dev.cel.runtime.standard.TypeFunction;
@@ -72,6 +78,7 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 
@@ -86,7 +93,12 @@ public class CelLiteRuntimeTest {
           .setStandardMacros(CelStandardMacro.STANDARD_MACROS)
           .addVar("msg", StructTypeReference.create(TestAllTypes.getDescriptor().getFullName()))
           .addVar("content", SimpleType.DYN)
-          .addMessageTypes(TestAllTypes.getDescriptor())
+          .addVar("x", SimpleType.DYN)
+          .addVar("y", SimpleType.DYN)
+          .addMessageTypes(
+              TestAllTypes.getDescriptor(),
+              dev.cel.expr.conformance.proto2.TestAllTypes.getDescriptor())
+          .addLibraries(CelExtensions.lists())
           .setContainer(CEL_CONTAINER)
           .build();
 
@@ -96,7 +108,9 @@ public class CelLiteRuntimeTest {
           .setValueProvider(
               ProtoMessageLiteValueProvider.newInstance(
                   dev.cel.expr.conformance.proto2.TestAllTypesCelDescriptor.getDescriptor(),
-                  TestAllTypesCelDescriptor.getDescriptor()))
+                  TestAllTypesCelDescriptor.getDescriptor(),
+                  NestedTestAllTypesCelDescriptor.getDescriptor()))
+          .addLibraries(CelListsRuntimeLibrary.lists())
           .setTypeProvider(
               ProtoMessageTypeProvider.newBuilder()
                   .addFileDescriptors(
@@ -757,6 +771,120 @@ public class CelLiteRuntimeTest {
   }
 
   @Test
+  public void eval_messageEquality_returnsTrue(
+      @TestParameter({
+            "cel.expr.conformance.proto2.TestAllTypes{single_double: -0.0} in"
+                + " [cel.expr.conformance.proto2.TestAllTypes{single_double: 0.0}]",
+            "!(TestAllTypes{single_double: double('NaN')} in"
+                + " [TestAllTypes{single_double: double('NaN')}])",
+            "{'k': cel.expr.conformance.proto2.TestAllTypes{single_double: -0.0}} =="
+                + " {'k': cel.expr.conformance.proto2.TestAllTypes{single_double: 0.0}}",
+            "[cel.expr.conformance.proto2.TestAllTypes{single_double: -0.0},"
+                + " cel.expr.conformance.proto2.TestAllTypes{single_double: 0.0}].distinct().size()"
+                + " == 1",
+            "[TestAllTypes{single_double: double('NaN')},"
+                + " TestAllTypes{single_double: double('NaN')}].distinct().size() == 2",
+            "[TestAllTypes{single_int32: 1}, TestAllTypes{single_int32: 2},"
+                + " TestAllTypes{single_int32: 1}].distinct().size() == 2"
+          })
+          String expression)
+      throws Exception {
+    CelAbstractSyntaxTree ast = CEL_COMPILER.compile(expression).getAst();
+
+    assertThat(CEL_RUNTIME.createProgram(ast).eval()).isEqualTo(true);
+  }
+
+  @Test
+  public void eval_messageEquality_combinedValueProviders_usesProviderOfMessage(
+      @TestParameter({
+            "cel.expr.conformance.proto2.TestAllTypes{single_double: double('NaN')} !="
+                + " cel.expr.conformance.proto2.TestAllTypes{single_double: double('NaN')}",
+            "cel.expr.conformance.proto2.TestAllTypes{single_double: -0.0} =="
+                + " cel.expr.conformance.proto2.TestAllTypes{single_double: 0.0}",
+            "dyn(cel.expr.conformance.proto2.TestAllTypes{}) != dyn(TestAllTypes{})",
+            "dyn(TestAllTypes{}) != dyn(cel.expr.conformance.proto2.TestAllTypes{})",
+            "[cel.expr.conformance.proto2.TestAllTypes{single_double: -0.0},"
+                + " cel.expr.conformance.proto2.TestAllTypes{single_double: 0.0}].distinct().size()"
+                + " == 1"
+          })
+          String expression)
+      throws Exception {
+    CelLiteRuntime runtime =
+        CEL_RUNTIME
+            .toRuntimeBuilder()
+            .setValueProvider(
+                CombinedCelValueProvider.combine(
+                    ProtoMessageLiteValueProvider.newInstance(
+                        TestAllTypesCelDescriptor.getDescriptor()),
+                    CombinedCelValueProvider.combine(
+                        (structType, fields) -> Optional.empty(),
+                        ProtoMessageLiteValueProvider.newInstance(
+                            dev.cel.expr.conformance.proto2.TestAllTypesCelDescriptor
+                                .getDescriptor()))))
+            .build();
+    CelAbstractSyntaxTree ast = CEL_COMPILER.compile(expression).getAst();
+
+    assertThat(runtime.createProgram(ast).eval()).isEqualTo(true);
+  }
+
+  @Test
+  public void eval_messageEquality_withoutValueProvider_throws() throws Exception {
+    CelLiteRuntime runtime =
+        CelLiteRuntimeFactory.newLiteRuntimeBuilder()
+            .setStandardFunctions(EqualsOperator.create())
+            .build();
+    Program program = runtime.createProgram(CEL_COMPILER.compile("x == y").getAst());
+    TestAllTypes nan = TestAllTypes.newBuilder().setSingleDouble(Double.NaN).build();
+    ImmutableMap<String, Object> activation = ImmutableMap.of("x", nan, "y", nan);
+
+    CelEvaluationException e =
+        assertThrows(CelEvaluationException.class, () -> program.eval(activation));
+
+    assertThat(e).hasCauseThat().isInstanceOf(UnsupportedOperationException.class);
+  }
+
+  @Test
+  public void eval_messageEquality_builder_throws(
+      @TestParameter({"x == y", "y == x", "[y].distinct() == [y]"}) String expression)
+      throws Exception {
+    Program program = CEL_RUNTIME.createProgram(CEL_COMPILER.compile(expression).getAst());
+    TestAllTypes message = TestAllTypes.newBuilder().setSingleInt32(1).build();
+    ImmutableMap<String, Object> activation =
+        ImmutableMap.of("x", message, "y", message.toBuilder());
+
+    CelEvaluationException e =
+        assertThrows(CelEvaluationException.class, () -> program.eval(activation));
+
+    assertThat(e).hasCauseThat().isInstanceOf(UnsupportedOperationException.class);
+  }
+
+  @Test
+  public void eval_messageEquality_nestingExceedsLimit_throws(
+      @TestParameter({"x == y", "[x].distinct().size() == 1"}) String expression) throws Exception {
+    Program program = CEL_RUNTIME.createProgram(CEL_COMPILER.compile(expression).getAst());
+    ImmutableMap<String, Object> activation =
+        ImmutableMap.of("x", nestedPastLimit(), "y", nestedPastLimit());
+
+    CelEvaluationException e =
+        assertThrows(CelEvaluationException.class, () -> program.eval(activation));
+
+    assertThat(e).hasCauseThat().hasMessageThat().isEqualTo("Message nesting exceeds 100");
+  }
+
+  @Test
+  public void eval_celStandardEqualityDisabled_distinctSkipsNestingLimit() throws Exception {
+    CelLiteRuntime runtime =
+        CEL_RUNTIME
+            .toRuntimeBuilder()
+            .setOptions(CelOptions.current().disableCelStandardEquality(true).build())
+            .build();
+    Program program =
+        runtime.createProgram(CEL_COMPILER.compile("[x].distinct().size() == 1").getAst());
+
+    assertThat(program.eval(ImmutableMap.of("x", nestedPastLimit()))).isEqualTo(true);
+  }
+
+  @Test
   public void eval_typeFunction_subsettable() throws Exception {
     CelAbstractSyntaxTree ast = CEL_COMPILER.compile("type(1) == int").getAst();
     CelLiteRuntime runtimeWithType =
@@ -772,5 +900,14 @@ public class CelLiteRuntimeTest {
     CelEvaluationException e =
         assertThrows(CelEvaluationException.class, () -> runtimeWithoutType.createProgram(ast));
     assertThat(e).hasMessageThat().contains("No matching overload for function 'type'");
+  }
+
+  private static NestedTestAllTypes nestedPastLimit() {
+    NestedTestAllTypes.Builder nested =
+        NestedTestAllTypes.newBuilder().setPayload(TestAllTypes.getDefaultInstance());
+    for (int i = 0; i < 100; i++) {
+      nested = NestedTestAllTypes.newBuilder().setChild(nested);
+    }
+    return nested.build();
   }
 }
