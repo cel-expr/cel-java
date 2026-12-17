@@ -19,6 +19,7 @@ import static java.util.Arrays.stream;
 
 import com.google.common.annotations.VisibleForTesting;
 import com.google.common.base.Preconditions;
+import com.google.common.collect.ImmutableBiMap;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.ImmutableSet;
@@ -26,6 +27,7 @@ import com.google.common.primitives.Ints;
 import com.google.common.primitives.Primitives;
 import com.google.common.primitives.UnsignedLong;
 import com.google.common.reflect.TypeToken;
+import com.google.errorprone.annotations.CanIgnoreReturnValue;
 import com.google.errorprone.annotations.Immutable;
 import dev.cel.checker.CelCheckerBuilder;
 import dev.cel.common.exceptions.CelAttributeNotFoundException;
@@ -35,6 +37,7 @@ import dev.cel.common.exceptions.CelRuntimeException;
 import dev.cel.common.internal.ReflectionUtil;
 import dev.cel.common.types.CelType;
 import dev.cel.common.types.CelTypeProvider;
+import dev.cel.common.types.EnumType;
 import dev.cel.common.types.ListType;
 import dev.cel.common.types.MapType;
 import dev.cel.common.types.OptionalType;
@@ -61,7 +64,8 @@ import java.lang.reflect.Type;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayDeque;
-import java.util.Arrays;
+import java.util.Collection;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -71,10 +75,11 @@ import java.util.Queue;
 import java.util.Set;
 import java.util.function.BiConsumer;
 import java.util.function.Function;
+import java.util.function.ToIntFunction;
 import org.jspecify.annotations.Nullable;
 
 /**
- * Extension for supporting native Java types (POJOs) in CEL.
+ * Extension for supporting native Java types (POJOs and enums) in CEL.
  *
  * <p>This allows seamless plugin and evaluation of message creations and field selections without
  * involving protobuf.
@@ -87,10 +92,6 @@ public final class CelNativeTypesExtensions implements CelCompilerLibrary, CelRu
   // Set of all standard java.lang.Object method names.
   private static final ImmutableSet<String> OBJECT_METHOD_NAMES =
       stream(Object.class.getDeclaredMethods()).map(Method::getName).collect(toImmutableSet());
-
-  // Set of all standard java.lang.Enum method names.
-  private static final ImmutableSet<String> ENUM_METHOD_NAMES =
-      stream(Enum.class.getDeclaredMethods()).map(Method::getName).collect(toImmutableSet());
 
   private static final ImmutableMap<Class<?>, CelType> JAVA_TO_CEL_TYPE_MAP =
       ImmutableMap.<Class<?>, CelType>builder()
@@ -135,9 +136,40 @@ public final class CelNativeTypesExtensions implements CelCompilerLibrary, CelRu
           .put(Optional.class, Optional.empty())
           .buildOrThrow();
 
-  /** Creates a new instance of {@link CelNativeTypesExtensions} for the given classes. */
-  static CelNativeTypesExtensions nativeTypes(Class<?>... classes) {
-    return new CelNativeTypesExtensions(new NativeTypeRegistry(NativeTypeScanner.scan(classes)));
+  /** Builder for {@link CelNativeTypesExtensions}. */
+  public static final class Builder {
+    private final ImmutableSet.Builder<Class<?>> classes;
+    private final ImmutableMap.Builder<Class<?>, ToIntFunction<Enum<?>>> enumValueExtractors;
+
+    /** Registers Java POJO or enum classes for CEL type discovery and runtime conversion. */
+    @CanIgnoreReturnValue
+    public Builder addTypes(Class<?>... classes) {
+      this.classes.add(classes);
+      return this;
+    }
+
+    /** Registers a Java enum and a function mapping constants to their CEL int values. */
+    @CanIgnoreReturnValue
+    public <E extends Enum<E>> Builder addEnumValueExtractor(
+        Class<E> enumClass, ToIntFunction<E> valueExtractor) {
+      ToIntFunction<E> extractor = Preconditions.checkNotNull(valueExtractor);
+      this.enumValueExtractors.put(
+          enumClass, constant -> extractor.applyAsInt(enumClass.cast(constant)));
+      this.classes.add(enumClass);
+      return this;
+    }
+
+    /** Builds a {@link CelNativeTypesExtensions} instance from the registered types. */
+    public CelNativeTypesExtensions build() {
+      return new CelNativeTypesExtensions(
+          new NativeTypeRegistry(
+              NativeTypeScanner.scan(classes.build(), enumValueExtractors.buildOrThrow())));
+    }
+
+    Builder() {
+      this.classes = ImmutableSet.builder();
+      this.enumValueExtractors = ImmutableMap.builder();
+    }
   }
 
   @VisibleForTesting
@@ -167,40 +199,57 @@ public final class CelNativeTypesExtensions implements CelCompilerLibrary, CelRu
 
     private static final class ScanResult {
       private final ImmutableMap<String, Class<?>> classMap;
-      private final ImmutableMap<String, StructType> typeMap;
+      private final ImmutableMap<String, CelType> typeMap;
       private final ImmutableMap<Class<?>, StructType> classToTypeMap;
       private final ImmutableMap<Class<?>, ImmutableMap<String, PropertyAccessor>> accessorMap;
+      private final ImmutableMap<Class<?>, EnumMapping> enumMap;
 
       ScanResult(
           ImmutableMap<String, Class<?>> classMap,
-          ImmutableMap<String, StructType> typeMap,
+          ImmutableMap<String, CelType> typeMap,
           ImmutableMap<Class<?>, StructType> classToTypeMap,
-          ImmutableMap<Class<?>, ImmutableMap<String, PropertyAccessor>> accessorMap) {
+          ImmutableMap<Class<?>, ImmutableMap<String, PropertyAccessor>> accessorMap,
+          ImmutableMap<Class<?>, EnumMapping> enumMap) {
         this.classMap = classMap;
         this.typeMap = typeMap;
         this.classToTypeMap = classToTypeMap;
         this.accessorMap = accessorMap;
+        this.enumMap = enumMap;
       }
     }
 
-    private static ScanResult scan(Class<?>... classes) {
+    private static ScanResult scan(
+        Collection<Class<?>> classes, Map<Class<?>, ToIntFunction<Enum<?>>> enumValueExtractors) {
       ImmutableMap.Builder<String, Class<?>> classMapBuilder = ImmutableMap.builder();
-      ImmutableMap.Builder<String, StructType> typeMapBuilder = ImmutableMap.builder();
+      ImmutableMap.Builder<String, CelType> typeMapBuilder = ImmutableMap.builder();
       ImmutableMap.Builder<Class<?>, StructType> classToTypeMapBuilder = ImmutableMap.builder();
       ImmutableMap.Builder<Class<?>, ImmutableMap<String, PropertyAccessor>> accessorMapBuilder =
           ImmutableMap.builder();
+      ImmutableMap.Builder<Class<?>, EnumMapping> enumMapBuilder = ImmutableMap.builder();
 
       Set<Class<?>> visited = new HashSet<>();
-      Queue<Class<?>> queue = new ArrayDeque<>(Arrays.asList(classes));
+      Queue<Class<?>> queue = new ArrayDeque<>(classes);
 
       while (!queue.isEmpty()) {
-        Class<?> clazz = queue.poll();
+        Class<?> clazz = normalizeEnumClass(queue.poll());
         if (shouldSkip(clazz, visited)) {
           continue;
         }
         visited.add(clazz);
 
         String typeName = getCelTypeName(clazz);
+        if (clazz.isEnum()) {
+          ToIntFunction<Enum<?>> valueExtractor = enumValueExtractors.get(clazz);
+          Preconditions.checkArgument(
+              valueExtractor != null,
+              "Enum %s requires an explicit value extractor; register one via"
+                  + " CelExtensions.nativeTypesBuilder().addEnumValueExtractor(...).",
+              clazz.getName());
+          EnumType enumType = scanEnum(clazz, typeName, valueExtractor, enumMapBuilder);
+          typeMapBuilder.put(typeName, enumType);
+          continue;
+        }
+
         classMapBuilder.put(typeName, clazz);
 
         ImmutableMap<String, PropertyAccessor> accessors = scanProperties(clazz, queue);
@@ -225,11 +274,55 @@ public final class CelNativeTypesExtensions implements CelCompilerLibrary, CelRu
               classMap,
               typeMapBuilder.buildOrThrow(),
               classToTypeMapBuilder.buildOrThrow(),
-              accessorMap);
+              accessorMap,
+              enumMapBuilder.buildOrThrow());
 
       validateRegisteredClasses(result.classToTypeMap, result.classMap, result.accessorMap);
 
       return result;
+    }
+
+    private static Class<?> normalizeEnumClass(Class<?> clazz) {
+      Class<?> superclass = clazz.getSuperclass();
+      return superclass != null && superclass.isEnum() ? superclass : clazz;
+    }
+
+    private static EnumType scanEnum(
+        Class<?> enumClass,
+        String typeName,
+        ToIntFunction<Enum<?>> valueExtractor,
+        ImmutableMap.Builder<Class<?>, EnumMapping> enumMapBuilder) {
+      ImmutableMap.Builder<String, Integer> nameToNumberBuilder = ImmutableMap.builder();
+      Map<Long, Enum<?>> numberToConstant = new HashMap<>();
+      long defaultValue = 0L;
+      Object[] constants = Preconditions.checkNotNull(enumClass.getEnumConstants());
+      for (int i = 0; i < constants.length; i++) {
+        Enum<?> constant = (Enum<?>) constants[i];
+        int number;
+        try {
+          number = valueExtractor.applyAsInt(constant);
+        } catch (RuntimeException e) {
+          throw new IllegalArgumentException(
+              String.format(
+                  "Failed to extract enum value for %s.%s", enumClass.getName(), constant.name()),
+              e);
+        }
+        long longNumber = number;
+        Enum<?> existing = numberToConstant.putIfAbsent(longNumber, constant);
+        if (existing != null) {
+          throw new IllegalArgumentException(
+              String.format(
+                  "Duplicate enum value %d for %s: %s and %s",
+                  number, enumClass.getName(), existing.name(), constant.name()));
+        }
+        if (i == 0) {
+          defaultValue = longNumber;
+        }
+        nameToNumberBuilder.put(constant.name(), number);
+      }
+      enumMapBuilder.put(
+          enumClass, new EnumMapping(ImmutableBiMap.copyOf(numberToConstant), defaultValue));
+      return EnumType.create(typeName, nameToNumberBuilder.buildOrThrow());
     }
 
     private static void validateRegisteredClasses(
@@ -249,8 +342,8 @@ public final class CelNativeTypesExtensions implements CelCompilerLibrary, CelRu
     }
 
     private static boolean shouldSkip(Class<?> clazz, Set<Class<?>> visited) {
-      return clazz == null
-          || visited.contains(clazz)
+      return visited.contains(clazz)
+          || clazz == Enum.class
           || clazz.isInterface()
           || clazz.isPrimitive()
           || Primitives.isWrapperType(clazz)
@@ -296,6 +389,10 @@ public final class CelNativeTypesExtensions implements CelCompilerLibrary, CelRu
       CelType celType = JAVA_TO_CEL_TYPE_MAP.get(type);
       if (celType != null) {
         return celType;
+      }
+
+      if (type.isEnum()) {
+        return SimpleType.INT;
       }
 
       if (type.isArray()) {
@@ -622,10 +719,6 @@ public final class CelNativeTypesExtensions implements CelCompilerLibrary, CelRu
       if (OBJECT_METHOD_NAMES.contains(name)) {
         return false;
       }
-      if (Enum.class.isAssignableFrom(method.getDeclaringClass())
-          && ENUM_METHOD_NAMES.contains(name)) {
-        return false;
-      }
       if (name.startsWith("get")) {
         return name.length() > 3;
       }
@@ -670,6 +763,20 @@ public final class CelNativeTypesExtensions implements CelCompilerLibrary, CelRu
     }
   }
 
+  @Immutable
+  private static final class EnumMapping {
+    // Enum<?> is not provably immutable; constants are only used as opaque keys/values.
+    @SuppressWarnings("Immutable")
+    private final ImmutableBiMap<Long, Enum<?>> numberToConstant;
+
+    private final Long defaultValue;
+
+    private EnumMapping(ImmutableBiMap<Long, Enum<?>> numberToConstant, Long defaultValue) {
+      this.numberToConstant = numberToConstant;
+      this.defaultValue = defaultValue;
+    }
+  }
+
   /**
    * NativeTypeRegistry holds the state produced by NativeTypeScanner and acts as a CelValueProvider
    * and CelTypeProvider for the CEL runtime.
@@ -679,9 +786,10 @@ public final class CelNativeTypesExtensions implements CelCompilerLibrary, CelRu
   static final class NativeTypeRegistry implements CelValueProvider, CelTypeProvider {
 
     private final ImmutableMap<String, Class<?>> classMap;
-    private final ImmutableMap<String, StructType> typeMap;
+    private final ImmutableMap<String, CelType> typeMap;
     private final ImmutableMap<Class<?>, StructType> classToTypeMap;
     private final ImmutableMap<Class<?>, ImmutableMap<String, PropertyAccessor>> accessorMap;
+    private final ImmutableMap<Class<?>, EnumMapping> enumMap;
     private final NativeValueConverter converter;
 
     private NativeTypeRegistry(NativeTypeScanner.ScanResult scanResult) {
@@ -689,6 +797,7 @@ public final class CelNativeTypesExtensions implements CelCompilerLibrary, CelRu
       this.typeMap = scanResult.typeMap;
       this.classToTypeMap = scanResult.classToTypeMap;
       this.accessorMap = scanResult.accessorMap;
+      this.enumMap = scanResult.enumMap;
       this.converter = new NativeValueConverter(this);
     }
 
@@ -726,8 +835,8 @@ public final class CelNativeTypesExtensions implements CelCompilerLibrary, CelRu
           accessor.setValue(instance, value);
         }
 
-        StructType structType = typeMap.get(typeName);
-        return Optional.of(new PojoStructValue(instance, accessors, structType));
+        StructType structType = classToTypeMap.get(clazz);
+        return Optional.of(new PojoStructValue(instance, accessors, structType, enumMap));
       } catch (NoSuchMethodException e) {
         throw new IllegalStateException(
             "Failed to create instance of "
@@ -774,14 +883,19 @@ public final class CelNativeTypesExtensions implements CelCompilerLibrary, CelRu
       return getter.apply(instance);
     }
 
-    Object getDefaultValue() {
-      return getDefaultValue(targetType);
+    Object getDefaultValue(ImmutableMap<Class<?>, EnumMapping> enumMap) {
+      return getDefaultValue(targetType, enumMap);
     }
 
-    private static Object getDefaultValue(Class<?> targetType) {
+    private static Object getDefaultValue(
+        Class<?> targetType, ImmutableMap<Class<?>, EnumMapping> enumMap) {
       Object defaultValue = JAVA_TO_DEFAULT_VALUE_MAP.get(targetType);
       if (defaultValue != null) {
         return defaultValue;
+      }
+      EnumMapping enumMapping = enumMap.get(targetType);
+      if (enumMapping != null) {
+        return enumMapping.defaultValue;
       }
       if (List.class.isAssignableFrom(targetType)) {
         return ImmutableList.of();
@@ -832,11 +946,20 @@ public final class CelNativeTypesExtensions implements CelCompilerLibrary, CelRu
         return super.toRuntimeValue(value);
       }
 
+      if (value instanceof Enum) {
+        Enum<?> enumVal = (Enum<?>) value;
+        EnumMapping enumMapping = registry.enumMap.get(enumVal.getDeclaringClass());
+        if (enumMapping != null) {
+          return enumMapping.numberToConstant.inverse().get(enumVal);
+        }
+      }
+
       Class<?> clazz = value.getClass();
       ImmutableMap<String, PropertyAccessor> accessors = registry.accessorMap.get(clazz);
 
       if (accessors != null) {
-        return new PojoStructValue(value, accessors, registry.classToTypeMap.get(clazz));
+        return new PojoStructValue(
+            value, accessors, registry.classToTypeMap.get(clazz), registry.enumMap);
       }
 
       if (clazz.isArray() && clazz != byte[].class) {
@@ -849,6 +972,9 @@ public final class CelNativeTypesExtensions implements CelCompilerLibrary, CelRu
     Object toNative(Object value, Class<?> targetType, Type genericType) {
       if (value instanceof CelValue && !StructValue.class.isAssignableFrom(targetType)) {
         value = super.maybeUnwrap(value);
+      }
+      if (targetType.isEnum()) {
+        return convertEnumToNative(value, targetType);
       }
       if (targetType == Optional.class && value instanceof Optional) {
         Type elementType =
@@ -1033,20 +1159,41 @@ public final class CelNativeTypesExtensions implements CelCompilerLibrary, CelRu
       return builder.build();
     }
 
+    private Enum<?> convertEnumToNative(Object value, Class<?> targetType) {
+      if (!(value instanceof Long)) {
+        throw new CelInvalidArgumentException(
+            String.format(
+                "Expected int value for enum %s, got: %s",
+                targetType.getName(), value.getClass().getName()));
+      }
+      Long enumValue = (Long) value;
+      int enumNumber = checkedIntCast(enumValue);
+      Enum<?> constant = registry.enumMap.get(targetType).numberToConstant.get(enumValue);
+      if (constant == null) {
+        throw new CelInvalidArgumentException(
+            String.format("Unknown enum value %d for %s", enumNumber, targetType.getName()));
+      }
+      return constant;
+    }
+
     private Object downcastPrimitives(Object value, Class<?> targetType) {
       Class<?> wrappedTargetType = Primitives.wrap(targetType);
       if (wrappedTargetType == Integer.class && value instanceof Long) {
-        try {
-          return Ints.checkedCast((Long) value);
-        } catch (IllegalArgumentException e) {
-          throw new CelNumericOverflowException(e);
-        }
+        return checkedIntCast((Long) value);
       }
       if (wrappedTargetType == Float.class && value instanceof Double) {
         return ((Double) value).floatValue();
       }
 
       return value;
+    }
+
+    private static int checkedIntCast(long value) {
+      try {
+        return Ints.checkedCast(value);
+      } catch (IllegalArgumentException e) {
+        throw new CelNumericOverflowException(e);
+      }
     }
   }
 
@@ -1056,12 +1203,17 @@ public final class CelNativeTypesExtensions implements CelCompilerLibrary, CelRu
     private final Object instance;
     private final ImmutableMap<String, PropertyAccessor> accessors;
     private final StructType celType;
+    private final ImmutableMap<Class<?>, EnumMapping> enumMap;
 
     private PojoStructValue(
-        Object instance, ImmutableMap<String, PropertyAccessor> accessors, StructType celType) {
+        Object instance,
+        ImmutableMap<String, PropertyAccessor> accessors,
+        StructType celType,
+        ImmutableMap<Class<?>, EnumMapping> enumMap) {
       this.instance = instance;
       this.accessors = accessors;
       this.celType = celType;
+      this.enumMap = enumMap;
     }
 
     @Override
@@ -1088,7 +1240,7 @@ public final class CelNativeTypesExtensions implements CelCompilerLibrary, CelRu
       if (accessor != null) {
         Object value = accessor.getValue(instance);
         if (value == null) {
-          return accessor.getDefaultValue();
+          return accessor.getDefaultValue(enumMap);
         }
         return value;
       }

@@ -26,10 +26,12 @@ import com.google.testing.junit.testparameterinjector.TestParameter;
 import com.google.testing.junit.testparameterinjector.TestParameterInjector;
 import com.google.testing.junit.testparameterinjector.TestParameters;
 import dev.cel.bundle.Cel;
+import dev.cel.bundle.CelBuilder;
 import dev.cel.bundle.CelFactory;
 import dev.cel.common.CelAbstractSyntaxTree;
 import dev.cel.common.CelContainer;
 import dev.cel.common.CelErrorCode;
+import dev.cel.common.CelException;
 import dev.cel.common.CelValidationException;
 import dev.cel.common.exceptions.CelAttributeNotFoundException;
 import dev.cel.common.exceptions.CelInvalidArgumentException;
@@ -71,49 +73,70 @@ public final class CelNativeTypesExtensionsTest {
   @TestParameter boolean isParseOnly;
 
   private static final CelNativeTypesExtensions NATIVE_TYPE_EXTENSIONS =
-      CelExtensions.nativeTypes(
-          TestAllTypesPublicFieldsPojo.class,
-          TestPrivateConstructorPojo.class,
-          ComprehensiveTestAllTypes.class,
-          TestGetterSetterPojo.class,
-          TestMissingNoArgConstructorPojo.class,
-          TestPrivateFieldPojo.class,
-          TestDeepConversionPojo.class,
-          TestPrecedencePojo.class,
-          TestPrefixLessGetterPojo.class,
-          TestChildPojo.class,
-          TestPackagePrivatePojo.class,
-          TestPackagePrivateWithGetterPojo.class,
-          TestWildcardPojo.class,
-          ComprehensiveTestNestedType.class,
-          TestNestedSliceType.class,
-          TestMapVal.class,
-          TestCustomCollectionPojo.class,
-          TestNestedGenericsPojo.class,
-          TestNestedSimplePojo.class,
-          TestGetterFieldTypeMismatchPojo.class,
-          TestAbstractPojo.class,
-          TestURLPojo.class,
-          PojoWithEnum.class,
-          TestArrayPojo.class,
-          OuterWithPackagePrivateNestedPojo.class,
-          TestOptionalFieldsPojo.class);
+      CelExtensions.nativeTypesBuilder()
+          .addTypes(
+              TestAllTypesPublicFieldsPojo.class,
+              TestPrivateConstructorPojo.class,
+              ComprehensiveTestAllTypes.class,
+              TestGetterSetterPojo.class,
+              TestMissingNoArgConstructorPojo.class,
+              TestPrivateFieldPojo.class,
+              TestDeepConversionPojo.class,
+              TestPrecedencePojo.class,
+              TestPrefixLessGetterPojo.class,
+              TestChildPojo.class,
+              TestPackagePrivatePojo.class,
+              TestPackagePrivateWithGetterPojo.class,
+              TestWildcardPojo.class,
+              ComprehensiveTestNestedType.class,
+              TestNestedSliceType.class,
+              TestMapVal.class,
+              TestCustomCollectionPojo.class,
+              TestNestedGenericsPojo.class,
+              TestNestedSimplePojo.class,
+              TestGetterFieldTypeMismatchPojo.class,
+              TestAbstractPojo.class,
+              TestURLPojo.class,
+              PojoWithEnum.class,
+              PojoWithOperationEnum.class,
+              TestArrayPojo.class,
+              OuterWithPackagePrivateNestedPojo.class,
+              TestOptionalFieldsPojo.class)
+          .addEnumValueExtractor(TestEnum.class, Enum::ordinal)
+          .addEnumValueExtractor(EmptyEnum.class, Enum::ordinal)
+          .addEnumValueExtractor(OperationEnum.class, OperationEnum::code)
+          .build();
 
   private static final Cel CEL =
-      CelFactory.plannerCelBuilder()
-          .setContainer(CelContainer.ofName("dev.cel.extensions.CelNativeTypesExtensionsTest"))
-          .addCompilerLibraries(NATIVE_TYPE_EXTENSIONS, CelExtensions.optional())
-          .addRuntimeLibraries(NATIVE_TYPE_EXTENSIONS, CelExtensions.optional())
+      newCelBuilder(NATIVE_TYPE_EXTENSIONS)
+          .addCompilerLibraries(CelExtensions.optional())
+          .addRuntimeLibraries(CelExtensions.optional())
           .setStandardMacros(CelStandardMacro.STANDARD_MACROS)
+          .addVar("pojo", StructTypeReference.create(PojoWithEnum.class.getCanonicalName()))
+          .addVar("enumVar", SimpleType.INT)
+          .addVar(
+              "dynPojo",
+              StructTypeReference.create(TestAllTypesPublicFieldsPojo.class.getCanonicalName()))
           .build();
+
+  private static CelBuilder newCelBuilder(CelNativeTypesExtensions extensions) {
+    return CelFactory.plannerCelBuilder()
+        .setContainer(CelContainer.ofName("dev.cel.extensions.CelNativeTypesExtensionsTest"))
+        .addCompilerLibraries(extensions)
+        .addRuntimeLibraries(extensions);
+  }
 
   private Object eval(String expr) throws Exception {
     return eval(expr, ImmutableMap.of());
   }
 
   private Object eval(String expr, Map<String, ?> variables) throws Exception {
-    CelAbstractSyntaxTree ast = isParseOnly ? CEL.parse(expr).getAst() : CEL.compile(expr).getAst();
-    return CEL.createProgram(ast).eval(variables);
+    return evalWith(CEL, expr, variables);
+  }
+
+  private Object evalWith(Cel cel, String expr, Map<String, ?> variables) throws Exception {
+    CelAbstractSyntaxTree ast = isParseOnly ? cel.parse(expr).getAst() : cel.compile(expr).getAst();
+    return cel.createProgram(ast).eval(variables);
   }
 
   @Test
@@ -184,14 +207,10 @@ public final class CelNativeTypesExtensionsTest {
     map.put("key", nested);
     pojo.mapVal = map;
 
-    CelNativeTypesExtensions extensions =
-        CelNativeTypesExtensions.nativeTypes(PojoWithCustomMap.class);
+    CelNativeTypesExtensions extensions = CelExtensions.nativeTypes(PojoWithCustomMap.class);
     Cel cel =
-        CelFactory.plannerCelBuilder()
-            .setContainer(CelContainer.ofName("dev.cel.extensions.CelNativeTypesExtensionsTest"))
+        newCelBuilder(extensions)
             .addVar("pojo", StructTypeReference.create(PojoWithCustomMap.class.getCanonicalName()))
-            .addCompilerLibraries(extensions)
-            .addRuntimeLibraries(extensions)
             .build();
 
     CelAbstractSyntaxTree ast = cel.compile("pojo.mapVal['key'].value == 'hello'").getAst();
@@ -1117,12 +1136,246 @@ public final class CelNativeTypesExtensionsTest {
     "{expr: 'TestArrayPojo{ints: [-2147483649]}'}",
     "{expr: \"TestAllTypesPublicFieldsPojo{mapIntVal: {'a': 2147483648}}\"}",
     "{expr: 'TestOptionalFieldsPojo{optionalInt: optional.of(2147483648)}'}",
+    "{expr: 'PojoWithEnum{enumVal: 2147483648}'}",
+    "{expr: 'PojoWithEnum{enumVal: -2147483649}'}",
   })
   public void nativeTypes_int32Overflow_throws(String expr) {
     CelEvaluationException e = assertThrows(CelEvaluationException.class, () -> eval(expr));
 
     assertThat(e.getErrorCode()).isEqualTo(CelErrorCode.NUMERIC_OVERFLOW);
     assertThat(e).hasCauseThat().isInstanceOf(CelNumericOverflowException.class);
+  }
+
+  @Test
+  @TestParameters({
+    "{expr: 'TestEnum.FOO == 0', expected: true}",
+    "{expr: 'TestEnum.BAR == 1', expected: true}",
+    "{expr: 'type(TestEnum.BAR) == int', expected: true}",
+    "{expr: 'PojoWithEnum{}.enumVal == TestEnum.FOO', expected: true}",
+    "{expr: 'has(PojoWithEnum{}.enumVal)', expected: true}",
+    "{expr: 'type(PojoWithEnum{}.enumVal) == int', expected: true}",
+    "{expr: 'PojoWithEnum{}.nullableEnum == 0', expected: true}",
+    "{expr: 'PojoWithEnum{}.emptyEnum == 0', expected: true}",
+    "{expr: 'has(PojoWithEnum{}.nullableEnum)', expected: false}",
+    "{expr: 'PojoWithEnum{}.?nullableEnum.hasValue()', expected: false}",
+    "{expr: 'has(PojoWithEnum{nullableEnum: TestEnum.FOO}.nullableEnum)', expected: true}",
+    "{expr: 'PojoWithEnum{nullableEnum: TestEnum.FOO}.?nullableEnum == optional.of(0)',"
+        + " expected: true}",
+    "{expr: 'PojoWithEnum{enumVal: TestEnum.BAR}.enumVal == 1', expected: true}",
+    "{expr: 'PojoWithEnum{enumList: [TestEnum.FOO, TestEnum.BAR]}.enumList == [0, 1]',"
+        + " expected: true}",
+    "{expr: 'PojoWithEnum{enumArray: [TestEnum.BAR, TestEnum.FOO]}.enumArray == [1, 0]',"
+        + " expected: true}",
+    "{expr: \"PojoWithEnum{stringToEnumMap: {'k': TestEnum.BAR}}.stringToEnumMap['k'] == 1\","
+        + " expected: true}",
+    "{expr: \"PojoWithEnum{enumToStringMap: {TestEnum.BAR: 'v'}}"
+        + ".enumToStringMap[TestEnum.BAR] == 'v'\", expected: true}",
+    "{expr: 'PojoWithEnum{optionalEnum: optional.of(TestEnum.BAR)}"
+        + ".optionalEnum.orValue(TestEnum.FOO) == 1', expected: true}",
+    "{expr: 'PojoWithEnum{optionalEnum: optional.none()}.optionalEnum.hasValue()',"
+        + " expected: false}",
+    "{expr: 'PojoWithOperationEnum{}.op == OperationEnum.ADD', expected: true}",
+    "{expr: 'PojoWithOperationEnum{op: PojoWithOperationEnum{}.op}.op == OperationEnum.ADD',"
+        + " expected: true}",
+    "{expr: 'PojoWithOperationEnum{op: OperationEnum.ADD}.op == 100', expected: true}",
+    "{expr: 'PojoWithOperationEnum{op: -5}.op == OperationEnum.SUB', expected: true}",
+  })
+  public void nativeTypes_enum_eval(String expr, boolean expected) throws Exception {
+    assertThat(eval(expr)).isEqualTo(expected);
+  }
+
+  @Test
+  public void nativeTypes_enum_optionalField_checkedResultTypeIsInt() throws Exception {
+    CelAbstractSyntaxTree ast =
+        CEL.compile("PojoWithEnum{optionalEnum: optional.of(TestEnum.BAR)}.optionalEnum.value()")
+            .getAst();
+
+    assertThat(ast.getResultType()).isEqualTo(SimpleType.INT);
+  }
+
+  @Test
+  public void nativeTypes_enum_constructionPopulatesNativeFields() throws Exception {
+    String expr =
+        "PojoWithEnum{"
+            + "  enumVal: TestEnum.BAR,"
+            + "  enumList: [TestEnum.BAR],"
+            + "  enumArray: [TestEnum.FOO],"
+            + "  stringToEnumMap: {'a': TestEnum.BAR},"
+            + "  enumToStringMap: {TestEnum.FOO: 'x'},"
+            + "  optionalEnum: optional.of(TestEnum.BAR)"
+            + "}";
+
+    PojoWithEnum result = (PojoWithEnum) eval(expr);
+
+    assertThat(result.getEnumVal()).isEqualTo(TestEnum.BAR);
+    assertThat(result.enumList).containsExactly(TestEnum.BAR);
+    assertThat(result.enumArray).asList().containsExactly(TestEnum.FOO);
+    assertThat(result.stringToEnumMap).containsExactly("a", TestEnum.BAR);
+    assertThat(result.enumToStringMap).containsExactly(TestEnum.FOO, "x");
+    assertThat(result.optionalEnum).hasValue(TestEnum.BAR);
+  }
+
+  @Test
+  @TestParameters({
+    "{expr: 'pojo.enumVal == TestEnum.BAR'}",
+    "{expr: 'pojo.nullableEnum == TestEnum.FOO'}",
+    "{expr: '!has(pojo.nullableEnum)'}",
+    "{expr: 'pojo.emptyEnum == 0'}",
+    "{expr: 'pojo.nestedOp.op == OperationEnum.ADD'}",
+    "{expr: 'pojo.enumList[0] == TestEnum.BAR'}",
+    "{expr: 'pojo.enumList.exists(e, e == TestEnum.BAR)'}",
+    "{expr: 'pojo.enumArray[0] == TestEnum.BAR'}",
+    "{expr: 'TestEnum.BAR in pojo.enumToStringMap'}",
+    "{expr: \"pojo.enumToStringMap[TestEnum.BAR] == 'bar'\"}",
+    "{expr: 'enumVar == TestEnum.BAR'}",
+  })
+  public void nativeTypes_enum_variableSelection(String expr) throws Exception {
+    PojoWithEnum pojo = new PojoWithEnum();
+    pojo.setEnumVal(TestEnum.BAR);
+    pojo.nestedOp = new PojoWithOperationEnum();
+    pojo.enumList = ImmutableList.of(TestEnum.BAR);
+    pojo.enumArray = new TestEnum[] {TestEnum.BAR};
+    pojo.enumToStringMap = ImmutableMap.of(TestEnum.BAR, "bar");
+
+    Object result = eval(expr, ImmutableMap.of("pojo", pojo, "enumVar", TestEnum.BAR));
+
+    assertThat(result).isEqualTo(true);
+  }
+
+  @Test
+  public void nativeTypes_enum_unregisteredInDynField_passesThroughUnchanged() throws Exception {
+    TestAllTypesPublicFieldsPojo pojo = new TestAllTypesPublicFieldsPojo();
+    pojo.dynVal = UnregisteredEnum.VALUE;
+
+    Object result = eval("dynPojo.dynVal", ImmutableMap.of("dynPojo", pojo));
+
+    assertThat(result).isEqualTo(UnregisteredEnum.VALUE);
+  }
+
+  @Test
+  @TestParameters({
+    "{expr: 'PojoWithEnum{enumVal: 99}', expectedMessage: 'Unknown enum value 99'}",
+    "{expr: 'PojoWithEnum{enumList: [99]}', expectedMessage: 'Unknown enum value 99'}",
+    "{expr: \"PojoWithEnum{enumToStringMap: {99: 'v'}}\","
+        + " expectedMessage: 'Unknown enum value 99'}",
+    "{expr: \"PojoWithEnum{stringToEnumMap: {'k': 99}}\","
+        + " expectedMessage: 'Unknown enum value 99'}",
+    "{expr: 'PojoWithEnum{optionalEnum: optional.of(99)}',"
+        + " expectedMessage: 'Unknown enum value 99'}",
+    "{expr: 'PojoWithEnum{emptyEnum: PojoWithEnum{}.emptyEnum}',"
+        + " expectedMessage: 'Unknown enum value 0'}",
+    "{expr: 'PojoWithOperationEnum{op: 0}', expectedMessage: 'Unknown enum value 0'}",
+    "{expr: \"PojoWithEnum{enumVal: dyn('BAR')}\","
+        + " expectedMessage: 'Expected int value for enum'}",
+    "{expr: 'PojoWithEnum{enumVal: dyn(null)}',"
+        + " expectedMessage: 'Expected int value for enum'}",
+  })
+  public void nativeTypes_enum_invalidValue_throws(String expr, String expectedMessage) {
+    CelEvaluationException e = assertThrows(CelEvaluationException.class, () -> eval(expr));
+
+    assertThat(e.getErrorCode()).isEqualTo(CelErrorCode.INVALID_ARGUMENT);
+    assertThat(e).hasCauseThat().isInstanceOf(CelInvalidArgumentException.class);
+    assertThat(e).hasMessageThat().contains(expectedMessage);
+  }
+
+  @Test
+  @TestParameters({
+    "{expr: 'OperationEnum.ADD == 100'}",
+    "{expr: 'OperationEnum.SUB == -5'}",
+    "{expr: 'op == OperationEnum.SUB'}",
+  })
+  public void nativeTypes_enum_anonymousConstantSubclass_normalized(String expr) throws Exception {
+    @SuppressWarnings("GetClassOnEnum")
+    Class<?> constantSubclass = OperationEnum.ADD.getClass();
+    CelNativeTypesExtensions extensions =
+        CelExtensions.nativeTypesBuilder()
+            .addTypes(constantSubclass)
+            .addEnumValueExtractor(OperationEnum.class, OperationEnum::code)
+            .build();
+    Cel cel = newCelBuilder(extensions).addVar("op", SimpleType.INT).build();
+
+    Object result = evalWith(cel, expr, ImmutableMap.of("op", OperationEnum.SUB));
+
+    assertThat(result).isEqualTo(true);
+  }
+
+  @Test
+  public void nativeTypes_enum_duplicateCustomValues_throwsOnBuild() {
+    CelNativeTypesExtensions.Builder builder =
+        CelExtensions.nativeTypesBuilder().addEnumValueExtractor(TestEnum.class, unused -> 1);
+
+    IllegalArgumentException e = assertThrows(IllegalArgumentException.class, builder::build);
+
+    assertThat(e)
+        .hasMessageThat()
+        .contains("Duplicate enum value 1 for " + TestEnum.class.getName() + ": FOO and BAR");
+  }
+
+  @Test
+  public void nativeTypes_enum_duplicateExtractor_throws() {
+    CelNativeTypesExtensions.Builder builder =
+        CelExtensions.nativeTypesBuilder()
+            .addEnumValueExtractor(TestEnum.class, Enum::ordinal)
+            .addEnumValueExtractor(TestEnum.class, unused -> 1);
+
+    IllegalArgumentException e = assertThrows(IllegalArgumentException.class, builder::build);
+
+    assertThat(e).hasMessageThat().contains("Multiple entries with same key");
+  }
+
+  @Test
+  public void nativeTypes_enum_rawEnumProperty_throws() {
+    IllegalArgumentException e =
+        assertThrows(
+            IllegalArgumentException.class, () -> CelExtensions.nativeTypes(TestRawEnumPojo.class));
+
+    assertThat(e).hasMessageThat().contains("Unsupported type for property 'value'");
+    assertThat(e).hasCauseThat().hasMessageThat().contains("java.lang.Enum");
+  }
+
+  @Test
+  public void nativeTypes_enum_withoutExtractor_throws(
+      @TestParameter UnconfiguredEnumCase testCase) {
+    IllegalArgumentException e =
+        assertThrows(
+            IllegalArgumentException.class, () -> CelExtensions.nativeTypes(testCase.inputClass));
+
+    assertThat(e)
+        .hasMessageThat()
+        .contains(
+            "Enum "
+                + testCase.expectedEnumClass.getName()
+                + " requires an explicit value extractor");
+  }
+
+  @Test
+  public void nativeTypes_enum_extractorThrows_wrapsWithContext() {
+    CelNativeTypesExtensions.Builder builder =
+        CelExtensions.nativeTypesBuilder()
+            .addEnumValueExtractor(
+                TestAllTypes.NestedEnum.class, TestAllTypes.NestedEnum::getNumber);
+
+    IllegalArgumentException e = assertThrows(IllegalArgumentException.class, builder::build);
+
+    assertThat(e)
+        .hasMessageThat()
+        .isEqualTo(
+            "Failed to extract enum value for "
+                + TestAllTypes.NestedEnum.class.getName()
+                + ".UNRECOGNIZED");
+    assertThat(e)
+        .hasCauseThat()
+        .hasMessageThat()
+        .contains("Can't get the number of an unknown enum value");
+  }
+
+  @Test
+  public void nativeTypes_enum_structConstruction_throws() {
+    CelException e = assertThrows(CelException.class, () -> eval("TestEnum{}"));
+
+    assertThat(e)
+        .hasMessageThat()
+        .contains(isParseOnly ? "Expected struct type" : "is not a message type");
   }
 
   public static class TestAllTypesPublicFieldsPojo {
@@ -1576,6 +1829,14 @@ public final class CelNativeTypesExtensionsTest {
 
   public static class PojoWithEnum {
     private TestEnum enumVal = TestEnum.FOO;
+    public TestEnum nullableEnum;
+    public EmptyEnum emptyEnum;
+    public PojoWithOperationEnum nestedOp;
+    public List<TestEnum> enumList;
+    public TestEnum[] enumArray;
+    public Map<String, TestEnum> stringToEnumMap;
+    public Map<TestEnum, String> enumToStringMap;
+    public Optional<TestEnum> optionalEnum;
 
     public TestEnum getEnumVal() {
       return enumVal;
@@ -1584,6 +1845,59 @@ public final class CelNativeTypesExtensionsTest {
     public void setEnumVal(TestEnum val) {
       this.enumVal = val;
     }
+  }
+
+  private enum EmptyEnum {}
+
+  private enum OperationEnum {
+    ADD {
+      @Override
+      int code() {
+        return 100;
+      }
+    },
+    SUB {
+      @Override
+      int code() {
+        return -5;
+      }
+    };
+
+    abstract int code();
+  }
+
+  static final class PojoWithOperationEnum {
+    public OperationEnum op;
+  }
+
+  private enum UnregisteredEnum {
+    VALUE
+  }
+
+  static final class TestRawEnumPojo {
+    public Enum<?> value;
+  }
+
+  private enum UnconfiguredEnumCase {
+    DIRECT_ENUM(TestEnum.class, TestEnum.class),
+    POJO_FIELD_ENUM(PojoWithOperationEnum.class, OperationEnum.class),
+    POJO_CONTAINER_ENUM(PojoWithEnumContainers.class, TestEnum.class),
+    PROTO_ENUM(TestAllTypes.NestedEnum.class, TestAllTypes.NestedEnum.class);
+
+    private final Class<?> inputClass;
+    private final Class<?> expectedEnumClass;
+
+    UnconfiguredEnumCase(Class<?> inputClass, Class<?> expectedEnumClass) {
+      this.inputClass = inputClass;
+      this.expectedEnumClass = expectedEnumClass;
+    }
+  }
+
+  static final class PojoWithEnumContainers {
+    public List<TestEnum> list;
+    public Map<String, TestEnum> map;
+    public Optional<TestEnum> optional;
+    public TestEnum[] array;
   }
 
   public static final class OuterWithPackagePrivateNestedPojo {
@@ -1638,10 +1952,5 @@ public final class CelNativeTypesExtensionsTest {
     public Optional<Integer> optionalInt;
     public Optional<Optional<Integer>> optionalNestedInt;
     public Optional<Integer> optionalEmpty;
-  }
-
-  @Test
-  public void nativeTypes_enumSafelyIgnored() throws Exception {
-    assertThat(eval("PojoWithEnum{}.enumVal")).isNotNull();
   }
 }
