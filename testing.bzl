@@ -52,7 +52,7 @@ def junit4_test_suites(
         sizes,
         deps,
         src_dir,  # @unused.
-        shard_count = None,  # @unused.
+        shard_count = None,
         srcs = None):
     """
     Generates tests for test file in srcs ending in "Test.java"
@@ -62,7 +62,7 @@ def junit4_test_suites(
       sizes: not used, exists only so that the opensource CEL mirror exactly the internal one
       deps: list of runtime dependencies required to run the test
       src_dir: not used, exists only so that the opensource CEL mirror exactly the internal one
-      shard_count: not used, exists only so that the opensource CEL mirror exactly the internal one
+      shard_count: optional number of parallel shards to run the generated test suite with
       srcs: list of test source files, uses 'glob(["**/*Test.java"])' if not specified
     """
 
@@ -97,5 +97,6 @@ def junit4_test_suites(
         test_class = (package_name + "/" + suite_name).replace("/", "."),
         srcs = [":" + suite_name],
         deps = deps,
+        shard_count = shard_count,
         tags = sizes,
     )

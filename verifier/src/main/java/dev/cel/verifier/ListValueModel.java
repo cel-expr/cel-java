@@ -59,13 +59,16 @@ final class ListValueModel implements ValueModel {
     IntExpr length = ctx.mkLength(seq0);
 
     List<BoolExpr> equalities = new ArrayList<>();
-    equalities.add(ctx.mkEq(length, ctx.mkLength(seq1)));
+    BoolExpr sameLength = ctx.mkEq(length, ctx.mkLength(seq1));
+    equalities.add(sameLength);
     int size =
         isLiteral
             ? (isLiteralA ? a : b).celExpr().get().list().elements().size()
             : context.comprehensionUnrollLimit();
     if (!isLiteral) {
       equalities.add(equality.approximatePastUnrollLimit(length, a.z3Expr(), b.z3Expr(), taints));
+    } else {
+      taints.add(equality.truncatedFieldRuleTaint(a, b, size));
     }
     for (int i = 0; i < size; i++) {
       TranslatedValue elemA = element(a, seq0, i, isLiteralA, ast);
@@ -74,7 +77,8 @@ final class ListValueModel implements ValueModel {
           equality.translate(elemA, elemB, ast, /* isEquals= */ true, /* shallow= */ !isLiteral);
       BoolExpr inBounds = ctx.mkLt(ctx.mkInt(i), length);
       equalities.add(ctx.mkImplies(inBounds, typeSystem.isTrue(elemEquality.z3Expr())));
-      taints.add(ctx.mkAnd(inBounds, elemEquality.isApproximate()));
+      taints.add(
+          CelZ3Exprs.mkAndFlattened(ctx, sameLength, inBounds, elemEquality.isApproximate()));
     }
     return CelZ3Exprs.mkAndFlattened(ctx, equalities);
   }
@@ -104,11 +108,7 @@ final class ListValueModel implements ValueModel {
                     .createTypeConstraintForType(elem, ((ListType) listType).elemType())));
       }
     }
-    return TranslatedValue.create(
-        elem,
-        isLiteral ? list.listElementAt(i) : Optional.empty(),
-        typeSystem,
-        list.isApproximate());
+    return list.withZ3Expr(elem, isLiteral ? list.listElementAt(i) : Optional.empty());
   }
 
   ListValueModel(CelZ3TranslationContext context) {

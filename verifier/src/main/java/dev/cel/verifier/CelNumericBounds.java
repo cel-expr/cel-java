@@ -37,6 +37,7 @@ public final class CelNumericBounds {
 
   private static final double TWO_TO_63 = Math.scalb(1.0, 63);
   static final double TWO_TO_64 = Math.scalb(1.0, 64);
+  static final long JSON_MAX_INT = (1L << 53) - 1;
 
   @AutoValue
   abstract static class IntRange {

@@ -93,12 +93,24 @@ final class AddAxiom {
                               ctx.mkFPRoundNearestTiesToEven(), ts.getDouble(l), ts.getDouble(r)))))
           .addBinaryOverloadTranslator(
               StandardFunction.Overload.Arithmetic.ADD_STRING.celOverloadDecl(),
-              (ctx, ts, sink, l, r) ->
-                  Optional.of(ts.wrapString(ts.mkConcatSafe(ts.getString(l), ts.getString(r)))))
+              (ctx, ts, sink, l, r) -> {
+                Expr<?> res = ctx.mkFreshConst("!add_string", ctx.getStringSort());
+                sink.accept(
+                    ctx.mkImplies(
+                        ctx.mkAnd(ts.isString(l), ts.isString(r)),
+                        ctx.mkEq(res, ts.mkConcatSafe(ts.getString(l), ts.getString(r)))));
+                return Optional.of(ts.wrapString(res));
+              })
           .addBinaryOverloadTranslator(
               StandardFunction.Overload.Arithmetic.ADD_BYTES.celOverloadDecl(),
-              (ctx, ts, sink, l, r) ->
-                  Optional.of(ts.wrapBytes(ts.mkConcatSafe(ts.getBytes(l), ts.getBytes(r)))))
+              (ctx, ts, sink, l, r) -> {
+                Expr<?> res = ctx.mkFreshConst("!add_bytes", ctx.getStringSort());
+                sink.accept(
+                    ctx.mkImplies(
+                        ctx.mkAnd(ts.isBytes(l), ts.isBytes(r)),
+                        ctx.mkEq(res, ts.mkConcatSafe(ts.getBytes(l), ts.getBytes(r)))));
+                return Optional.of(ts.wrapBytes(res));
+              })
           .addBinaryOverloadTranslator(
               StandardFunction.Overload.Arithmetic.ADD_LIST.celOverloadDecl(),
               (ctx, ts, sink, l, r) -> {

@@ -14,36 +14,47 @@
 
 package dev.cel.verifier;
 
+import static dev.cel.verifier.CelZ3TranslationContext.EMPTY_CONVERSION_REASON;
+
 import com.google.common.collect.ImmutableList;
 import com.microsoft.z3.BoolExpr;
+import com.microsoft.z3.CharSort;
 import com.microsoft.z3.Context;
 import com.microsoft.z3.Expr;
-import com.microsoft.z3.FPExpr;
 import com.microsoft.z3.IntExpr;
+import com.microsoft.z3.SeqExpr;
 import dev.cel.common.CelAbstractSyntaxTree;
 import dev.cel.common.ast.CelExpr;
 import dev.cel.common.internal.ProtoTimeUtils;
+import dev.cel.common.internal.WellKnownProto;
 import dev.cel.common.types.CelType;
 import dev.cel.common.types.CelTypes;
 import dev.cel.common.types.EnumType;
 import dev.cel.common.types.NullableType;
+import dev.cel.common.types.SimpleType;
 import dev.cel.common.types.StructType;
+import dev.cel.common.types.StructTypeReference;
 import dev.cel.verifier.CelZ3StructTranslator.StructEntry;
 import dev.cel.verifier.SelectTranslator.FieldAccess;
 import dev.cel.verifier.StructModel.FieldRules;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
 /** Translates CEL literals of protobuf well-known types to Z3. */
+@SuppressWarnings("unchecked") // Z3 Java API uses raw types.
 final class WktTranslator {
   private static final String VALUE_FIELD = "value";
   private static final String SECONDS_FIELD = "seconds";
   private static final String NANOS_FIELD = "nanos";
-  private static final long MAX_UINT32 = 0xFFFFFFFFL;
+  private static final String TYPE_URL_FIELD = "type_url";
+  private static final String TYPE_URL_JSON_FIELD = "typeUrl";
+  private static final String ANY_UNPACK_PREFIX = "!any_unpack";
 
+  private final CelZ3TranslationContext context;
   private final Context ctx;
   private final CelZ3TypeSystem typeSystem;
   private final CelZ3TypeConstraintGenerator typeConstraintGenerator;
@@ -57,9 +68,44 @@ final class WktTranslator {
         || messageName.equals(CelTypes.STRUCT_MESSAGE);
   }
 
+  TranslatedValue translate(
+      CelExpr celExpr, CelExpr.CelStruct createStruct, CelAbstractSyntaxTree ast) {
+    String messageName = createStruct.messageName();
+    if (isJsonWkt(messageName)) {
+      return translateJsonWktStruct(celExpr, createStruct, ast);
+    }
+    if (CelTypes.isWrapperType(messageName)) {
+      return translateWrapperWktStruct(celExpr, createStruct, ast);
+    }
+    if (messageName.equals(CelTypes.TIMESTAMP_MESSAGE)) {
+      return translateTimestampWktStruct(celExpr, createStruct, ast);
+    }
+    if (messageName.equals(CelTypes.DURATION_MESSAGE)) {
+      return translateDurationWktStruct(celExpr, createStruct, ast);
+    }
+    if (messageName.equals(CelTypes.ANY_MESSAGE)) {
+      return translateAnyWktStruct(celExpr, createStruct, ast);
+    }
+    if (messageName.equals(WellKnownProto.EMPTY.typeName())) {
+      return translateEmptyWktStruct(celExpr);
+    }
+    throw new AssertionError("Unexpected well-known type: " + messageName);
+  }
+
+  private TranslatedValue translateEmptyWktStruct(CelExpr celExpr) {
+    Expr<?> emptyVal =
+        defaultValues.getDefaultValueForType(
+            StructTypeReference.create(WellKnownProto.EMPTY.typeName()));
+    return TranslatedValue.create(
+        emptyVal,
+        celExpr,
+        typeSystem,
+        context.recordApproximation(EMPTY_CONVERSION_REASON, /* condition= */ ctx.mkTrue()));
+  }
+
   // Concretize JSON WKT unwrapping directly into native Z3 primitives to avoid
   // sort incompatibilities (Message == String) and solver performance penalties (quantifiers).
-  TranslatedValue translateJsonWktStruct(
+  private TranslatedValue translateJsonWktStruct(
       CelExpr celExpr, CelExpr.CelStruct createStruct, CelAbstractSyntaxTree ast) {
     Expr<?> fallback =
         defaultValues.getDefaultValueForType(
@@ -72,14 +118,14 @@ final class WktTranslator {
     Map<String, IntExpr> fieldOrder = new HashMap<>();
     Map<String, TranslatedValue> invalidFields = new LinkedHashMap<>();
     for (int i = 0; i < entries.size(); i++) {
-      CelExpr.CelStruct.Entry entryAst = entries.get(i);
-      StructEntry entry = structTranslator.translateEntry(entryAst, ast);
+      CelExpr.CelStruct.Entry entryExpr = entries.get(i);
+      StructEntry entry = structTranslator.translateEntry(entryExpr, ast);
       elementsTv.add(entry.valueTv());
 
-      String key = entryAst.fieldKey();
+      String key = entryExpr.fieldKey();
       CelType fieldType = CelZ3StructTranslator.declaredFieldType(wktType, key);
       FieldValidation validation =
-          fieldValidator.validateStructEntry(fieldType, FieldRules.NONE, entryAst, entry);
+          fieldValidator.validateStructEntry(fieldType, FieldRules.JSON, entryExpr, entry, ast);
       structTranslator.recordFieldValidity(invalidFields, key, validation, entry);
 
       Expr<?> unwrappedVal =
@@ -106,7 +152,7 @@ final class WktTranslator {
     return TranslatedValue.propagateStrict(ctx, typeSystem, result, celExpr, elementsTv);
   }
 
-  TranslatedValue translateWrapperWktStruct(
+  private TranslatedValue translateWrapperWktStruct(
       CelExpr celExpr, CelExpr.CelStruct createStruct, CelAbstractSyntaxTree ast) {
     String typeName = createStruct.messageName();
     CelType wrapperType =
@@ -118,33 +164,20 @@ final class WktTranslator {
     Expr<?> currentVal =
         resolveStructFieldValue(
             createStruct,
-            VALUE_FIELD,
             defaultValues.getDefaultValueForType(targetType),
             ast,
-            entryTvs);
+            entryTvs,
+            VALUE_FIELD);
     BoolExpr validValue =
         typeConstraintGenerator.createTypeConstraintForType(currentVal, targetType);
     if (typeName.equals(CelTypes.INT32_WRAPPER_MESSAGE)) {
-      IntExpr intVal = typeSystem.getInt(currentVal);
-      validValue =
-          ctx.mkAnd(
-              validValue,
-              ctx.mkGe(intVal, ctx.mkInt(Integer.MIN_VALUE)),
-              ctx.mkLe(intVal, ctx.mkInt(Integer.MAX_VALUE)));
+      validValue = ctx.mkAnd(validValue, typeSystem.inInt32Range(currentVal));
     } else if (typeName.equals(CelTypes.UINT32_WRAPPER_MESSAGE)) {
-      IntExpr uintVal = typeSystem.getUint(currentVal);
-      validValue =
-          ctx.mkAnd(
-              validValue,
-              ctx.mkGe(uintVal, ctx.mkInt(0)),
-              ctx.mkLe(uintVal, ctx.mkInt(MAX_UINT32)));
+      validValue = ctx.mkAnd(validValue, typeSystem.inUint32Range(currentVal));
     } else if (typeName.equals(CelTypes.FLOAT_WRAPPER_MESSAGE)) {
-      FPExpr doubleVal = typeSystem.getDouble(currentVal);
-      FPExpr narrowedFloat =
-          ctx.mkFPToFP(ctx.mkFPRoundNearestTiesToEven(), doubleVal, ctx.mkFPSortSingle());
-      FPExpr widenedDouble =
-          ctx.mkFPToFP(ctx.mkFPRoundNearestTiesToEven(), narrowedFloat, ctx.mkFPSortDouble());
-      currentVal = typeSystem.wrapDouble(widenedDouble);
+      currentVal =
+          typeSystem.wrapDouble(
+              typeSystem.narrowToFloat(validValue, typeSystem.getDouble(currentVal)));
     }
     currentVal = typeSystem.withRuntimeError(currentVal, ctx.mkNot(validValue));
     return TranslatedValue.propagateStrict(ctx, typeSystem, currentVal, celExpr, entryTvs);
@@ -155,7 +188,7 @@ final class WktTranslator {
     Expr<?> create(IntExpr seconds, IntExpr nanos, IntExpr totalNanos);
   }
 
-  TranslatedValue translateTimestampWktStruct(
+  private TranslatedValue translateTimestampWktStruct(
       CelExpr celExpr, CelExpr.CelStruct createStruct, CelAbstractSyntaxTree ast) {
     return translateTimeWktStruct(
         celExpr,
@@ -168,7 +201,7 @@ final class WktTranslator {
                 typeSystem.checkTimestampOverflow(totalNanos)));
   }
 
-  TranslatedValue translateDurationWktStruct(
+  private TranslatedValue translateDurationWktStruct(
       CelExpr celExpr, CelExpr.CelStruct createStruct, CelAbstractSyntaxTree ast) {
     return translateTimeWktStruct(
         celExpr,
@@ -195,9 +228,9 @@ final class WktTranslator {
       TimeWktValueFactory valueFactory) {
     List<TranslatedValue> entryTvs = new ArrayList<>();
     Expr<?> secondsVal =
-        resolveStructFieldValue(createStruct, SECONDS_FIELD, typeSystem.mkInt(0), ast, entryTvs);
+        resolveStructFieldValue(createStruct, typeSystem.mkInt(0), ast, entryTvs, SECONDS_FIELD);
     Expr<?> nanosVal =
-        resolveStructFieldValue(createStruct, NANOS_FIELD, typeSystem.mkInt(0), ast, entryTvs);
+        resolveStructFieldValue(createStruct, typeSystem.mkInt(0), ast, entryTvs, NANOS_FIELD);
 
     IntExpr seconds = typeSystem.getInt(secondsVal);
     IntExpr nanos = typeSystem.getInt(nanosVal);
@@ -217,18 +250,53 @@ final class WktTranslator {
     return TranslatedValue.propagateStrict(ctx, typeSystem, result, celExpr, entryTvs);
   }
 
+  private TranslatedValue translateAnyWktStruct(
+      CelExpr celExpr, CelExpr.CelStruct createStruct, CelAbstractSyntaxTree ast) {
+    List<TranslatedValue> entryTvs = new ArrayList<>();
+    Expr<?> typeUrlVal =
+        resolveStructFieldValue(
+            createStruct,
+            typeSystem.mkString(""),
+            ast,
+            entryTvs,
+            TYPE_URL_FIELD,
+            TYPE_URL_JSON_FIELD);
+    Expr<?> valueVal =
+        resolveStructFieldValue(createStruct, typeSystem.mkBytes(""), ast, entryTvs, VALUE_FIELD);
+
+    SeqExpr<CharSort> typeUrlStr = (SeqExpr<CharSort>) typeSystem.getString(typeUrlVal);
+    SeqExpr<CharSort> slash = ctx.mkString("/");
+    BoolExpr shouldUnpack =
+        ctx.mkAnd(
+            typeSystem.isString(typeUrlVal),
+            typeSystem.isBytes(valueVal),
+            ctx.mkContains(typeUrlStr, slash),
+            ctx.mkNot(ctx.mkSuffixOf(slash, typeUrlStr)));
+
+    Expr<?> unpacked = ctx.mkFreshConst(ANY_UNPACK_PREFIX, typeSystem.celValueSort());
+    context.addConstraint(
+        ctx.mkAnd(
+            typeConstraintGenerator.createTypeConstraintForType(unpacked, SimpleType.ANY),
+            ctx.mkNot(typeSystem.isUnknown(unpacked))));
+    Expr<?> result = ctx.mkITE(shouldUnpack, unpacked, typeSystem.mkError());
+    BoolExpr baseTaint =
+        context.recordApproximation("unpacking google.protobuf.Any literals", shouldUnpack);
+    return TranslatedValue.propagateStrict(ctx, typeSystem, result, celExpr, baseTaint, entryTvs);
+  }
+
   private Expr<?> resolveStructFieldValue(
       CelExpr.CelStruct createStruct,
-      String fieldName,
       Expr<?> defaultValue,
       CelAbstractSyntaxTree ast,
-      List<TranslatedValue> entryTvs) {
+      List<TranslatedValue> entryTvs,
+      String... fieldNames) {
+    List<String> names = Arrays.asList(fieldNames);
     Expr<?> currentVal = defaultValue;
-    for (CelExpr.CelStruct.Entry entryAst : createStruct.entries()) {
-      if (!entryAst.fieldKey().equals(fieldName)) {
+    for (CelExpr.CelStruct.Entry entryExpr : createStruct.entries()) {
+      if (!names.contains(entryExpr.fieldKey())) {
         continue;
       }
-      StructEntry entry = structTranslator.translateEntry(entryAst, ast);
+      StructEntry entry = structTranslator.translateEntry(entryExpr, ast);
       entryTvs.add(entry.valueTv());
       currentVal = ctx.mkITE(entry.hasValue(), entry.value(), defaultValue);
     }
@@ -240,6 +308,7 @@ final class WktTranslator {
       CelZ3StructTranslator structTranslator,
       FieldValidator fieldValidator,
       DefaultValues defaultValues) {
+    this.context = context;
     this.ctx = context.ctx();
     this.typeSystem = context.typeSystem();
     this.typeConstraintGenerator = context.typeConstraintGenerator();
