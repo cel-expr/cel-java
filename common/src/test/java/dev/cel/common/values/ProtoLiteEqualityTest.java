@@ -33,7 +33,9 @@ import com.google.protobuf.InvalidProtocolBufferException;
 import com.google.protobuf.ListValue;
 import com.google.protobuf.Message;
 import com.google.protobuf.MessageLite;
+import com.google.protobuf.NullValue;
 import com.google.protobuf.Struct;
+import com.google.protobuf.Timestamp;
 import com.google.protobuf.Value;
 import com.google.testing.junit.testparameterinjector.TestParameter;
 import com.google.testing.junit.testparameterinjector.TestParameterInjector;
@@ -173,12 +175,23 @@ public final class ProtoLiteEqualityTest {
   }
 
   @Test
-  public void hashCode_unequalMessages_hashApart() {
-    assertThat(CONVERTER.messageHashCode(TestAllTypes.newBuilder().setSingleInt32(1).build()))
-        .isNotEqualTo(
-            CONVERTER.messageHashCode(TestAllTypes.newBuilder().setSingleInt32(2).build()));
-    assertThat(CONVERTER.messageHashCode(proto2Double(1.0)))
-        .isNotEqualTo(CONVERTER.messageHashCode(proto2Double(2.0)));
+  public void hashCode_unequalMessages_hashApart(@TestParameter UnequalHashTestCase testCase) {
+    Optional<Integer> hashX = CONVERTER.messageHashCode(testCase.x);
+    Optional<Integer> hashY = CONVERTER.messageHashCode(testCase.y);
+
+    assertThat(hashX).isPresent();
+    assertThat(hashY).isPresent();
+    assertThat(hashX).isNotEqualTo(hashY);
+  }
+
+  @Test
+  public void hashCode_nestingDepthExceedsLimit_throws(
+      @TestParameter({"MESSAGE", "LIST_VALUE"}) DepthTestCase testCase) {
+    IllegalArgumentException thrown =
+        assertThrows(
+            IllegalArgumentException.class, () -> CONVERTER.messageHashCode(testCase.message));
+
+    assertThat(thrown).hasMessageThat().isEqualTo("Message nesting exceeds 100");
   }
 
   @SuppressWarnings("unchecked") // getParserForType parses the prototype's own type.
@@ -351,6 +364,45 @@ public final class ProtoLiteEqualityTest {
       return stream(OracleTestCase.values())
           .filter(testCase -> testCase.expected)
           .collect(toImmutableList());
+    }
+  }
+
+  @SuppressWarnings("ImmutableEnumChecker") // Test only
+  private enum UnequalHashTestCase {
+    INT32(
+        TestAllTypes.newBuilder().setSingleInt32(1).build(),
+        TestAllTypes.newBuilder().setSingleInt32(2).build()),
+    PROTO2_DOUBLE(proto2Double(1.0), proto2Double(2.0)),
+    TIMESTAMP(
+        Timestamp.newBuilder().setSeconds(1).build(),
+        Timestamp.newBuilder().setSeconds(1).setNanos(1).build()),
+    TIMESTAMP_VS_DURATION(
+        Timestamp.newBuilder().setSeconds(1).build(), Duration.newBuilder().setSeconds(1).build()),
+    DEFAULT_WRAPPER_VS_UNSET(
+        TestAllTypes.newBuilder().setSingleInt64Wrapper(Int64Value.of(0)).build(),
+        TestAllTypes.getDefaultInstance()),
+    VALUE_STRUCT(
+        Value.newBuilder().setStructValue(Struct.newBuilder().putFields("a", number(1.0))).build(),
+        Value.newBuilder().setStructValue(Struct.newBuilder().putFields("a", number(2.0))).build()),
+    VALUE_LIST(
+        Value.newBuilder().setListValue(ListValue.newBuilder().addValues(number(1.0))).build(),
+        Value.newBuilder().setListValue(ListValue.newBuilder().addValues(number(2.0))).build()),
+    VALUE_STRING(
+        Value.newBuilder().setStringValue("a").build(),
+        Value.newBuilder().setStringValue("b").build()),
+    VALUE_BOOL(
+        Value.newBuilder().setBoolValue(true).build(),
+        Value.newBuilder().setBoolValue(false).build()),
+    VALUE_NUMBER_ZERO_VS_EMPTY_STRING(number(0.0), Value.newBuilder().setStringValue("").build()),
+    VALUE_NULL_VS_UNSET(
+        Value.newBuilder().setNullValue(NullValue.NULL_VALUE).build(), Value.getDefaultInstance());
+
+    private final MessageLite x;
+    private final MessageLite y;
+
+    UnequalHashTestCase(MessageLite x, MessageLite y) {
+      this.x = x;
+      this.y = y;
     }
   }
 
@@ -593,7 +645,7 @@ public final class ProtoLiteEqualityTest {
         /* expected= */ true),
     ANY_REENCODED_PAYLOAD_EQUAL(
         any("/cel.expr.conformance.proto2.TestAllTypes", proto2Double(-0.0).toByteString()),
-        any("/cel.expr.conformance.proto2.TestAllTypes", proto2Double(0.0).toByteString()),
+        Any.pack(proto2Double(0.0)),
         /* expected= */ true),
     ANY_TYPE_URL_WITHOUT_SLASH_DOES_NOT_UNPACK(
         any("cel.expr.conformance.proto2.TestAllTypes", proto2Double(-0.0).toByteString()),

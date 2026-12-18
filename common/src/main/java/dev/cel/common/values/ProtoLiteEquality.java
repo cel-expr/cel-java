@@ -155,7 +155,8 @@ final class ProtoLiteEquality {
     checkDepth(depth);
     int hash = message.getClass().hashCode();
     if (!descriptor.hasGetters()) {
-      return hash;
+      // NOMUTANTS -- Negating a hash keeps it consistent with equals.
+      return 31 * hash + hashCodeWithoutGetters(message, depth);
     }
     for (FieldLiteDescriptor field : descriptor.getFieldDescriptors()) {
       if (hasGetter(field)) {
@@ -164,6 +165,42 @@ final class ProtoLiteEquality {
       }
     }
     return hash;
+  }
+
+  private int hashCodeWithoutGetters(MessageLite message, int depth) {
+    if (message instanceof Any) {
+      // Equal payloads can be packed into different bytes and type URLs.
+      return 0;
+    }
+    if (message instanceof Struct) {
+      return valueHashCode(((Struct) message).getFieldsMap(), depth);
+    }
+    if (message instanceof ListValue) {
+      return valueHashCode(((ListValue) message).getValuesList(), depth);
+    }
+    if (message instanceof Value) {
+      Value value = (Value) message;
+      return 31 * value.getKindCase().getNumber() + jsonValueHashCode(value, depth);
+    }
+    return message.getSerializedSize();
+  }
+
+  private int jsonValueHashCode(Value value, int depth) {
+    switch (value.getKindCase()) {
+      case NUMBER_VALUE:
+        return doubleHashCode(value.getNumberValue());
+      case STRUCT_VALUE:
+        return valueHashCode(value.getStructValue(), depth);
+      case LIST_VALUE:
+        return valueHashCode(value.getListValue(), depth);
+      case STRING_VALUE:
+        return value.getStringValue().hashCode();
+      case BOOL_VALUE:
+        return Boolean.hashCode(value.getBoolValue());
+      default:
+        // NOMUTANTS -- Null and unset carry no payload, so any constant works.
+        return 0;
+    }
   }
 
   private int valueHashCode(Object value, int depth) {
@@ -175,8 +212,7 @@ final class ProtoLiteEquality {
           : message.getClass().hashCode();
     }
     if (value instanceof Float || value instanceof Double) {
-      double number = ((Number) value).doubleValue();
-      return Double.hashCode(number == 0.0 ? 0.0 : number);
+      return doubleHashCode(((Number) value).doubleValue());
     }
     if (value instanceof List) {
       int hash = 1;
@@ -193,6 +229,10 @@ final class ProtoLiteEquality {
       return hash;
     }
     return value.hashCode();
+  }
+
+  private static int doubleHashCode(double number) {
+    return Double.hashCode(number == 0.0 ? 0.0 : number);
   }
 
   private boolean jsonEquals(MessageLite x, MessageLite y, int depth) {
