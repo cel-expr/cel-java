@@ -423,6 +423,28 @@ public final class CelPolicyCompilerImplTest {
   }
 
   @Test
+  public void evaluateYamlPolicy_blockScalarClauseAfterBlankLine() throws Exception {
+    String policySource =
+        "name: blank_lines\n"
+            + "rule:\n"
+            + "  match:\n"
+            + "    - condition: |\n"
+            + "        true\n"
+            + "\n"
+            + "        && false\n"
+            + "      output: \"'allow'\"\n"
+            + "    - output: \"'deny'\"\n";
+    CelPolicy policy = POLICY_PARSER.parse(policySource);
+    Cel cel = newCel();
+    CelAbstractSyntaxTree ast =
+        CelPolicyCompilerFactory.newPolicyCompiler(cel).build().compile(policy);
+
+    Object result = cel.createProgram(ast).eval();
+
+    assertThat(result).isEqualTo("deny");
+  }
+
+  @Test
   public void compileYamlPolicy_exceedsDefaultAstDepthLimit_throws() throws Exception {
     Cel cel = newCel().toCelBuilder().addVar("msg", SimpleType.DYN).build();
     String longExpr = "msg.b.c.d.e.f";
@@ -779,6 +801,44 @@ public final class CelPolicyCompilerImplTest {
         "ERROR: <input>:7:26: extraneous input ']' expecting ')'\n"
             + " |         variables.missing])\n"
             + " | .........................^"),
+    BLANK_LINE_LITERAL(
+        "name: \"errors\"\n"
+            + "rule:\n"
+            + "  match:\n"
+            + "    - output: |\n"
+            + "        true\n"
+            + "\n"
+            + "        && undeclared\n",
+        "ERROR: <input>:7:12: undeclared reference to 'undeclared' (in container '')\n"
+            + " |         && undeclared\n"
+            + " | ...........^"),
+    LEADING_BLANK_LINES_LITERAL(
+        "name: \"errors\"\n"
+            + "rule:\n"
+            + "  match:\n"
+            + "    - output: |\n"
+            + "\n"
+            + "   \n"
+            + "        undeclared\n",
+        "ERROR: <input>:7:9: undeclared reference to 'undeclared' (in container '')\n"
+            + " |         undeclared\n"
+            + " | ........^"),
+    LINE_SEPARATOR_IN_COMMENT(
+        "# a\u2028# b\n"
+            + "name: \"errors\"\n"
+            + "rule:\n"
+            + "  match:\n"
+            + "    - output: |\n"
+            + "        undeclared\n",
+        "ERROR: <input>:6:9: undeclared reference to 'undeclared' (in container '')\n"
+            + " |         undeclared\n"
+            + " | ........^"),
+    EMPTY_LITERAL(
+        "name: \"errors\"\n" + "rule:\n" + "  match:\n" + "    - output: |\n",
+        "ERROR: <input>:4:15: mismatched input '<EOF>' expecting {'[', '{', '(', '.', '-', '!',"
+            + " 'true', 'false', 'null', NUM_FLOAT, NUM_INT, NUM_UINT, STRING, BYTES, IDENTIFIER}\n"
+            + " |     - output: |\n"
+            + " | ..............^"),
     ;
 
     private final String yaml;
