@@ -122,12 +122,10 @@ final class MapValueModel implements ValueModel {
       context.constrainValidValue(ctx.mkAnd(isOtherMap, inBounds, hasKey), otherValue);
       TranslatedValue valueEquality =
           equality.translate(
-              TranslatedValue.create(
+              map.withZ3Expr(
                   ctx.mkSelect(values, key),
-                  inEntryOrder ? Optional.of(entries.get(i).value()) : Optional.empty(),
-                  typeSystem,
-                  map.isApproximate()),
-              TranslatedValue.create(otherValue, typeSystem, otherMap.isApproximate()),
+                  inEntryOrder ? Optional.of(entries.get(i).value()) : Optional.empty()),
+              otherMap.withZ3Expr(otherValue, Optional.empty()),
               ast,
               /* isEquals= */ true,
               /* shallow= */ !isLiteral);
