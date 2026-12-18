@@ -24,13 +24,16 @@ import com.google.common.collect.ImmutableSet;
 import com.google.common.primitives.UnsignedLong;
 import com.google.testing.junit.testparameterinjector.TestParameter;
 import com.google.testing.junit.testparameterinjector.TestParameterInjector;
+import com.google.testing.junit.testparameterinjector.TestParameters;
 import dev.cel.bundle.Cel;
 import dev.cel.bundle.CelFactory;
 import dev.cel.common.CelAbstractSyntaxTree;
 import dev.cel.common.CelContainer;
+import dev.cel.common.CelErrorCode;
 import dev.cel.common.CelValidationException;
 import dev.cel.common.exceptions.CelAttributeNotFoundException;
 import dev.cel.common.exceptions.CelInvalidArgumentException;
+import dev.cel.common.exceptions.CelNumericOverflowException;
 import dev.cel.common.types.CelType;
 import dev.cel.common.types.ListType;
 import dev.cel.common.types.MapType;
@@ -92,13 +95,15 @@ public final class CelNativeTypesExtensionsTest {
           TestAbstractPojo.class,
           TestURLPojo.class,
           PojoWithEnum.class,
-          TestArrayPojo.class);
+          TestArrayPojo.class,
+          OuterWithPackagePrivateNestedPojo.class,
+          TestOptionalFieldsPojo.class);
 
   private static final Cel CEL =
       CelFactory.plannerCelBuilder()
           .setContainer(CelContainer.ofName("dev.cel.extensions.CelNativeTypesExtensionsTest"))
-          .addCompilerLibraries(NATIVE_TYPE_EXTENSIONS)
-          .addRuntimeLibraries(NATIVE_TYPE_EXTENSIONS)
+          .addCompilerLibraries(NATIVE_TYPE_EXTENSIONS, CelExtensions.optional())
+          .addRuntimeLibraries(NATIVE_TYPE_EXTENSIONS, CelExtensions.optional())
           .setStandardMacros(CelStandardMacro.STANDARD_MACROS)
           .build();
 
@@ -1005,6 +1010,121 @@ public final class CelNativeTypesExtensionsTest {
     assertThat(exception.getMessage()).contains("Failed to create instance");
   }
 
+  @Test
+  @TestParameters({
+    "{expr: 'TestAllTypesPublicFieldsPojo{}.dynVal == null', expected: true}",
+    "{expr: 'type(TestAllTypesPublicFieldsPojo{}.dynVal) == null_type', expected: true}",
+    "{expr: 'has(TestAllTypesPublicFieldsPojo{}.dynVal)', expected: false}",
+    "{expr: 'TestAllTypesPublicFieldsPojo{dynVal: null}.dynVal == null', expected: true}",
+    "{expr: 'has(TestAllTypesPublicFieldsPojo{dynVal: null}.dynVal)', expected: true}",
+    "{expr: 'TestAllTypesPublicFieldsPojo{dynVal: 42}.dynVal == 42', expected: true}",
+    "{expr: \"TestAllTypesPublicFieldsPojo{dynVal: 'hi'}.dynVal == 'hi'\", expected: true}",
+  })
+  public void nativeTypes_objectField_eval(String expr, boolean expected) throws Exception {
+    assertThat(eval(expr)).isEqualTo(expected);
+  }
+
+  @Test
+  public void nativeTypes_nestedPackagePrivatePojo_discovered() throws Exception {
+    assertThat(
+            eval(
+                "OuterWithPackagePrivateNestedPojo{"
+                    + "nested: NestedPackagePrivatePojo{value: 'a'}}.nested.value"))
+        .isEqualTo("a");
+  }
+
+  @Test
+  public void nativeTypes_byteArray_doesNotRegisterByteAsStructType() {
+    CelValidationException e =
+        assertThrows(CelValidationException.class, () -> CEL.compile("byte{}").getAst());
+
+    assertThat(e).hasMessageThat().contains("undeclared reference");
+  }
+
+  @Test
+  public void nativeTypes_unsupportedPrimitive_throwsOnRegistration(
+      @TestParameter UnsupportedPrimitivePojo testCase) {
+    IllegalArgumentException e =
+        assertThrows(
+            IllegalArgumentException.class, () -> CelExtensions.nativeTypes(testCase.pojoClass));
+
+    assertThat(e).hasMessageThat().contains("Unsupported type for property 'value'");
+  }
+
+  @Test
+  public void nativeTypes_optionalFields_recursiveNativeConversion() throws Exception {
+    String expr =
+        "TestOptionalFieldsPojo{"
+            + "  optionalInt: optional.of(42),"
+            + "  optionalNestedInt: optional.of(optional.of(7)),"
+            + "  optionalEmpty: optional.none()"
+            + "}";
+
+    TestOptionalFieldsPojo result = (TestOptionalFieldsPojo) eval(expr);
+
+    assertThat(result.optionalInt).hasValue(42);
+    assertThat(result.optionalNestedInt).hasValue(Optional.of(7));
+    assertThat(result.optionalEmpty).isEmpty();
+  }
+
+  @Test
+  @TestParameters({
+    "{expr: 'TestOptionalFieldsPojo{optionalInt: dyn(42)}',"
+        + " expectedMessage: 'Expected java.util.Optional, got: java.lang.Long'}",
+    "{expr: 'TestOptionalFieldsPojo{optionalInt: dyn(null)}',"
+        + " expectedMessage: 'Expected java.util.Optional, got: dev.cel.common.values.NullValue'}",
+    "{expr: \"TestOptionalFieldsPojo{optionalInt: optional.of(dyn('bad'))}\","
+        + " expectedMessage: 'Expected java.lang.Integer, got: java.lang.String'}",
+    "{expr: 'TestAllTypesPublicFieldsPojo{optionalNestedVal: optional.of(null)}',"
+        + " expectedMessage: 'Expected"
+        + " dev.cel.extensions.CelNativeTypesExtensionsTest$TestNestedType, got:"
+        + " dev.cel.common.values.NullValue'}",
+    "{expr: 'TestAllTypesPublicFieldsPojo{listVal: [dyn(42)]}',"
+        + " expectedMessage: 'Expected java.lang.String, got: java.lang.Long'}",
+    "{expr: \"TestAllTypesPublicFieldsPojo{mapVal: {'a': dyn(42)}}\","
+        + " expectedMessage: 'Expected java.lang.String, got: java.lang.Long'}",
+  })
+  public void nativeTypes_fieldTypeMismatch_throws(String expr, String expectedMessage) {
+    CelEvaluationException e = assertThrows(CelEvaluationException.class, () -> eval(expr));
+
+    assertThat(e.getErrorCode()).isEqualTo(CelErrorCode.INVALID_ARGUMENT);
+    assertThat(e).hasCauseThat().isInstanceOf(CelInvalidArgumentException.class);
+    assertThat(e).hasMessageThat().contains(expectedMessage);
+  }
+
+  @Test
+  @TestParameters({
+    "{value: 2147483647}",
+    "{value: -2147483648}",
+  })
+  public void nativeTypes_int32Bounds_success(int value) throws Exception {
+    TestAllTypesPublicFieldsPojo result =
+        (TestAllTypesPublicFieldsPojo)
+            eval(
+                String.format(
+                    "TestAllTypesPublicFieldsPojo{int32Val: %d, intObjVal: %d}", value, value));
+
+    assertThat(result.int32Val).isEqualTo(value);
+    assertThat(result.intObjVal).isEqualTo(value);
+  }
+
+  @Test
+  @TestParameters({
+    "{expr: 'TestAllTypesPublicFieldsPojo{int32Val: 2147483648}'}",
+    "{expr: 'TestAllTypesPublicFieldsPojo{int32Val: -2147483649}'}",
+    "{expr: 'TestAllTypesPublicFieldsPojo{intObjVal: 2147483648}'}",
+    "{expr: 'TestDeepConversionPojo{ints: [2147483648]}'}",
+    "{expr: 'TestArrayPojo{ints: [-2147483649]}'}",
+    "{expr: \"TestAllTypesPublicFieldsPojo{mapIntVal: {'a': 2147483648}}\"}",
+    "{expr: 'TestOptionalFieldsPojo{optionalInt: optional.of(2147483648)}'}",
+  })
+  public void nativeTypes_int32Overflow_throws(String expr) {
+    CelEvaluationException e = assertThrows(CelEvaluationException.class, () -> eval(expr));
+
+    assertThat(e.getErrorCode()).isEqualTo(CelErrorCode.NUMERIC_OVERFLOW);
+    assertThat(e).hasCauseThat().isInstanceOf(CelNumericOverflowException.class);
+  }
+
   public static class TestAllTypesPublicFieldsPojo {
     public void doNothing() {}
 
@@ -1042,6 +1162,7 @@ public final class CelNativeTypesExtensionsTest {
     public List<List<String>> nestedListVal;
     public CelByteString celBytesVal = CelByteString.of(new byte[] {1, 2, 3});
     public TestAbstractPojo abstractPojo;
+    public Object dynVal;
 
     public String getInvalidParam(String param) {
       return "invalid";
@@ -1465,9 +1586,62 @@ public final class CelNativeTypesExtensionsTest {
     }
   }
 
+  public static final class OuterWithPackagePrivateNestedPojo {
+    public NestedPackagePrivatePojo nested;
+  }
+
+  static final class NestedPackagePrivatePojo {
+    public String value;
+  }
+
+  private enum UnsupportedPrimitivePojo {
+    SHORT(new TestShortPojo()),
+    BOXED_SHORT(new TestBoxedShortPojo()),
+    BYTE(new TestBytePojo()),
+    BOXED_BYTE(new TestBoxedBytePojo()),
+    CHAR(new TestCharPojo()),
+    BOXED_CHAR(new TestBoxedCharPojo());
+
+    final Class<?> pojoClass;
+
+    // Takes an instance so incremental coverage executes each fixture's default constructor.
+    UnsupportedPrimitivePojo(Object pojo) {
+      this.pojoClass = pojo.getClass();
+    }
+  }
+
+  static final class TestShortPojo {
+    public short value;
+  }
+
+  static final class TestBoxedShortPojo {
+    public Short value;
+  }
+
+  static final class TestBytePojo {
+    public byte value;
+  }
+
+  static final class TestBoxedBytePojo {
+    public Byte value;
+  }
+
+  static final class TestCharPojo {
+    public char value;
+  }
+
+  static final class TestBoxedCharPojo {
+    public Character value;
+  }
+
+  static final class TestOptionalFieldsPojo {
+    public Optional<Integer> optionalInt;
+    public Optional<Optional<Integer>> optionalNestedInt;
+    public Optional<Integer> optionalEmpty;
+  }
+
   @Test
   public void nativeTypes_enumSafelyIgnored() throws Exception {
     assertThat(eval("PojoWithEnum{}.enumVal")).isNotNull();
   }
-
 }

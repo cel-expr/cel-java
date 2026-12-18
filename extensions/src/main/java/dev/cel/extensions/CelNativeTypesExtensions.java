@@ -22,6 +22,7 @@ import com.google.common.base.Preconditions;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.ImmutableSet;
+import com.google.common.primitives.Ints;
 import com.google.common.primitives.Primitives;
 import com.google.common.primitives.UnsignedLong;
 import com.google.common.reflect.TypeToken;
@@ -29,6 +30,8 @@ import com.google.errorprone.annotations.Immutable;
 import dev.cel.checker.CelCheckerBuilder;
 import dev.cel.common.exceptions.CelAttributeNotFoundException;
 import dev.cel.common.exceptions.CelInvalidArgumentException;
+import dev.cel.common.exceptions.CelNumericOverflowException;
+import dev.cel.common.exceptions.CelRuntimeException;
 import dev.cel.common.internal.ReflectionUtil;
 import dev.cel.common.types.CelType;
 import dev.cel.common.types.CelTypeProvider;
@@ -42,6 +45,7 @@ import dev.cel.common.values.CelByteString;
 import dev.cel.common.values.CelValue;
 import dev.cel.common.values.CelValueConverter;
 import dev.cel.common.values.CelValueProvider;
+import dev.cel.common.values.NullValue;
 import dev.cel.common.values.StructValue;
 import dev.cel.compiler.CelCompilerLibrary;
 import dev.cel.runtime.CelRuntimeBuilder;
@@ -127,6 +131,7 @@ public final class CelNativeTypesExtensions implements CelCompilerLibrary, CelRu
           .put(CelByteString.class, CelByteString.EMPTY)
           .put(Duration.class, Duration.ZERO)
           .put(Instant.class, Instant.EPOCH)
+          .put(Object.class, NullValue.NULL_VALUE)
           .put(Optional.class, Optional.empty())
           .buildOrThrow();
 
@@ -247,6 +252,8 @@ public final class CelNativeTypesExtensions implements CelCompilerLibrary, CelRu
       return clazz == null
           || visited.contains(clazz)
           || clazz.isInterface()
+          || clazz.isPrimitive()
+          || Primitives.isWrapperType(clazz)
           || isSupportedType(clazz);
     }
 
@@ -400,22 +407,12 @@ public final class CelNativeTypesExtensions implements CelCompilerLibrary, CelRu
     }
 
     /**
-     * Recursively explores a {@link Type} and discovers any transitive, user-defined custom POJO
-     * classes nested inside multi-level generic collections, lists, maps, or optionals, collecting
-     * them for subsequent properties discovery.
-     *
-     * <p>"Custom types" are any public non-primitive, non-built-in Java classes that require
-     * explicit properties reflective scanning and mapping to a CEL StructType schema (as opposed to
-     * standard built-in types like {@code String}, {@code List}, or {@code Map}).
+     * Recursively explores a {@link Type} and collects candidate custom POJO classes nested inside
+     * arrays, lists, maps, or optionals for subsequent property discovery.
      */
     private static final class TypeReferenceCollector {
       private final Set<Class<?>> collectedTypes = new HashSet<>();
 
-      /**
-       * Traverses the given type and returns an immutable set of all custom POJO classes found.
-       *
-       * @param type The Java type token or parameterized collection type to recursively unpack.
-       */
       private static ImmutableSet<Class<?>> collect(Type type) {
         TypeReferenceCollector collector = new TypeReferenceCollector();
         collector.discover(type);
@@ -451,11 +448,7 @@ public final class CelNativeTypesExtensions implements CelCompilerLibrary, CelRu
           return;
         }
 
-        // Custom types are non-builtin, public classes
-        if (!JAVA_TO_DEFAULT_VALUE_MAP.containsKey(rawType)
-            && Modifier.isPublic(rawType.getModifiers())) {
-          collectedTypes.add(rawType);
-        }
+        collectedTypes.add(rawType);
       }
     }
 
@@ -741,6 +734,8 @@ public final class CelNativeTypesExtensions implements CelCompilerLibrary, CelRu
                 + typeName
                 + ": No public no-argument constructor found.",
             e);
+      } catch (CelRuntimeException e) {
+        throw e;
       } catch (Exception e) {
         throw new IllegalStateException("Failed to create instance of " + typeName, e);
       }
@@ -855,11 +850,11 @@ public final class CelNativeTypesExtensions implements CelCompilerLibrary, CelRu
       if (value instanceof CelValue && !StructValue.class.isAssignableFrom(targetType)) {
         value = super.maybeUnwrap(value);
       }
-      if (targetType == Optional.class) {
-        if (value instanceof Optional) {
-          return value;
-        }
-        return Optional.ofNullable(value);
+      if (targetType == Optional.class && value instanceof Optional) {
+        Type elementType =
+            ReflectionUtil.resolveGenericParameter(TypeToken.of(genericType), Optional.class, 0);
+        return ((Optional<?>) value)
+            .map(e -> toNative(e, ReflectionUtil.getRawType(elementType), elementType));
       }
       if (targetType == UnsignedLong.class) {
         if (value instanceof UnsignedLong) {
@@ -884,7 +879,13 @@ public final class CelNativeTypesExtensions implements CelCompilerLibrary, CelRu
         return convertMapToNative((Map<?, ?>) value, targetType, genericType);
       }
 
-      return downcastPrimitives(value, targetType);
+      Object converted = downcastPrimitives(value, targetType);
+      if (!Primitives.wrap(targetType).isInstance(converted)) {
+        throw new CelInvalidArgumentException(
+            String.format(
+                "Expected %s, got: %s", targetType.getName(), converted.getClass().getName()));
+      }
+      return converted;
     }
 
     // Safe reflection collection cast.
@@ -1035,7 +1036,11 @@ public final class CelNativeTypesExtensions implements CelCompilerLibrary, CelRu
     private Object downcastPrimitives(Object value, Class<?> targetType) {
       Class<?> wrappedTargetType = Primitives.wrap(targetType);
       if (wrappedTargetType == Integer.class && value instanceof Long) {
-        return ((Long) value).intValue();
+        try {
+          return Ints.checkedCast((Long) value);
+        } catch (IllegalArgumentException e) {
+          throw new CelNumericOverflowException(e);
+        }
       }
       if (wrappedTargetType == Float.class && value instanceof Double) {
         return ((Double) value).floatValue();

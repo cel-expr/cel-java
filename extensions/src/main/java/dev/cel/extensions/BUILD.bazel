@@ -688,6 +688,8 @@ java_library(
         "//checker:checker_builder",
         "//common/exceptions:attribute_not_found",
         "//common/exceptions:invalid_argument",
+        "//common/exceptions:numeric_overflow",
+        "//common/exceptions:runtime_exception",
         "//common/internal:reflection_util",
         "//common/types",
         "//common/types:type_providers",

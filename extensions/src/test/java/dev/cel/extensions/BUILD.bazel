@@ -27,6 +27,7 @@ java_library(
         "//common/exceptions:divide_by_zero",
         "//common/exceptions:index_out_of_bounds",
         "//common/exceptions:invalid_argument",
+        "//common/exceptions:numeric_overflow",
         "//common/types",
         "//common/types:message_type_provider",
         "//common/types:type_providers",
