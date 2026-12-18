@@ -20,3 +20,4 @@ variables:
       type_name: "cel.expr.conformance.proto2.TestAllTypes"
 extensions:
 - name: "protos"
+  version: 0
