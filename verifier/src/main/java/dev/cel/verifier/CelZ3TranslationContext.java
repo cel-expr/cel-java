@@ -14,22 +14,28 @@
 
 package dev.cel.verifier;
 
+import static com.google.common.base.Preconditions.checkNotNull;
 import static com.google.common.collect.ImmutableList.toImmutableList;
 
+import com.google.auto.value.AutoValue;
 import com.google.common.collect.ImmutableList;
 import com.microsoft.z3.BoolExpr;
 import com.microsoft.z3.Context;
 import com.microsoft.z3.Expr;
 import com.microsoft.z3.Model;
 import dev.cel.common.CelAbstractSyntaxTree;
+import dev.cel.common.ast.CelExpr;
 import dev.cel.common.ast.CelExpr.ExprKind;
 import dev.cel.common.types.CelType;
 import dev.cel.common.types.CelTypeProvider;
 import dev.cel.common.types.SimpleType;
+import dev.cel.common.types.StructType;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.HashSet;
+import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -42,6 +48,19 @@ import java.util.function.Supplier;
 /** State shared by the translators of a single verification query. */
 final class CelZ3TranslationContext {
 
+  @AutoValue
+  abstract static class MapLiteralEntry {
+    abstract Expr<?> key();
+
+    abstract Expr<?> value();
+
+    abstract BoolExpr present();
+
+    static MapLiteralEntry create(Expr<?> key, Expr<?> value, BoolExpr present) {
+      return new AutoValue_CelZ3TranslationContext_MapLiteralEntry(key, value, present);
+    }
+  }
+
   private final Context ctx;
   private final CelZ3TypeSystem typeSystem;
   private final CelZ3TypeConstraintGenerator typeConstraintGenerator;
@@ -53,6 +72,14 @@ final class CelZ3TranslationContext {
   private final Map<String, List<BoolExpr>> approximationTerms;
   private final Map<String, TranslatedValue> symbolTable;
   private final Map<String, TranslatedValue> localScope;
+  private final BoolExpr anyTruncatedTypeConstraint;
+  private boolean hasObservedTruncatedTypeConstraint;
+  private final BoolExpr anyUncanonicalizedMap;
+  private boolean hasObservedUncanonicalizedMap;
+  private boolean hasTruncatedFieldRule;
+  private final List<BoolExpr> pendingFieldRulePropagations;
+  private final IdentityHashMap<CelExpr, ImmutableList<MapLiteralEntry>> mapLiteralEntries;
+  private final Set<Expr<?>> witnessControlled;
 
   Context ctx() {
     return ctx;
@@ -74,6 +101,31 @@ final class CelZ3TranslationContext {
     return typeProvider;
   }
 
+  Optional<StructType> findStructType(String messageName) {
+    return typeProvider
+        .findType(messageName)
+        .filter(StructType.class::isInstance)
+        .map(StructType.class::cast);
+  }
+
+  BoolExpr anyTruncatedTypeConstraint() {
+    hasObservedTruncatedTypeConstraint = true;
+    return anyTruncatedTypeConstraint;
+  }
+
+  boolean hasObservedTruncatedTypeConstraint() {
+    return hasObservedTruncatedTypeConstraint;
+  }
+
+  BoolExpr anyUncanonicalizedMap() {
+    hasObservedUncanonicalizedMap = true;
+    return anyUncanonicalizedMap;
+  }
+
+  boolean hasObservedUncanonicalizedMap() {
+    return hasObservedUncanonicalizedMap;
+  }
+
   /** Returns the constraints asserted so far, in insertion order. */
   Set<BoolExpr> constraints() {
     return Collections.unmodifiableSet(constraints);
@@ -85,7 +137,35 @@ final class CelZ3TranslationContext {
 
   /** Constrains {@code value} to be a CEL value whenever {@code guard} holds. */
   void constrainValidValue(BoolExpr guard, Expr<?> value) {
-    addConstraint(ctx.mkImplies(guard, typeSystem.isValidValue(value)));
+    addConstraint(ctx.mkImplies(guard, typeSystem.isValidValue(value, guard)));
+  }
+
+  void recordTruncatedFieldRule(BoolExpr condition, Expr<?> container) {
+    hasTruncatedFieldRule = true;
+    addConstraint(ctx.mkImplies(condition, typeSystem.hasTruncatedFieldRule(container)));
+  }
+
+  ImmutableList<BoolExpr> truncatedFieldRulePropagations() {
+    return hasTruncatedFieldRule
+        ? ImmutableList.copyOf(pendingFieldRulePropagations)
+        : ImmutableList.of();
+  }
+
+  /**
+   * Marks {@code container} as having a truncated type constraint or field rule if any of {@code
+   * elements} does, unless it is an error or unknown: those are shared terms that hold no elements.
+   */
+  void propagateTruncatedTypeConstraint(Expr<?> container, Iterable<Expr<?>> elements) {
+    BoolExpr isErrorOrUnknown = typeSystem.isErrorOrUnknown(container);
+    BoolExpr hasTruncated =
+        ctx.mkOr(isErrorOrUnknown, typeSystem.hasTruncatedTypeConstraint(container));
+    BoolExpr hasTruncatedRule =
+        ctx.mkOr(isErrorOrUnknown, typeSystem.hasTruncatedFieldRule(container));
+    for (Expr<?> element : elements) {
+      addConstraint(ctx.mkImplies(typeSystem.hasTruncatedTypeConstraint(element), hasTruncated));
+      pendingFieldRulePropagations.add(
+          ctx.mkImplies(typeSystem.hasTruncatedFieldRule(element), hasTruncatedRule));
+    }
   }
 
   /** Returns an optional holding {@code value}. */
@@ -122,12 +202,44 @@ final class CelZ3TranslationContext {
    * not linked to its keys.
    */
   BoolExpr isTruncatedMap(Expr<?> val) {
+    return isTruncatedMap(val, ctx.mkTrue());
+  }
+
+  BoolExpr isTruncatedMap(Expr<?> val, BoolExpr guard) {
     return recordUnrollLimitApproximation(
-        ctx.mkAnd(
+        CelZ3Exprs.mkAndFlattened(
+            ctx,
+            guard,
             typeSystem.isMap(val),
             ctx.mkGt(
-                ctx.mkLength(typeSystem.getMapKeys(typeSystem.getMapRef(val))),
+                typeSystem.getMapLen(typeSystem.getMapRef(val)),
                 ctx.mkInt(comprehensionUnrollLimit))));
+  }
+
+  BoolExpr recordUncanonicalizedMapTaint(
+      CelType type0, CelType type1, Supplier<BoolExpr> condition) {
+    if (!CelZ3Equality.mayContainMap(type0) || !CelZ3Equality.mayContainMap(type1)) {
+      return ctx.mkFalse();
+    }
+    typeSystem.requireCanonicalMapValues();
+    return recordUnrollLimitApproximation(
+        CelZ3Exprs.mkAndFlattened(ctx, condition.get(), anyUncanonicalizedMap()));
+  }
+
+  void registerMapLiteralEntries(CelExpr mapExpr, ImmutableList<MapLiteralEntry> entries) {
+    mapLiteralEntries.put(mapExpr, entries);
+  }
+
+  ImmutableList<MapLiteralEntry> mapLiteralEntries(CelExpr mapExpr) {
+    return checkNotNull(mapLiteralEntries.get(mapExpr));
+  }
+
+  void registerWitnessControlled(Expr<?> val) {
+    witnessControlled.add(val);
+  }
+
+  boolean isWitnessControlled(Expr<?> val) {
+    return witnessControlled.contains(val);
   }
 
   /**
@@ -245,5 +357,10 @@ final class CelZ3TranslationContext {
     this.approximationTerms = new LinkedHashMap<>();
     this.symbolTable = new HashMap<>();
     this.localScope = new HashMap<>();
+    this.anyTruncatedTypeConstraint = ctx.mkBoolConst("!any_truncated_type_constraint");
+    this.anyUncanonicalizedMap = ctx.mkBoolConst("!any_uncanonicalized_map");
+    this.pendingFieldRulePropagations = new ArrayList<>();
+    this.mapLiteralEntries = new IdentityHashMap<>();
+    this.witnessControlled = new HashSet<>();
   }
 }

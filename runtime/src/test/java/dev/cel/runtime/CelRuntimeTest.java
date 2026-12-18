@@ -21,12 +21,14 @@ import com.google.api.expr.v1alpha1.CheckedExpr;
 import com.google.api.expr.v1alpha1.Constant;
 import com.google.api.expr.v1alpha1.Expr;
 import com.google.api.expr.v1alpha1.Type.PrimitiveType;
+import com.google.common.base.Throwables;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
 import com.google.protobuf.Any;
 import com.google.protobuf.BoolValue;
 import com.google.protobuf.ByteString;
 import com.google.protobuf.DescriptorProtos.FileDescriptorSet;
+import com.google.protobuf.InvalidProtocolBufferException;
 import com.google.rpc.context.AttributeContext;
 import com.google.testing.junit.testparameterinjector.TestParameter;
 import com.google.testing.junit.testparameterinjector.TestParameterInjector;
@@ -1064,5 +1066,28 @@ public class CelRuntimeTest {
         .isEqualTo(CelUnknownSet.create(CelAttribute.create("attr_member")));
     assertThat(cel.createProgram(cel.compile("unkVarargs(1, 2, 3) + 1").getAst()).eval())
         .isEqualTo(CelUnknownSet.create(CelAttribute.create("attr_varargs")));
+  }
+
+  @Test
+  public void evaluate_selectMalformedAny_throwsCelEvaluationException() throws Exception {
+    Cel cel =
+        runtimeFlavor
+            .builder()
+            .addMessageTypes(TestAllTypes.getDescriptor())
+            .addVar("msg", StructTypeReference.create(TestAllTypes.getDescriptor().getFullName()))
+            .build();
+    TestAllTypes msg =
+        TestAllTypes.newBuilder()
+            .setSingleAny(
+                Any.newBuilder()
+                    .setTypeUrl("type.googleapis.com/" + TestAllTypes.getDescriptor().getFullName())
+                    .setValue(ByteString.copyFrom(new byte[] {0x08}))
+                    .build())
+            .build();
+    CelRuntime.Program program = cel.createProgram(cel.compile("msg.single_any").getAst());
+
+    CelEvaluationException e =
+        assertThrows(CelEvaluationException.class, () -> program.eval(ImmutableMap.of("msg", msg)));
+    assertThat(Throwables.getRootCause(e)).isInstanceOf(InvalidProtocolBufferException.class);
   }
 }
