@@ -34,6 +34,7 @@ import dev.cel.common.types.MapType;
 import dev.cel.common.types.SimpleType;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
 import java.util.function.BiFunction;
 import java.util.function.Supplier;
 import org.jspecify.annotations.Nullable;
@@ -61,23 +62,20 @@ final class CelZ3ComprehensionTranslator {
       ImmutableList<CelExpr> elements = iterRangeExpr.list().elements();
       for (int i = 0; i < elements.size(); i++) {
         TranslatedValue valueTv = translateExpr(elements.get(i), ast);
-        Expr<?> value = valueTv.z3Expr();
         taints.add(valueTv.isApproximate());
-        iterationElements.add(new IterationElement(typeSystem.mkInt(i), value));
-        allRangeElems.add(value);
+        iterationElements.add(
+            new IterationElement(
+                TranslatedValue.create(typeSystem.mkInt(i), typeSystem, ctx.mkFalse()), valueTv));
+        allRangeElems.add(valueTv.z3Expr());
       }
     } else if (iterRangeExpr.exprKind().getKind() == ExprKind.Kind.MAP
         && iterRangeExpr.map().entries().stream().noneMatch(CelExpr.CelMap.Entry::optionalEntry)) {
       for (CelExpr.CelMap.Entry entry : iterRangeExpr.map().entries()) {
         TranslatedValue keyTv = translateExpr(entry.key(), ast);
-        Expr<?> key = keyTv.z3Expr();
-        taints.add(keyTv.isApproximate());
         TranslatedValue valueTv = translateExpr(entry.value(), ast);
-        Expr<?> value = valueTv.z3Expr();
+        taints.add(keyTv.isApproximate());
         taints.add(valueTv.isApproximate());
-        iterationElements.add(new IterationElement(key, value));
-        allRangeElems.add(key);
-        allRangeElems.add(value);
+        iterationElements.add(new IterationElement(keyTv, valueTv));
       }
       allRangeElems.add(translateExpr(iterRangeExpr, ast).z3Expr());
     } else {
@@ -87,23 +85,23 @@ final class CelZ3ComprehensionTranslator {
     TranslatedValue accuTv = translateExpr(comp.accuInit(), ast);
     Expr<?> accu = accuTv.z3Expr();
     taints.add(accuTv.isApproximate());
+    List<BoolExpr> unverifieds = new ArrayList<>();
+    unverifieds.add(accuTv.mayHaveUnverifiedEntry());
     boolean isMap = iterRangeExpr.exprKind().getKind() == ExprKind.Kind.MAP;
-    boolean isTwoVar = !comp.iterVar2().isEmpty();
 
     for (IterationElement iterElem : iterationElements) {
       Expr<?> currentAccu = accu;
       accu =
           withIterationScope(
               comp,
-              iterElem.keyOrIndex,
-              iterElem.value,
+              iterElem,
               currentAccu,
               isMap,
-              isTwoVar,
               () -> {
                 TranslatedValue condTv = translateExpr(comp.loopCondition(), ast);
                 TranslatedValue stepTv = translateExpr(comp.loopStep(), ast);
                 taints.add(stepTv.isApproximate());
+                unverifieds.add(stepTv.mayHaveUnverifiedEntry());
                 return ctx.mkITE(
                     (BoolExpr) typeSystem.unwrapBool(condTv.z3Expr()),
                     stepTv.z3Expr(),
@@ -114,18 +112,17 @@ final class CelZ3ComprehensionTranslator {
     TranslatedValue resultTv =
         context.withScope(
             comp.accuVar(),
-            TranslatedValue.create(accu, typeSystem, CelZ3Exprs.mkOrFlattened(ctx, taints)),
+            TranslatedValue.create(accu, typeSystem, CelZ3Exprs.mkOrFlattened(ctx, taints))
+                .withMayHaveUnverifiedEntry(CelZ3Exprs.mkOrFlattened(ctx, unverifieds)),
             () -> translateExpr(comp.result(), ast));
     Expr<?> result = resultTv.z3Expr();
-    return TranslatedValue.create(
+    return resultTv.withZ3Expr(
         typeSystem.propagateErrorAndUnknown(
             "comprehension",
             result,
             allRangeElems,
             ImmutableList.<Expr<?>>builder().add(result).addAll(allRangeElems).build()),
-        celExpr,
-        typeSystem,
-        resultTv.isApproximate());
+        celExpr);
   }
 
   private static final class BoundedIteration {
@@ -213,12 +210,11 @@ final class CelZ3ComprehensionTranslator {
 
   private <T> T withIterationScope(
       CelComprehension comp,
-      Expr<?> keyOrIndex,
-      Expr<?> value,
+      IterationElement iterElem,
       Expr<?> currentAccu,
       boolean isMap,
-      boolean isTwoVar,
       Supplier<T> action) {
+    // Standard/extension macros never read fields or indices on accuVar inside loopStep.
     Supplier<T> bindAccu =
         () ->
             context.withScope(
@@ -226,46 +222,28 @@ final class CelZ3ComprehensionTranslator {
                 TranslatedValue.create(currentAccu, typeSystem, ctx.mkFalse()),
                 action);
 
-    if (isTwoVar) {
-      return context.withScope(
-          comp.iterVar(),
-          TranslatedValue.create(keyOrIndex, typeSystem, ctx.mkFalse()),
-          () ->
-              context.withScope(
-                  comp.iterVar2(),
-                  TranslatedValue.create(value, typeSystem, ctx.mkFalse()),
-                  bindAccu));
-    } else {
-      Expr<?> iterVal = isMap ? keyOrIndex : value;
-      return context.withScope(
-          comp.iterVar(), TranslatedValue.create(iterVal, typeSystem, ctx.mkFalse()), bindAccu);
-    }
+    boolean isTwoVar = !comp.iterVar2().isEmpty();
+    Supplier<T> inner =
+        isTwoVar ? () -> context.withScope(comp.iterVar2(), iterElem.valueTv, bindAccu) : bindAccu;
+    return context.withScope(
+        comp.iterVar(), (isTwoVar || isMap) ? iterElem.keyTv : iterElem.valueTv, inner);
   }
 
   private IterationElement getIterationElement(
-      Expr<?> xVal, IntExpr idx, Expr<?> iterRange, boolean isMap, boolean isTwoVar) {
-    Expr<?> keyOrIndex;
-    Expr<?> value;
-
+      Expr<?> xVal, IntExpr idx, TranslatedValue iterRangeTv, boolean isMap) {
     if (isMap) {
-      keyOrIndex = xVal;
-      if (isTwoVar) {
-        Expr<?> mapRef = typeSystem.getMapRef(iterRange);
-        ArrayExpr mapValues = (ArrayExpr) typeSystem.getMapValues(mapRef);
-        value = ctx.mkSelect(mapValues, keyOrIndex);
-      } else {
-        value = null;
-      }
-    } else {
-      if (isTwoVar) {
-        keyOrIndex = typeSystem.wrapInt(idx);
-        value = xVal;
-      } else {
-        keyOrIndex = null;
-        value = xVal;
-      }
+      return new IterationElement(
+          TranslatedValue.create(xVal, typeSystem, ctx.mkFalse())
+              .withMayHaveUnverifiedEntry(iterRangeTv.mayHaveUnverifiedEntry()),
+          iterRangeTv.withZ3Expr(
+              ctx.mkSelect(
+                  (ArrayExpr) typeSystem.getMapValues(typeSystem.getMapRef(iterRangeTv.z3Expr())),
+                  xVal),
+              Optional.empty()));
     }
-    return new IterationElement(keyOrIndex, value);
+    return new IterationElement(
+        TranslatedValue.create(typeSystem.wrapInt(idx), typeSystem, ctx.mkFalse()),
+        iterRangeTv.withZ3Expr(xVal, Optional.empty()));
   }
 
   private TranslatedValue unrollAllAndExists(
@@ -279,11 +257,9 @@ final class CelZ3ComprehensionTranslator {
       int unrollLimit) {
     CelComprehension comp = celExpr.comprehension();
     List<BoundedIteration> iterations = new ArrayList<>();
-    TranslatedValue accuInitTv = translateExpr(comp.accuInit(), ast);
-    Expr<?> accuInitExpr = accuInitTv.z3Expr();
+    Expr<?> accuInitExpr = translateExpr(comp.accuInit(), ast).z3Expr();
 
     boolean isMap = mapPresence != null;
-    boolean isTwoVar = !comp.iterVar2().isEmpty();
 
     for (int i = 0; i < unrollLimit; i++) {
       IntExpr idx = ctx.mkInt(i);
@@ -292,17 +268,14 @@ final class CelZ3ComprehensionTranslator {
 
       constrainIterationElement(idx, lengthExpr, xVal, inBounds, mapPresence, iterRangeTv.z3Expr());
 
-      IterationElement iterElem =
-          getIterationElement(xVal, idx, iterRangeTv.z3Expr(), isMap, isTwoVar);
+      IterationElement iterElem = getIterationElement(xVal, idx, iterRangeTv, isMap);
 
       TranslatedValue stepTv =
           withIterationScope(
               comp,
-              iterElem.keyOrIndex,
-              iterElem.value,
+              iterElem,
               accuInitExpr,
               isMap,
-              isTwoVar,
               () -> translateExpr(comp.loopStep(), ast));
       iterations.add(new BoundedIteration(inBounds, stepTv));
     }
@@ -325,11 +298,11 @@ final class CelZ3ComprehensionTranslator {
     Expr<?> chainedAccu = chainedAccuTv.z3Expr();
 
     boolean isMap = mapPresence != null;
-    boolean isTwoVar = !comp.iterVar2().isEmpty();
 
     List<BoolExpr> taints = new ArrayList<>();
     taints.add(chainedAccuTv.isApproximate());
     taints.add(iterRangeTv.isApproximate());
+    List<BoolExpr> unverifieds = new ArrayList<>();
 
     for (int i = 0; i < unrollLimit; i++) {
       IntExpr idx = ctx.mkInt(i);
@@ -339,27 +312,26 @@ final class CelZ3ComprehensionTranslator {
       constrainIterationElement(idx, lengthExpr, xVal, inBounds, mapPresence, iterRangeTv.z3Expr());
 
       Expr<?> currentAccu = chainedAccu;
-      IterationElement iterElem =
-          getIterationElement(xVal, idx, iterRangeTv.z3Expr(), isMap, isTwoVar);
+      IterationElement iterElem = getIterationElement(xVal, idx, iterRangeTv, isMap);
 
       TranslatedValue stepTv =
           withIterationScope(
               comp,
-              iterElem.keyOrIndex,
-              iterElem.value,
+              iterElem,
               currentAccu,
               isMap,
-              isTwoVar,
               () -> translateExpr(comp.loopStep(), ast));
 
       taints.add(ctx.mkAnd(inBounds, stepTv.isApproximate()));
+      unverifieds.add(CelZ3Exprs.mkAndFlattened(ctx, inBounds, stepTv.mayHaveUnverifiedEntry()));
       chainedAccu = ctx.mkITE(inBounds, stepTv.z3Expr(), currentAccu);
     }
 
     TranslatedValue resultTv =
         context.withScope(
             comp.accuVar(),
-            TranslatedValue.create(chainedAccu, typeSystem, CelZ3Exprs.mkOrFlattened(ctx, taints)),
+            TranslatedValue.create(chainedAccu, typeSystem, CelZ3Exprs.mkOrFlattened(ctx, taints))
+                .withMayHaveUnverifiedEntry(CelZ3Exprs.mkOrFlattened(ctx, unverifieds)),
             () -> translateExpr(comp.result(), ast));
 
     Expr<?> iterRangeExpr = iterRangeTv.z3Expr();
@@ -391,7 +363,8 @@ final class CelZ3ComprehensionTranslator {
                 CelZ3Exprs.mkOrFlattened(
                     ctx, resultTv.isApproximate(), isTruncated, isConditionUnmodeled));
 
-    return TranslatedValue.create(finalResult, celExpr, typeSystem, finalTaint);
+    return TranslatedValue.create(finalResult, celExpr, typeSystem, finalTaint)
+        .withMayHaveUnverifiedEntry(resultTv.mayHaveUnverifiedEntry());
   }
 
   private void constrainIterationElement(
@@ -538,12 +511,12 @@ final class CelZ3ComprehensionTranslator {
   }
 
   private static final class IterationElement {
-    private final Expr<?> keyOrIndex;
-    private final Expr<?> value;
+    private final TranslatedValue keyTv;
+    private final TranslatedValue valueTv;
 
-    private IterationElement(Expr<?> keyOrIndex, Expr<?> value) {
-      this.keyOrIndex = keyOrIndex;
-      this.value = value;
+    private IterationElement(TranslatedValue keyTv, TranslatedValue valueTv) {
+      this.keyTv = keyTv.withZ3Expr(keyTv.z3Expr(), Optional.empty());
+      this.valueTv = valueTv.withZ3Expr(valueTv.z3Expr(), Optional.empty());
     }
   }
 

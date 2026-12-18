@@ -90,7 +90,9 @@ final class CelZ3Equality {
         // Lists, maps and optionals compare by CEL equality, unless their guaranteed types make it
         // their terms'.
         structuralEq = typeSystem.getStructuralEquality(z3Arg0, z3Arg1);
-        if (!isExact(context.guaranteedType(arg0, ast), context.guaranteedType(arg1, ast))) {
+        if (isExact(context.guaranteedType(arg0, ast), context.guaranteedType(arg1, ast))) {
+          typeSystem.requireCanonicalMapValues();
+        } else {
           Optional<ValueModel> model =
               containers.stream().filter(m -> m.hasKind(type0) || m.hasKind(type1)).findFirst();
           if (model.isPresent()) {
@@ -100,18 +102,21 @@ final class CelZ3Equality {
                         both(model.get(), z3Arg0, z3Arg1),
                         model.get().equal(arg0, arg1, ast, taints, this),
                         structuralEq);
-          } else if (!CelZ3OperatorTranslator.isStaticallyKnown(type0)
-              && !CelZ3OperatorTranslator.isStaticallyKnown(type1)) {
-            // Performance only: a side with a known type isn't a list, map or optional here.
-            structuralEq =
-                approximateEqualityWhere(
-                    context.recordApproximation(
-                        "comparisons of lists, maps or optionals typed dyn",
-                        bothContainers(z3Arg0, z3Arg1)),
-                    z3Arg0,
-                    z3Arg1,
-                    structuralEq,
-                    taints);
+          } else {
+            typeSystem.requireCanonicalMapValues();
+            if (!CelZ3OperatorTranslator.isStaticallyKnown(type0)
+                && !CelZ3OperatorTranslator.isStaticallyKnown(type1)) {
+              // Performance only: a side with a known type isn't a list, map or optional here.
+              structuralEq =
+                  approximateEqualityWhere(
+                      context.recordApproximation(
+                          "comparisons of lists, maps or optionals typed dyn",
+                          bothContainers(z3Arg0, z3Arg1)),
+                      z3Arg0,
+                      z3Arg1,
+                      structuralEq,
+                      taints);
+            }
           }
         }
       }
@@ -230,6 +235,20 @@ final class CelZ3Equality {
     return approximateWhere(approximation, relation, exact, taints);
   }
 
+  /**
+   * Taints a comparison against a container literal longer than the unroll limit when either side
+   * has truncated selected-field rules.
+   */
+  BoolExpr truncatedFieldRuleTaint(TranslatedValue a, TranslatedValue b, int literalSize) {
+    if (literalSize <= comprehensionUnrollLimit) {
+      return ctx.mkFalse();
+    }
+    return context.recordUnrollLimitApproximation(
+        ctx.mkOr(
+            typeSystem.hasTruncatedFieldRule(a.z3Expr()),
+            typeSystem.hasTruncatedFieldRule(b.z3Expr())));
+  }
+
   /** Lists and maps compared up to the unroll limit may differ past it. */
   BoolExpr approximatePastUnrollLimit(
       IntExpr length, Expr<?> z3Expr0, Expr<?> z3Expr1, List<BoolExpr> taints) {
@@ -254,10 +273,13 @@ final class CelZ3Equality {
       return ctx.mkFalse();
     }
     return context.recordUnrollLimitApproximation(
-        CelZ3Exprs.mkOrFlattened(
+        CelZ3Exprs.mkAndFlattened(
             ctx,
-            typeSystem.hasTruncatedTypeConstraint(a.z3Expr()),
-            typeSystem.hasTruncatedTypeConstraint(b.z3Expr())));
+            context.anyTruncatedTypeConstraint(),
+            CelZ3Exprs.mkOrFlattened(
+                ctx,
+                typeSystem.hasTruncatedTypeConstraint(a.z3Expr()),
+                typeSystem.hasTruncatedTypeConstraint(b.z3Expr()))));
   }
 
   /** Whether values of these types are equal exactly when their terms are. */
