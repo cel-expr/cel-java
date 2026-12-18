@@ -23,6 +23,7 @@ import com.google.protobuf.ByteString;
 import com.google.protobuf.DynamicMessage;
 import com.google.protobuf.InvalidProtocolBufferException;
 import com.google.protobuf.Message;
+import com.google.protobuf.UninitializedMessageException;
 import dev.cel.common.annotations.Internal;
 import java.util.Optional;
 
@@ -93,7 +94,7 @@ public final class DynamicProto {
                     new InvalidProtocolBufferException(
                         String.format("no such descriptor for type: %s", messageTypeName)));
 
-    return merge(builder, any.getValue());
+    return merge(builder, any.getValue(), /* allowPartial= */ false);
   }
 
   /**
@@ -112,7 +113,11 @@ public final class DynamicProto {
       return input;
     }
 
-    return merge(maybeBuilder.get(), input.toByteString());
+    try {
+      return merge(maybeBuilder.get(), input.toByteString(), /* allowPartial= */ true);
+    } catch (InvalidProtocolBufferException e) {
+      throw new AssertionError("Failed to merge input message into the message builder", e);
+    }
   }
 
   /**
@@ -124,13 +129,16 @@ public final class DynamicProto {
    *   <li>2. Merging an Any packed message content into a concrete message
    * </ol>
    */
-  private Message merge(Message.Builder builder, ByteString inputBytes) {
+  private Message merge(Message.Builder builder, ByteString inputBytes, boolean allowPartial)
+      throws InvalidProtocolBufferException {
+    builder.mergeFrom(inputBytes, protoMessageFactory.getDescriptorPool().getExtensionRegistry());
+    if (allowPartial) {
+      return builder.buildPartial();
+    }
     try {
-      return builder
-          .mergeFrom(inputBytes, protoMessageFactory.getDescriptorPool().getExtensionRegistry())
-          .build();
-    } catch (InvalidProtocolBufferException e) {
-      throw new AssertionError("Failed to merge input message into the message builder", e);
+      return builder.build();
+    } catch (UninitializedMessageException e) {
+      throw e.asInvalidProtocolBufferException();
     }
   }
 
