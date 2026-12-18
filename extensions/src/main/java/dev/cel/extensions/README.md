@@ -1167,12 +1167,14 @@ The type-mapping between Java and CEL is as follows:
 | `java.util.List`, `T[]` (except `byte[]`) | `list` |
 | `java.util.Map` | `map` |
 | `java.util.Optional` | `optional_type` |
+| `enum` | `int` (enum constants) |
 
 ### Notes
 
 *   This is only supported for the planner runtime (e.g., `CelRuntimeFactory.plannerRuntimeBuilder()`).
 *   Native Java arrays are supported. `byte[]` maps to `bytes`, while other arrays map to `list`.
-*   Java `enum` properties are not currently supported and will be safely ignored during scanning.
+*   Java `enum` types require an explicit integer mapping via `CelExtensions.nativeTypesBuilder().addEnumValueExtractor(...)` (e.g., a stable numeric getter, or `Enum::ordinal` for in-memory-only enums; for open proto3/editions enums, map `UNRECOGNIZED` to a value unused by declared constants); unconfigured enums and duplicate values fail at build time.
+*   Unlike proto3 open enums (which accept arbitrary int32 values and default to `0`), Java enum fields map to closed CEL enums (`int`): unknown or out-of-range integers fail evaluation, and unset `null` enum fields default to the first declared constant's mapped value (or `0` for empty enums) with `has()` returning `false`. Unregistered enums in `dyn`/`Object` fields or activations pass through unchanged, like unregistered POJOs, to preserve `CombinedCelValueProvider` delegation.
 *   If there is a name collision with a Protobuf type, the protobuf type will take precedence.
 *   Instantiating new struct values (e.g., `Account{id: 1234}`) requires the class to have a no-argument constructor (public, protected, package-private, or private).
 *   Final fields are supported only in a **read-only** capacity; they cannot be populated when instantiating new struct values.
