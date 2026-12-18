@@ -211,6 +211,63 @@ public final class CelEnvironmentYamlParserTest {
   }
 
   @Test
+  public void environment_setExtensionVersionToNegativeInteger_throws() {
+    String yamlConfig =
+        "extensions:\n" //
+            + "  - name: 'lists'\n" //
+            + "    version: -1";
+
+    CelEnvironmentException e =
+        assertThrows(CelEnvironmentException.class, () -> ENVIRONMENT_PARSER.parse(yamlConfig));
+    assertThat(e)
+        .hasMessageThat()
+        .contains(
+            "ERROR: <input>:3:5: Unsupported version tag: version\n"
+                + " |     version: -1\n"
+                + " | ....^");
+  }
+
+  @Test
+  public void environment_setExtensionVersionToNegativeString_throws() {
+    String yamlConfig =
+        "extensions:\n" //
+            + "  - name: 'lists'\n" //
+            + "    version: '-1'";
+
+    CelEnvironmentException e =
+        assertThrows(CelEnvironmentException.class, () -> ENVIRONMENT_PARSER.parse(yamlConfig));
+    assertThat(e)
+        .hasMessageThat()
+        .contains(
+            "ERROR: <input>:3:5: Unsupported version tag: version\n"
+                + " |     version: '-1'\n"
+                + " | ....^");
+  }
+
+  @Test
+  public void environment_listsExtensionVersionGating() throws Exception {
+    Cel baseCel = CelFactory.plannerCelBuilder().build();
+
+    CelEnvironment listsV0Env =
+        ENVIRONMENT_PARSER.parse("extensions:\n  - name: 'lists'\n    version: 0");
+    Cel listsV0Cel = listsV0Env.extend(baseCel, CEL_OPTIONS);
+    assertThat(listsV0Cel.compile("[1, 2, 3].slice(0, 2)").hasError()).isFalse();
+    assertThat(listsV0Cel.compile("[[1], [2]].flatten()").hasError()).isTrue();
+    assertThat(listsV0Cel.compile("lists.range(3)").hasError()).isTrue();
+
+    CelEnvironment listsV1Env =
+        ENVIRONMENT_PARSER.parse("extensions:\n  - name: 'lists'\n    version: 1");
+    Cel listsV1Cel = listsV1Env.extend(baseCel, CEL_OPTIONS);
+    assertThat(listsV1Cel.compile("[[1], [2]].flatten()").hasError()).isFalse();
+    assertThat(listsV1Cel.compile("lists.range(3)").hasError()).isTrue();
+
+    CelEnvironment listsV2Env =
+        ENVIRONMENT_PARSER.parse("extensions:\n  - name: 'lists'\n    version: 2");
+    Cel listsV2Cel = listsV2Env.extend(baseCel, CEL_OPTIONS);
+    assertThat(listsV2Cel.compile("lists.range(3)").hasError()).isFalse();
+  }
+
+  @Test
   public void environment_setFunctions() throws Exception {
     String yamlConfig =
         "functions:\n"

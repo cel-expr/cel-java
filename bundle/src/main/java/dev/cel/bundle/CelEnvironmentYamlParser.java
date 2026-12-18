@@ -674,8 +674,12 @@ public final class CelEnvironmentYamlParser {
           break;
         case "version":
           if (validateYamlType(valueNode, YamlNodeType.INTEGER)) {
-            builder.setVersion(newInteger(ctx, valueNode));
-            break;
+            int versionInt = newInteger(ctx, valueNode);
+            if (versionInt >= 0) {
+              builder.setVersion(versionInt);
+              break;
+            }
+            // Fall-through
           } else if (validateYamlType(valueNode, YamlNodeType.STRING, YamlNodeType.TEXT)) {
             String versionStr = newString(ctx, valueNode);
             if (versionStr.equals("latest")) {
@@ -684,7 +688,7 @@ public final class CelEnvironmentYamlParser {
             }
 
             Integer versionInt = tryParse(versionStr);
-            if (versionInt != null) {
+            if (versionInt != null && versionInt >= 0) {
               builder.setVersion(versionInt);
               break;
             }

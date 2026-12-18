@@ -920,10 +920,7 @@ public abstract class CelEnvironment {
     /** Name of the extension (ex: bindings, optional, math, etc).". */
     public abstract String name();
 
-    /**
-     * Version of the extension. Presently, this field is ignored as CEL-Java extensions are not
-     * versioned.
-     */
+    /** Version of the extension. */
     public abstract int version();
 
     /** Builder for {@link ExtensionConfig}. */
@@ -1008,8 +1005,8 @@ public abstract class CelEnvironment {
         (options, version) -> CelExtensions.encoders(options),
         (options, version) -> CelExtensions.encoders(options)),
     MATH(
-        (options, version) -> CelExtensions.math(options, version),
-        (options, version) -> CelExtensions.math(options, version)),
+        (options, version) -> CelExtensions.math(version),
+        (options, version) -> CelExtensions.math(version)),
     OPTIONAL(
         (options, version) -> CelExtensions.optional(version),
         (options, version) -> CelExtensions.optional(version)),
@@ -1017,13 +1014,17 @@ public abstract class CelEnvironment {
         (options, version) -> CelExtensions.strings(),
         (options, version) -> CelExtensions.strings()),
     SETS(
-        (options, version) -> CelExtensions.sets(options),
-        (options, version) -> CelExtensions.sets(options)),
-    REGEX((options, version) -> CelExtensions.regex(), (options, version) -> CelExtensions.regex()),
-    LISTS((options, version) -> CelExtensions.lists(), (options, version) -> CelExtensions.lists()),
+        (options, version) -> CelExtensions.sets(version),
+        (options, version) -> CelExtensions.sets(version)),
+    REGEX(
+        (options, version) -> CelExtensions.regex(version),
+        (options, version) -> CelExtensions.regex(version)),
+    LISTS(
+        (options, version) -> CelExtensions.lists(version),
+        (options, version) -> CelExtensions.lists(version)),
     COMPREHENSIONS(
-        (options, version) -> CelExtensions.comprehensions(),
-        (options, version) -> CelExtensions.comprehensions());
+        (options, version) -> CelExtensions.comprehensions(version),
+        (options, version) -> CelExtensions.comprehensions(version));
 
     @SuppressWarnings("ImmutableEnumChecker")
     private final CompilerExtensionProvider compilerExtensionProvider;
