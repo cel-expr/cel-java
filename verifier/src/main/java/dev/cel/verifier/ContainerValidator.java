@@ -68,7 +68,9 @@ final class ContainerValidator {
     BoolExpr isList = typeSystem.isList(val);
     CelType elemType = listType.elemType();
     boolean convertsToJson = rules.convertsToJson();
-    if (FieldValidator.isDirectlyAssignable(guaranteed, listType, convertsToJson)) {
+    FieldRules elemRules = rules.listElement();
+    if (FieldValidator.isDirectlyAssignable(guaranteed, listType, convertsToJson)
+        && !elemRules.hasScalarRule()) {
       return FieldValidation.exact(ctx, val, isList);
     }
 
@@ -96,8 +98,8 @@ final class ContainerValidator {
       BoolExpr entryActive = CelZ3Exprs.mkAndFlattened(ctx, activeContainer, entryInBounds);
       FieldValidation entryResult =
           elementValidator.validate(
-              elemType, rules, elem, knownItemType, entryExprAt(entryExprs, i), entryActive);
-      acc.record(entryInBounds, entryResult, rules, elem);
+              elemType, elemRules, elem, knownItemType, entryExprAt(entryExprs, i), entryActive);
+      acc.record(entryInBounds, entryResult, elemRules, elem);
       if (convertsToJson) {
         rebuilder.appendList(entryInBounds, entryResult.value());
       }
@@ -109,8 +111,9 @@ final class ContainerValidator {
                 activeContainer, pastLimit, /* preserveLength= */ !pruneNulls, origSeq)
             : val;
     boolean validTail =
-        FieldValidator.isDirectlyAssignable(guaranteed, listType, /* unchangedInJson= */ false);
-    boolean mayHaveUnverifiedEntries = rules.unverifiedContainerEntry(val).isPresent();
+        FieldValidator.isDirectlyAssignable(guaranteed, listType, /* unchangedInJson= */ false)
+            && !elemRules.hasScalarRule();
+    boolean mayHaveUnverifiedEntries = elemRules.unverifiedContainerEntry(val).isPresent();
     return acc.finish(resultVal, pastLimit, validTail, mayHaveUnverifiedEntries);
   }
 
@@ -126,9 +129,12 @@ final class ContainerValidator {
     CelType elemType = mapType.valueType();
     MapType guaranteedMap = guaranteed instanceof MapType ? (MapType) guaranteed : DYN_MAP;
     boolean convertsToJson = rules.convertsToJson();
-    boolean needsKeyCheck = !guaranteedMap.keyType().equals(keyType);
+    FieldRules keyRules = rules.mapKey();
+    FieldRules valueRules = rules.mapValue();
+    boolean needsKeyCheck = !guaranteedMap.keyType().equals(keyType) || keyRules.hasScalarRule();
     boolean needsElemCheck =
-        !FieldValidator.isDirectlyAssignable(guaranteedMap.valueType(), elemType, convertsToJson);
+        !FieldValidator.isDirectlyAssignable(guaranteedMap.valueType(), elemType, convertsToJson)
+            || valueRules.hasScalarRule();
     if (!needsKeyCheck && !needsElemCheck) {
       return FieldValidation.exact(ctx, val, isMap);
     }
@@ -156,8 +162,6 @@ final class ContainerValidator {
     IntExpr origLen = ctx.mkLength(origSeq);
     ArrayExpr origPresence = (ArrayExpr) typeSystem.getMapPresence(origRef);
     ArrayExpr origValues = (ArrayExpr) typeSystem.getMapValues(origRef);
-    FieldRules keyRules = rules.mapKey();
-    FieldRules valueRules = rules.mapValue();
     ValidationAccumulator acc = new ValidationAccumulator(isMap, activeContainer);
     ContainerRebuilder rebuilder = new ContainerRebuilder();
 
@@ -197,7 +201,9 @@ final class ContainerValidator {
             ? rebuilder.finishMap(activeContainer, pastLimit, pruneNulls, origSeq, origPresence)
             : val;
     boolean validTail =
-        FieldValidator.isDirectlyAssignable(guaranteed, mapType, /* unchangedInJson= */ false);
+        FieldValidator.isDirectlyAssignable(guaranteed, mapType, /* unchangedInJson= */ false)
+            && !keyRules.hasScalarRule()
+            && !valueRules.hasScalarRule();
     boolean mayHaveUnverifiedEntries =
         (needsKeyCheck && keyRules.unverifiedContainerEntry(val).isPresent())
             || (needsElemCheck && valueRules.unverifiedContainerEntry(val).isPresent());

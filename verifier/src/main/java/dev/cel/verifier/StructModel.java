@@ -76,12 +76,27 @@ interface StructModel {
 
     /** Rules for validating keys of a map stored in this field. */
     default FieldRules mapKey() {
-      return this;
+      return NONE;
     }
 
     /** Rules for validating values of a map stored in this field. */
     default FieldRules mapValue() {
-      return this;
+      return convertsToJson() ? JSON : NONE;
+    }
+
+    /** Rules for validating elements of a list stored in this field. */
+    default FieldRules listElement() {
+      return convertsToJson() ? JSON : NONE;
+    }
+
+    /** Whether this field applies a width, float narrowing, or closed-enum rule. */
+    default boolean hasScalarRule() {
+      return false;
+    }
+
+    /** Applies any width, float narrowing, or closed-enum rule when writing {@code val}. */
+    default Optional<FieldValidation> applyScalarRule(Expr<?> val, BoolExpr guard) {
+      return Optional.empty();
     }
 
     /**

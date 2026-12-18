@@ -47,6 +47,7 @@ final class SelectTranslator {
   private final CelZ3TypeConstraintGenerator typeConstraintGenerator;
   private final BiFunction<CelExpr, CelAbstractSyntaxTree, TranslatedValue> exprTranslator;
   private final DefaultValues defaultValues;
+  private final ProtoStructModel protoStructModel;
 
   static final class FieldAccess {
     final BoolExpr presence;
@@ -61,12 +62,12 @@ final class SelectTranslator {
   private static final class DynamicMessageRead {
     private final Expr<?> value;
     private final BoolExpr isUndeclared;
-    private final BoolExpr unmodeledMessage;
+    private final BoolExpr approximation;
 
-    private DynamicMessageRead(Expr<?> value, BoolExpr isUndeclared, BoolExpr unmodeledMessage) {
+    private DynamicMessageRead(Expr<?> value, BoolExpr isUndeclared, BoolExpr approximation) {
       this.value = value;
       this.isUndeclared = isUndeclared;
-      this.unmodeledMessage = unmodeledMessage;
+      this.approximation = approximation;
     }
   }
 
@@ -121,7 +122,7 @@ final class SelectTranslator {
 
     Expr<?> presenceResult;
     Expr<?> valueResult;
-    BoolExpr unmodeledMessage = ctx.mkFalse();
+    BoolExpr approximation = ctx.mkFalse();
     BoolExpr presenceError = ctx.mkFalse();
 
     if (operandType instanceof MapType) {
@@ -131,6 +132,17 @@ final class SelectTranslator {
     } else if (operandType.kind() == CelKind.STRUCT) {
       FieldAccess msgAcc = getContainerAccess(/* isMap= */ false, operand, field, shouldEvaluate);
       presenceResult = msgAcc.presence;
+      BoolExpr isMessage = typeSystem.isMessage(operand);
+      if (!testOnly && operandExpr.getKind() != ExprKind.Kind.STRUCT) {
+        BoolExpr presentGuard =
+            CelZ3Exprs.mkAndFlattened(ctx, isMessage, msgAcc.presence, operandVerified);
+        approximation =
+            context
+                .findStructType(operandType.name())
+                .map(st ->
+                    protoStructModel.constrainSelectedField(st, field, msgAcc.value, presentGuard))
+                .orElseGet(ctx::mkFalse);
+      }
       if (operandTv.mayHaveUnverifiedEntry().isFalse()) {
         valueResult =
             (testOnly || isOptional)
@@ -140,7 +152,6 @@ final class SelectTranslator {
                     msgAcc.value,
                     defaultValues.getDefaultValueForType(extractAstTypeOrDefault(ast, exprId)));
       } else {
-        BoolExpr isMessage = typeSystem.isMessage(operand);
         DynamicMessageRead msgRead =
             translateDynamicMessageRead(
                 operand,
@@ -152,7 +163,7 @@ final class SelectTranslator {
                 isMessage,
                 operandVerified);
         presenceError = ctx.mkOr(ctx.mkNot(isMessage), msgRead.isUndeclared);
-        unmodeledMessage = msgRead.unmodeledMessage;
+        approximation = CelZ3Exprs.mkOrFlattened(ctx, approximation, msgRead.approximation);
         valueResult = ctx.mkITE(isMessage, msgRead.value, typeSystem.mkError());
       }
     } else {
@@ -181,7 +192,7 @@ final class SelectTranslator {
               shouldEvaluate,
               isMessage,
               operandVerified);
-      unmodeledMessage = msgRead.unmodeledMessage;
+      approximation = msgRead.approximation;
       Expr<?> mapRead = ctx.mkITE(mapAcc.presence, mapAcc.value, typeSystem.mkError());
       // Testing an undeclared field, or a field of something other than a map or message, errors.
       presenceError = ctx.mkOr(msgRead.isUndeclared, ctx.mkNot(ctx.mkOr(isMap, isMessage)));
@@ -225,10 +236,10 @@ final class SelectTranslator {
             ctx, typeSystem, fieldAccess, celExpr, ImmutableList.of(operandTv));
     // Map presence is only linked to the keys up to the unroll limit.
     return operandType.kind() == CelKind.STRUCT
-        ? result.withApproximation(unmodeledMessage)
+        ? result.withApproximation(approximation)
         : result.withApproximation(
             CelZ3Exprs.mkOrFlattened(
-                ctx, ctx.mkAnd(shouldEvaluate, context.isTruncatedMap(operand)), unmodeledMessage));
+                ctx, ctx.mkAnd(shouldEvaluate, context.isTruncatedMap(operand)), approximation));
   }
 
   private DynamicMessageRead translateDynamicMessageRead(
@@ -245,6 +256,7 @@ final class SelectTranslator {
     CelZ3Exprs.SwitchBuilder msgRead = CelZ3Exprs.SwitchBuilder.newBuilder(ctx);
     List<BoolExpr> isModeledType = new ArrayList<>();
     List<BoolExpr> isUndeclared = new ArrayList<>();
+    List<BoolExpr> selectTaints = new ArrayList<>();
     ImmutableList<StructType> structTypes =
         context.typeProvider().types().stream()
             .filter(t -> t instanceof StructType && !CelTypes.isWellKnownType(t.name()))
@@ -272,6 +284,7 @@ final class SelectTranslator {
                 guard,
                 typeConstraintGenerator.createTypeConstraintForType(
                     msgAcc.value, fieldType.get(), guard)));
+        selectTaints.add(protoStructModel.constrainSelectedField(type, field, msgAcc.value, guard));
       }
       msgRead.addCase(
           isType,
@@ -311,7 +324,8 @@ final class SelectTranslator {
     return new DynamicMessageRead(
         msgRead.build(ctx.mkITE(msgAcc.presence, msgAcc.value, unmodeledDefault)),
         ctx.mkAnd(isMessage, CelZ3Exprs.mkOrFlattened(ctx, isUndeclared)),
-        unmodeledMessage);
+        CelZ3Exprs.mkOrFlattened(
+            ctx, unmodeledMessage, CelZ3Exprs.mkOrFlattened(ctx, selectTaints)));
   }
 
   private static CelType extractAstTypeOrDefault(CelAbstractSyntaxTree ast, long id) {
@@ -325,12 +339,14 @@ final class SelectTranslator {
   SelectTranslator(
       CelZ3TranslationContext context,
       BiFunction<CelExpr, CelAbstractSyntaxTree, TranslatedValue> exprTranslator,
-      DefaultValues defaultValues) {
+      DefaultValues defaultValues,
+      ProtoStructModel protoStructModel) {
     this.context = context;
     this.ctx = context.ctx();
     this.typeSystem = context.typeSystem();
     this.typeConstraintGenerator = context.typeConstraintGenerator();
     this.exprTranslator = exprTranslator;
     this.defaultValues = defaultValues;
+    this.protoStructModel = protoStructModel;
   }
 }
