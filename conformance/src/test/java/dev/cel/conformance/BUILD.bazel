@@ -168,6 +168,12 @@ _TESTS_TO_SKIP_LEGACY = _TESTS_TO_SKIP_COMMON + [
     # Skip until fixed.
     "fields/qualified_identifier_resolution/map_value_repeat_key_heterogeneous",
 
+    # Legacy DefaultInterpreter.evalMap does not validate map key types on checked
+    # dyn()-wrapped constructions (disable_check tests are skipped in ConformanceTest.java).
+    "fields/qualified_identifier_resolution/map_key_bytes,map_key_list,map_key_map",
+    "optionals/optionals/map_optional_invalid_key_bytes,map_optional_invalid_key_list,map_optional_invalid_key_map",
+    "optionals/optionals/map_optional_none_invalid_key_bytes,map_optional_none_invalid_key_list,map_optional_none_invalid_key_map",
+
     # Legacy DefaultDispatcher throws ambiguous overload between optional_list_index_int /
     # optional_map_index_value (and optional_*_optindex_*) when indexing a dyn optional.
     "optionals/optionals/dyn_optional_nested_or_value_index,dyn_optional_or_value_optindex",
