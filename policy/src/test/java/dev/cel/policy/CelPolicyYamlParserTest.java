@@ -305,6 +305,62 @@ public final class CelPolicyYamlParserTest {
                 + " rule.variables");
   }
 
+  @Test
+  public void parseYamlPolicy_blockScalar(@TestParameter BlockScalarTestCase testCase)
+      throws Exception {
+    String policySource =
+        "name: blank_lines\n"
+            + "rule:\n"
+            + "  match:\n"
+            + "    - condition: "
+            + testCase.condition
+            + "      output: 'true'\n";
+
+    CelPolicy policy = POLICY_PARSER.parse(policySource);
+
+    assertThat(Iterables.getOnlyElement(policy.rule().matches()).condition().value())
+        .isEqualTo(testCase.expectedCondition);
+  }
+
+  private enum BlockScalarTestCase {
+    BLANK_LINE_BETWEEN_CLAUSES(
+        "|\n        request.auth.verified\n\n        && request.auth.claims.admin\n",
+        "        request.auth.verified\n\n        && request.auth.claims.admin"),
+    WHITESPACE_ONLY_LINE_SHORTER_THAN_INDENT(
+        "|\n        request.auth.verified\n   \n        && request.auth.claims.admin\n",
+        "        request.auth.verified\n   \n        && request.auth.claims.admin"),
+    LEADING_BLANK_LINES(
+        "|\n\n   \n        request.auth.verified\n", "        request.auth.verified"),
+    TRAILING_BLANK_LINES(
+        "|\n        request.auth.verified\n\n          \n", "        request.auth.verified"),
+    LEADING_TAB("|\n        \ttrue\n        && false\n", "        \ttrue\n        && false"),
+    EXPLICIT_INDENTATION_INDICATOR(
+        "|2\n          true\n        && false\n", "          true\n        && false"),
+    EMPTY("|\n", ""),
+    EMPTY_KEEP_CHOMPING("|+\n\n", ""),
+    BARE_CR_AFTER_INDICATOR("|\r        false &&\n        true\n", "false &&\ntrue\n"),
+    BARE_CR_ENDING_SCALAR("|\n        true\r", "true\n"),
+    INDENTED_TAB_ONLY_LINE(
+        "|\n        request.auth.verified\n        \t\n",
+        "        request.auth.verified\n        \t"),
+    CRLF_BLANK_LINE(
+        "|\r\n\r\n"
+            + "        request.auth.verified\r\n\r\n"
+            + "        && request.auth.claims.admin\r\n\r\n",
+        "        request.auth.verified\r\n\r\n        && request.auth.claims.admin\r"),
+    FOLDED_STYLE(
+        ">\n        request.auth.verified\n\n        || request.auth.claims.admin\n",
+        "        request.auth.verified\n\n        || request.auth.claims.admin");
+
+    private final String condition;
+    private final String expectedCondition;
+
+    BlockScalarTestCase(String condition, String expectedCondition) {
+      this.condition = condition;
+      this.expectedCondition = expectedCondition;
+    }
+  }
+
   private enum PolicyParseErrorTestCase {
     MALFORMED_YAML_DOCUMENT(
         "a:\na",
@@ -408,6 +464,9 @@ public final class CelPolicyYamlParserTest {
     UNSUPPORTED_POLICY_TAG(
         "inputs:\n" + "  - name: a\n" + "  - name: b",
         "ERROR: <input>:1:1: Unsupported policy tag: inputs\n" + " | inputs:\n" + " | ^"),
+    UNSUPPORTED_POLICY_TAG_ON_SECOND_LINE(
+        "name: test\n" + "inputs: a",
+        "ERROR: <input>:2:1: Unsupported policy tag: inputs\n" + " | inputs: a\n" + " | ^"),
     UNSUPPORTED_VARIABLE_TAG(
         "rule:\n" //
             + "  variables:\n" //
