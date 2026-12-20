@@ -52,6 +52,8 @@ java_library(
         "//common/types:type_providers",
         "//common/values",
         "//common/values:cel_byte_string",
+        "//common/values:cel_value_provider",
+        "//common/values:combined_cel_value_provider",
         "//compiler",
         "//compiler:compiler_builder",
         "//extensions",

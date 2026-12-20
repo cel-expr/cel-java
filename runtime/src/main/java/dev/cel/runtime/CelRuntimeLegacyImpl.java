@@ -210,9 +210,16 @@ public final class CelRuntimeLegacyImpl implements CelRuntime {
     }
 
     @Override
+    @Deprecated
     public CelRuntimeBuilder setValueProvider(CelValueProvider celValueProvider) {
       throw new UnsupportedOperationException(
           "setValueProvider is not supported for legacy runtime");
+    }
+
+    @Override
+    public CelRuntimeBuilder addValueProvider(CelValueProvider celValueProvider) {
+      throw new UnsupportedOperationException(
+          "addValueProvider is not supported for legacy runtime");
     }
 
     @Override

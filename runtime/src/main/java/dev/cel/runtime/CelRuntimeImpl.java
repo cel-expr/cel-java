@@ -20,6 +20,7 @@ import com.google.auto.value.AutoValue;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.ImmutableSet;
+import com.google.common.collect.Iterables;
 import com.google.common.util.concurrent.ListenableFuture;
 import com.google.common.util.concurrent.ListeningExecutorService;
 import com.google.errorprone.annotations.CanIgnoreReturnValue;
@@ -90,7 +91,9 @@ public abstract class CelRuntimeImpl implements CelRuntime {
 
   abstract @Nullable CelTypeProvider typeProvider();
 
-  abstract @Nullable CelValueProvider valueProvider();
+  abstract ImmutableSet<CelValueProvider> valueProviders();
+
+  abstract @Nullable CelValueProvider effectiveValueProvider();
 
   // Extension registry is unmodifiable. Just not marked as such from Protobuf's implementation.
   @SuppressWarnings("Immutable")
@@ -275,6 +278,7 @@ public abstract class CelRuntimeImpl implements CelRuntime {
   public static Builder newBuilder() {
     return new AutoValue_CelRuntimeImpl.Builder()
         .setFunctionBindings(ImmutableMap.of())
+        .setValueProviders(ImmutableSet.of())
         .setStandardFunctions(CelStandardFunctions.newBuilder().build())
         .setContainer(CelContainer.newBuilder().build())
         .setExtensionRegistry(ExtensionRegistry.getEmptyRegistry())
@@ -300,9 +304,6 @@ public abstract class CelRuntimeImpl implements CelRuntime {
     public abstract Builder setTypeProvider(CelTypeProvider celTypeProvider);
 
     @Override
-    public abstract Builder setValueProvider(CelValueProvider celValueProvider);
-
-    @Override
     public abstract Builder setContainer(CelContainer container);
 
     @Override
@@ -318,8 +319,13 @@ public abstract class CelRuntimeImpl implements CelRuntime {
 
     abstract CelTypeProvider typeProvider();
 
-    @Override
-    public abstract CelValueProvider valueProvider();
+    abstract Builder setValueProviders(ImmutableSet<CelValueProvider> valueProviders);
+
+    abstract ImmutableSet<CelValueProvider> valueProviders();
+
+    abstract Builder setEffectiveValueProvider(@Nullable CelValueProvider valueProvider);
+
+    abstract @Nullable CelValueProvider effectiveValueProvider();
 
     abstract CelAsyncEvaluationOptions asyncEvaluationOptions();
 
@@ -338,6 +344,34 @@ public abstract class CelRuntimeImpl implements CelRuntime {
     abstract ImmutableSet.Builder<String> lateBoundFunctionNamesBuilder();
 
     private final Map<String, CelFunctionBinding> mutableFunctionBindings = new HashMap<>();
+
+    @Override
+    @Deprecated
+    @CanIgnoreReturnValue
+    public Builder setValueProvider(CelValueProvider celValueProvider) {
+      return setValueProviders(ImmutableSet.of(checkNotNull(celValueProvider)))
+          .setEffectiveValueProvider(null);
+    }
+
+    @Override
+    @CanIgnoreReturnValue
+    public Builder addValueProvider(CelValueProvider celValueProvider) {
+      return setValueProviders(
+              ImmutableSet.<CelValueProvider>builder()
+                  .addAll(valueProviders())
+                  .add(checkNotNull(celValueProvider))
+                  .build())
+          .setEffectiveValueProvider(null);
+    }
+
+    @Override
+    public @Nullable CelValueProvider valueProvider() {
+      CelValueProvider effectiveValueProvider = effectiveValueProvider();
+      if (effectiveValueProvider != null) {
+        return effectiveValueProvider;
+      }
+      return valueProviders().isEmpty() ? null : combineValueProviders(valueProviders());
+    }
 
     @Override
     @CanIgnoreReturnValue
@@ -419,7 +453,7 @@ public abstract class CelRuntimeImpl implements CelRuntime {
     public Builder addLibraries(Iterable<? extends CelRuntimeLibrary> libraries) {
       checkNotNull(libraries);
       this.runtimeLibrariesBuilder().addAll(libraries);
-      return this;
+      return setEffectiveValueProvider(null);
     }
 
     abstract Builder setFunctionBindings(ImmutableMap<String, CelFunctionBinding> value);
@@ -524,23 +558,32 @@ public abstract class CelRuntimeImpl implements CelRuntime {
                   (newBinding, oldBinding) -> FunctionBindingImpl.merge(oldBinding, newBinding)));
       ImmutableMap<String, CelFunctionBinding> userFunctionBindings =
           ImmutableMap.copyOf(mutableFunctionBindings);
+      ImmutableSet<CelValueProvider> userValueProviders = valueProviders();
+      CelValueProvider previousEffectiveValueProvider = effectiveValueProvider();
       ImmutableSet<CelRuntimeLibrary> runtimeLibraries = runtimeLibrariesBuilder().build();
-      // Add libraries, such as extensions
-      for (CelRuntimeLibrary celLibrary : runtimeLibraries) {
-        if (celLibrary instanceof CelInternalRuntimeLibrary) {
-          ((CelInternalRuntimeLibrary) celLibrary)
-              .setRuntimeOptions(this, runtimeEquality, options());
-        } else {
-          celLibrary.setRuntimeOptions(this);
+      CelValueProvider valueProvider;
+      try {
+        setEffectiveValueProvider(null);
+        // Add libraries, such as extensions
+        for (CelRuntimeLibrary celLibrary : runtimeLibraries) {
+          if (celLibrary instanceof CelInternalRuntimeLibrary) {
+            ((CelInternalRuntimeLibrary) celLibrary)
+                .setRuntimeOptions(this, runtimeEquality, options());
+          } else {
+            celLibrary.setRuntimeOptions(this);
+          }
         }
+        valueProvider =
+            combineValueProviders(
+                ImmutableList.<CelValueProvider>builder()
+                    .add(protoMessageValueProvider)
+                    .addAll(valueProviders())
+                    .build());
+      } finally {
+        setValueProviders(userValueProviders);
+        setEffectiveValueProvider(previousEffectiveValueProvider);
       }
-
-      if (valueProvider() != null) {
-        protoMessageValueProvider =
-            CombinedCelValueProvider.combine(protoMessageValueProvider, valueProvider());
-      }
-      setValueProvider(protoMessageValueProvider);
-      CelValueConverter celValueConverter = protoMessageValueProvider.celValueConverter();
+      CelValueConverter celValueConverter = valueProvider.celValueConverter();
 
       CelTypeProvider messageTypeProvider =
           ProtoMessageTypeProvider.newBuilder()
@@ -570,7 +613,7 @@ public abstract class CelRuntimeImpl implements CelRuntime {
       ProgramPlanner planner =
           ProgramPlanner.newPlanner(
               combinedTypeProvider,
-              protoMessageValueProvider,
+              valueProvider,
               dispatcher,
               celValueConverter,
               container(),
@@ -582,7 +625,15 @@ public abstract class CelRuntimeImpl implements CelRuntime {
       setPlanner(planner);
 
       setFunctionBindings(userFunctionBindings);
+      setEffectiveValueProvider(valueProvider);
       return autoBuild();
+    }
+
+    private static CelValueProvider combineValueProviders(Collection<CelValueProvider> providers) {
+      if (providers.size() == 1) {
+        return Iterables.getOnlyElement(providers);
+      }
+      return CombinedCelValueProvider.combine(providers.toArray(new CelValueProvider[0]));
     }
   }
 }

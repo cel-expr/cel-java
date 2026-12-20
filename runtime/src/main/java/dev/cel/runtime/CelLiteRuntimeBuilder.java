@@ -50,13 +50,22 @@ public interface CelLiteRuntimeBuilder {
   CelLiteRuntimeBuilder addFunctionBindings(Iterable<CelFunctionBinding> bindings);
 
   /**
-   * Sets the {@link CelValueProvider} for resolving struct values during evaluation. Multiple
-   * providers can be combined using {@code CombinedCelValueProvider}. Note that if you intend to
-   * support proto messages in addition to custom struct values, protobuf value provider must be
-   * configured first before the custom value provider.
+   * Sets the {@link CelValueProvider} for resolving struct values during evaluation, replacing any
+   * previously configured value providers.
+   *
+   * @deprecated Use {@link #addValueProvider(CelValueProvider)} instead.
    */
   @CanIgnoreReturnValue
+  @Deprecated
   CelLiteRuntimeBuilder setValueProvider(CelValueProvider celValueProvider);
+
+  /**
+   * Adds a {@link CelValueProvider} for resolving struct values during evaluation. Values resolve
+   * from user-configured providers first, then library-registered providers, each in registration
+   * order.
+   */
+  @CanIgnoreReturnValue
+  CelLiteRuntimeBuilder addValueProvider(CelValueProvider celValueProvider);
 
   @CanIgnoreReturnValue
   CelLiteRuntimeBuilder addLibraries(CelLiteRuntimeLibrary... libraries);
