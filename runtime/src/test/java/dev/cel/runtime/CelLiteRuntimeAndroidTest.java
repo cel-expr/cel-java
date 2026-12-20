@@ -155,7 +155,7 @@ public class CelLiteRuntimeAndroidTest {
         (CelLiteRuntimeImpl.Builder) runtime.toRuntimeBuilder();
 
     assertThat(newRuntimeBuilder.celOptions).isEqualTo(celOptions);
-    assertThat(newRuntimeBuilder.celValueProvider).isSameInstanceAs(celValueProvider);
+    assertThat(newRuntimeBuilder.celValueProviders).containsExactly(celValueProvider);
     assertThat(newRuntimeBuilder.runtimeLibrariesBuilder.build()).containsExactly(runtimeExtension);
     assertThat(newRuntimeBuilder.standardFunctionBuilder.build())
         .containsExactly(intFunction, equalsOperator)

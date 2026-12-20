@@ -121,6 +121,31 @@ public class CelLiteRuntimeTest {
           .build();
 
   @Test
+  public void libraryRegisteredValueProvider_supportsMessageEquality() throws Exception {
+    CelLiteRuntime runtime =
+        CelLiteRuntimeFactory.newLiteRuntimeBuilder()
+            .setStandardFunctions(CelStandardFunctions.ALL_STANDARD_FUNCTIONS)
+            .addLibraries(
+                runtimeBuilder ->
+                    runtimeBuilder.addValueProvider(
+                        ProtoMessageLiteValueProvider.newInstance(
+                            TestAllTypesCelDescriptor.getDescriptor())),
+                CelListsRuntimeLibrary.lists())
+            .build();
+    CelAbstractSyntaxTree ast =
+        CEL_COMPILER
+            .compile(
+                "TestAllTypes{single_int64: 1} == TestAllTypes{single_int64: 1} &&"
+                    + " [TestAllTypes{single_int64: 1}, TestAllTypes{single_int64: 1}]"
+                    + ".distinct().size() == 1")
+            .getAst();
+
+    Object result = runtime.createProgram(ast).eval();
+
+    assertThat(result).isEqualTo(true);
+  }
+
+  @Test
   public void messageCreation_emptyMessage() throws Exception {
     CelAbstractSyntaxTree ast = CEL_COMPILER.compile("TestAllTypes{}").getAst();
 

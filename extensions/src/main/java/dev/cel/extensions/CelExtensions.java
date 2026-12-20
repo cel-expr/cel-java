@@ -499,11 +499,16 @@ public final class CelExtensions {
    *
    * <p>Refer to README.md for details on property discovery, type mapping, and limitations.
    *
-   * <p>Note: Passing classes with unsupported types or anonymous/local classes will result in an
-   * {@link IllegalArgumentException} when the runtime is built.
+   * <p>Note: Passing unsupported types, unconfigured enums, or anonymous/local classes will result
+   * in an {@link IllegalArgumentException}.
    */
   public static CelNativeTypesExtensions nativeTypes(Class<?>... classes) {
-    return CelNativeTypesExtensions.nativeTypes(classes);
+    return nativeTypesBuilder().addTypes(classes).build();
+  }
+
+  /** Returns a builder for configuring {@link CelNativeTypesExtensions}. */
+  public static CelNativeTypesExtensions.Builder nativeTypesBuilder() {
+    return new CelNativeTypesExtensions.Builder();
   }
 
   /**

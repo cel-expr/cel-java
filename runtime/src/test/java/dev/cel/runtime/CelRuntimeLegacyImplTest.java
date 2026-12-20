@@ -221,6 +221,15 @@ public final class CelRuntimeLegacyImplTest {
   }
 
   @Test
+  public void addValueProvider_legacyRuntime_throwsUnsupportedOperationException() {
+    CelRuntimeBuilder builder = CelRuntimeFactory.legacyCelRuntimeBuilder();
+
+    assertThrows(
+        UnsupportedOperationException.class,
+        () -> builder.addValueProvider((structType, fields) -> Optional.empty()));
+  }
+
+  @Test
   public void evalAsync_legacyInterpreter_throwsUnsupportedOperationException() throws Exception {
     CelCompiler compiler = CelCompilerFactory.standardCelCompilerBuilder().build();
     CelRuntime runtime = CelRuntimeFactory.legacyCelRuntimeBuilder().build();

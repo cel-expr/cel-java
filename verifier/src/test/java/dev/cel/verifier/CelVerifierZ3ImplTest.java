@@ -5147,6 +5147,8 @@ public final class CelVerifierZ3ImplTest {
         CEL.toCelBuilder()
             .addFunctionDeclarations(MAYBE_DECL)
             .addFunctionBindings(CelFunctionBinding.from("maybe_int", Long.class, x -> null))
+            // A combined value provider passes null function results through.
+            .addValueProvider((structType, fields) -> Optional.empty())
             .build(),
         "maybe(x)",
         "a function returned null"),

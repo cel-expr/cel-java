@@ -158,17 +158,24 @@ public interface CelRuntimeBuilder {
   CelRuntimeBuilder setTypeFactory(Function<String, Message.Builder> typeFactory);
 
   /**
-   * Sets the {@link CelValueProvider} for resolving struct values during evaluation. Multiple
-   * providers can be combined using {@code CombinedCelValueProvider}. Note that if you intend to
-   * support proto messages in addition to custom struct values, protobuf value provider must be
-   * configured first before the custom value provider.
+   * Sets the {@link CelValueProvider} for resolving struct values during evaluation, replacing any
+   * previously configured value providers. Only supported for the planner runtime.
    *
-   * <p>Note that this option is only supported for planner-based runtime.
+   * @deprecated Use {@link #addValueProvider(CelValueProvider)} instead.
    */
   @CanIgnoreReturnValue
+  @Deprecated
   CelRuntimeBuilder setValueProvider(CelValueProvider celValueProvider);
 
-  /** Returns the configured {@link CelValueProvider}, or null if not set. */
+  /**
+   * Adds a {@link CelValueProvider} for resolving struct values during evaluation. Values resolve
+   * from protobuf messages first, then user-configured providers, then library-registered
+   * providers, each in registration order. Only supported for the planner runtime.
+   */
+  @CanIgnoreReturnValue
+  CelRuntimeBuilder addValueProvider(CelValueProvider celValueProvider);
+
+  /** Returns the configured (possibly combined) {@link CelValueProvider}, or null if not set. */
   CelValueProvider valueProvider();
 
   /**

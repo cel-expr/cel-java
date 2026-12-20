@@ -89,6 +89,8 @@ import dev.cel.common.types.ProtoMessageTypeProvider;
 import dev.cel.common.types.SimpleType;
 import dev.cel.common.types.StructTypeReference;
 import dev.cel.common.values.CelByteString;
+import dev.cel.common.values.CelValueProvider;
+import dev.cel.common.values.CombinedCelValueProvider;
 import dev.cel.common.values.NullValue;
 import dev.cel.compiler.CelCompiler;
 import dev.cel.compiler.CelCompilerFactory;
@@ -109,6 +111,7 @@ import dev.cel.runtime.CelRuntime;
 import dev.cel.runtime.CelRuntime.Program;
 import dev.cel.runtime.CelRuntimeBuilder;
 import dev.cel.runtime.CelRuntimeFactory;
+import dev.cel.runtime.CelRuntimeLibrary;
 import dev.cel.runtime.CelStandardFunctions;
 import dev.cel.runtime.CelUnknownSet;
 import dev.cel.runtime.CelVariableResolver;
@@ -234,6 +237,60 @@ public final class CelImplTest {
     assertValidationResult(parseResult, PARSED_EXPR);
     CelValidationResult checkResult = cel.check(parseResult.getAst());
     assertValidationResult(checkResult, CHECKED_EXPR);
+  }
+
+  @Test
+  @SuppressWarnings("Immutable") // The test library records what it observes.
+  public void rebuild_libraryDoesNotObserveStaleValueProvider() {
+    List<CelValueProvider> observed = new ArrayList<>();
+    CelRuntimeLibrary library = runtimeBuilder -> observed.add(runtimeBuilder.valueProvider());
+    CelRuntime runtime = CelRuntimeFactory.plannerRuntimeBuilder().addLibraries(library).build();
+
+    CelRuntime unused = runtime.toRuntimeBuilder().build();
+
+    assertThat(observed).containsExactly(null, null);
+  }
+
+  @Test
+  public void valueProvider_unsetOnFreshBuilder_returnsNull() {
+    assertThat(CelFactory.plannerCelBuilder().valueProvider()).isNull();
+  }
+
+  @Test
+  public void addValueProvider_multipleProviders_combinedInOrder() {
+    CelValueProvider first = (structType, fields) -> Optional.empty();
+    CelValueProvider second = (structType, fields) -> Optional.empty();
+
+    CelValueProvider valueProvider =
+        CelFactory.plannerCelBuilder()
+            .addValueProvider(first)
+            .addValueProvider(second)
+            .valueProvider();
+
+    assertThat(((CombinedCelValueProvider) valueProvider).valueProviders())
+        .containsExactly(first, second)
+        .inOrder();
+  }
+
+  @Test
+  public void addValueProviderAfterToCelBuilder_valueProviderReturnsUserProvider() {
+    CelValueProvider provider = (structType, fields) -> Optional.empty();
+
+    CelBuilder builder =
+        CelFactory.plannerCelBuilder().build().toCelBuilder().addValueProvider(provider);
+
+    assertThat(builder.valueProvider()).isSameInstanceAs(provider);
+  }
+
+  @Test
+  @SuppressWarnings("deprecation") // Tests deprecated setValueProvider.
+  public void setValueProviderAfterToCelBuilder_valueProviderReturnsUserProvider() {
+    CelValueProvider provider = (structType, fields) -> Optional.empty();
+
+    CelBuilder builder =
+        CelFactory.plannerCelBuilder().build().toCelBuilder().setValueProvider(provider);
+
+    assertThat(builder.valueProvider()).isSameInstanceAs(provider);
   }
 
   @Test

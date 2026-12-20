@@ -215,17 +215,24 @@ public interface CelBuilder {
   CelBuilder setTypeFactory(Function<String, Message.Builder> typeFactory);
 
   /**
-   * Sets the {@code celValueProvider} for resolving values during evaluation. The provided value
-   * provider will be used first before falling back to the built-in {@link
-   * dev.cel.common.values.ProtoMessageValueProvider} for resolving protobuf messages.
+   * Sets the {@code celValueProvider} for resolving struct values during evaluation, replacing any
+   * previously configured value providers. Only supported for the planner runtime.
    *
-   * <p>Note that {@link CelOptions#enableCelValue()} must be enabled or this method will be a
-   * no-op.
+   * @deprecated Use {@link #addValueProvider(CelValueProvider)} instead.
    */
   @CanIgnoreReturnValue
+  @Deprecated
   CelBuilder setValueProvider(CelValueProvider celValueProvider);
 
-  /** Returns the configured {@link CelValueProvider}, or null if not set. */
+  /**
+   * Adds a {@link CelValueProvider} for resolving struct values during evaluation. Values resolve
+   * from protobuf messages first, then user-configured providers, then library-registered
+   * providers, each in registration order. Only supported for the planner runtime.
+   */
+  @CanIgnoreReturnValue
+  CelBuilder addValueProvider(CelValueProvider celValueProvider);
+
+  /** Returns the configured (possibly combined) {@link CelValueProvider}, or null if not set. */
   CelValueProvider valueProvider();
 
   /**

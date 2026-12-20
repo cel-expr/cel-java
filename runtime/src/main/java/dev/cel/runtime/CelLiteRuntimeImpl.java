@@ -20,20 +20,22 @@ import com.google.common.annotations.VisibleForTesting;
 import com.google.common.base.Preconditions;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableSet;
+import com.google.common.collect.Iterables;
 import javax.annotation.concurrent.ThreadSafe;
 import dev.cel.common.CelAbstractSyntaxTree;
 import dev.cel.common.CelContainer;
 import dev.cel.common.CelOptions;
 import dev.cel.common.types.CelTypeProvider;
 import dev.cel.common.types.DefaultTypeProvider;
-import dev.cel.common.values.CelValueConverter;
 import dev.cel.common.values.CelValueProvider;
+import dev.cel.common.values.CombinedCelValueProvider;
 import dev.cel.runtime.planner.ProgramPlanner;
 import dev.cel.runtime.standard.CelStandardFunction;
 import java.util.Arrays;
 import java.util.HashMap;
-import java.util.Map;
+import java.util.LinkedHashSet;
 import java.util.Optional;
+import java.util.Set;
 
 @ThreadSafe
 final class CelLiteRuntimeImpl implements CelLiteRuntime {
@@ -41,7 +43,7 @@ final class CelLiteRuntimeImpl implements CelLiteRuntime {
   private final CelOptions celOptions;
   private final ImmutableList<CelFunctionBinding> customFunctionBindings;
   private final ImmutableSet<CelStandardFunction> celStandardFunctions;
-  private final CelValueProvider celValueProvider;
+  private final ImmutableSet<CelValueProvider> celValueProviders;
   private final CelTypeProvider celTypeProvider;
   private final CelContainer celContainer;
   private final ImmutableSet<CelLiteRuntimeLibrary> runtimeLibraries;
@@ -61,9 +63,7 @@ final class CelLiteRuntimeImpl implements CelLiteRuntime {
             .addLibraries(runtimeLibraries)
             .setContainer(celContainer);
 
-    if (celValueProvider != null) {
-      builder.setValueProvider(celValueProvider);
-    }
+    celValueProviders.forEach(builder::addValueProvider);
 
     if (celTypeProvider != null) {
       builder.setTypeProvider(celTypeProvider);
@@ -79,7 +79,7 @@ final class CelLiteRuntimeImpl implements CelLiteRuntime {
     @VisibleForTesting final HashMap<String, CelFunctionBinding> customFunctionBindings;
     @VisibleForTesting final ImmutableSet.Builder<CelLiteRuntimeLibrary> runtimeLibrariesBuilder;
     @VisibleForTesting final ImmutableSet.Builder<CelStandardFunction> standardFunctionBuilder;
-    @VisibleForTesting CelValueProvider celValueProvider;
+    @VisibleForTesting final Set<CelValueProvider> celValueProviders;
     private CelContainer container;
     @VisibleForTesting final ImmutableSet.Builder<String> lateBoundFunctionNamesBuilder;
     @VisibleForTesting CelTypeProvider celTypeProvider;
@@ -121,8 +121,17 @@ final class CelLiteRuntimeImpl implements CelLiteRuntime {
     }
 
     @Override
+    @Deprecated
     public CelLiteRuntimeBuilder setValueProvider(CelValueProvider celValueProvider) {
-      this.celValueProvider = celValueProvider;
+      CelValueProvider provider = checkNotNull(celValueProvider);
+      celValueProviders.clear();
+      celValueProviders.add(provider);
+      return this;
+    }
+
+    @Override
+    public CelLiteRuntimeBuilder addValueProvider(CelValueProvider celValueProvider) {
+      celValueProviders.add(checkNotNull(celValueProvider));
       return this;
     }
 
@@ -192,19 +201,30 @@ final class CelLiteRuntimeImpl implements CelLiteRuntime {
       assertAllowedCelOptions(celOptions);
       ImmutableList<CelFunctionBinding> userFunctionBindings =
           ImmutableList.copyOf(customFunctionBindings.values());
+      ImmutableSet<CelValueProvider> userValueProviders = ImmutableSet.copyOf(celValueProviders);
+      ImmutableSet<CelLiteRuntimeLibrary> runtimeLibs = runtimeLibrariesBuilder.build();
+      CelValueProvider celValueProvider;
+      try {
+        for (CelLiteRuntimeLibrary lib : runtimeLibs) {
+          if (!(lib instanceof CelInternalLiteRuntimeLibrary)) {
+            lib.setRuntimeOptions(this);
+          }
+        }
+        celValueProvider = combineValueProviders(celValueProviders);
+      } finally {
+        celValueProviders.clear();
+        celValueProviders.addAll(userValueProviders);
+      }
       // MessageLite.equals compares unknown fields by wire order, unlike full Message.equals, so
       // version-skewed messages with reordered unknown fields would otherwise compare unequal.
       RuntimeEquality runtimeEquality =
           ProtoLiteRuntimeEquality.create(
               celOptions.toBuilder().enableProtoDifferencerEquality(true).build(),
               celValueProvider);
-      ImmutableSet<CelLiteRuntimeLibrary> runtimeLibs = runtimeLibrariesBuilder.build();
       for (CelLiteRuntimeLibrary lib : runtimeLibs) {
         if (lib instanceof CelInternalLiteRuntimeLibrary) {
           ((CelInternalLiteRuntimeLibrary) lib)
               .setRuntimeOptions(this, runtimeEquality, celOptions);
-        } else {
-          lib.setRuntimeOptions(this);
         }
       }
 
@@ -251,25 +271,21 @@ final class CelLiteRuntimeImpl implements CelLiteRuntime {
           userFunctionBindings,
           standardFunctions,
           runtimeLibs,
-          celValueProvider,
+          userValueProviders,
           celTypeProvider,
           container);
     }
 
+    private static CelValueProvider combineValueProviders(Set<CelValueProvider> providers) {
+      if (providers.size() <= 1) {
+        return Iterables.getFirst(providers, (structType, fields) -> Optional.empty());
+      }
+      return CombinedCelValueProvider.combine(providers.toArray(new CelValueProvider[0]));
+    }
+
     private Builder() {
       this.celOptions = CelOptions.DEFAULT;
-      this.celValueProvider =
-          new CelValueProvider() {
-            @Override
-            public Optional<Object> newValue(String structType, Map<String, Object> fields) {
-              return Optional.empty();
-            }
-
-            @Override
-            public CelValueConverter celValueConverter() {
-              return CelValueConverter.getDefaultInstance();
-            }
-          };
+      this.celValueProviders = new LinkedHashSet<>();
       this.customFunctionBindings = new HashMap<>();
       this.standardFunctionBuilder = ImmutableSet.builder();
       this.runtimeLibrariesBuilder = ImmutableSet.builder();
@@ -288,7 +304,7 @@ final class CelLiteRuntimeImpl implements CelLiteRuntime {
       ImmutableList<CelFunctionBinding> customFunctionBindings,
       ImmutableSet<CelStandardFunction> celStandardFunctions,
       ImmutableSet<CelLiteRuntimeLibrary> runtimeLibraries,
-      CelValueProvider celValueProvider,
+      ImmutableSet<CelValueProvider> celValueProviders,
       CelTypeProvider celTypeProvider,
       CelContainer celContainer) {
     this.planner = planner;
@@ -296,7 +312,7 @@ final class CelLiteRuntimeImpl implements CelLiteRuntime {
     this.customFunctionBindings = customFunctionBindings;
     this.celStandardFunctions = celStandardFunctions;
     this.runtimeLibraries = runtimeLibraries;
-    this.celValueProvider = celValueProvider;
+    this.celValueProviders = celValueProviders;
     this.celTypeProvider = celTypeProvider;
     this.celContainer = celContainer;
   }

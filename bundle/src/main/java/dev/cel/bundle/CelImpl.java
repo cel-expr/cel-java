@@ -335,8 +335,16 @@ final class CelImpl implements Cel, EnvVisitable {
     }
 
     @Override
+    @Deprecated
+    @SuppressWarnings("deprecation") // Retained for deprecated setValueProvider delegation.
     public CelBuilder setValueProvider(CelValueProvider celValueProvider) {
       runtimeBuilder.setValueProvider(celValueProvider);
+      return this;
+    }
+
+    @Override
+    public CelBuilder addValueProvider(CelValueProvider celValueProvider) {
+      runtimeBuilder.addValueProvider(celValueProvider);
       return this;
     }
 

@@ -681,7 +681,11 @@ cel_android_library(
 
 java_library(
     name = "native",
-    srcs = ["CelNativeTypesExtensions.java"],
+    srcs = [
+        "CelIgnore.java",
+        "CelName.java",
+        "CelNativeTypesExtensions.java",
+    ],
     tags = [
     ],
     deps = [
@@ -699,6 +703,7 @@ java_library(
         "//common/values:cel_value_provider",
         "//compiler:compiler_builder",
         "//runtime",
+        "//runtime:lite_runtime",
         "@maven//:com_google_errorprone_error_prone_annotations",
         "@maven//:com_google_guava_guava",
         "@maven//:org_jspecify_jspecify",
