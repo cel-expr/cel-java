@@ -267,7 +267,7 @@ final class CelZ3CounterexampleGenerator {
   }
 
   private Value extractMap(Expr<?> mapRef) {
-    long length = evaluateLength(ctx.mkLength(typeSystem.getMapKeys(mapRef)));
+    long length = evaluateLength(typeSystem.getMapLen(mapRef));
     // Entries past the unroll limit are unconstrained, so they may violate the declared type.
     boolean isExact = length <= comprehensionUnrollLimit;
     long limit = isExact ? length : Math.min(length, MAX_ELEMENTS_TO_PRINT);
@@ -277,7 +277,7 @@ final class CelZ3CounterexampleGenerator {
     Set<Object> runtimeKeys = new HashSet<>();
     ArrayExpr keySet = ctx.mkConstArray(typeSystem.celValueSort(), ctx.mkFalse());
     for (long i = 0; i < limit; i++) {
-      Expr<?> key = evaluate(ctx.mkNth(typeSystem.getMapKeys(mapRef), ctx.mkInt(i)));
+      Expr<?> key = evaluate(typeSystem.getMapKey(mapRef, (int) i));
       keySet = ctx.mkStore(keySet, key, ctx.mkTrue());
       if (!seenKeys.add(key)
           || !evaluate(ctx.mkSelect((ArrayExpr) typeSystem.getMapPresence(mapRef), key)).isTrue()) {
@@ -296,8 +296,8 @@ final class CelZ3CounterexampleGenerator {
       }
       entries.add(keyValue.display + ": " + value.display);
     }
-    // Maps nested in dyn values aren't constrained to be well formed: the size comes from the key
-    // sequence and membership from the presence array, so they must agree.
+    // Maps nested in dyn values aren't constrained to be well formed: the size comes from map_len
+    // and membership from the presence array, so they must agree.
     isExact =
         isExact
             && seenKeys.size() == length

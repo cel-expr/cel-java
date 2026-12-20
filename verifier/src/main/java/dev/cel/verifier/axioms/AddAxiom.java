@@ -45,6 +45,22 @@ final class AddAxiom {
     };
   }
 
+  @SuppressWarnings("Immutable") // Actually immutable -- BiFunction just isn't annotated as such.
+  private static CelZ3FunctionAxiom.BinaryTranslator createConcatTranslator(
+      String freshName,
+      BiFunction<CelZ3TypeSystem, Expr<?>, BoolExpr> isType,
+      BiFunction<CelZ3TypeSystem, Expr<?>, Expr<?>> get,
+      BiFunction<CelZ3TypeSystem, Expr<?>, Expr<?>> wrap) {
+    return (ctx, ts, sink, l, r) -> {
+      Expr<?> res = ctx.mkFreshConst(freshName, ctx.getStringSort());
+      sink.accept(
+          ctx.mkImplies(
+              ctx.mkAnd(isType.apply(ts, l), isType.apply(ts, r)),
+              ctx.mkEq(res, ts.mkConcatSafe(get.apply(ts, l), get.apply(ts, r)))));
+      return Optional.of(wrap.apply(ts, res));
+    };
+  }
+
   static final CelZ3FunctionAxiom INSTANCE =
       CelZ3FunctionAxiom.newBuilder(StandardFunction.ADD.functionDecl())
           .addBinaryOverloadTranslator(
@@ -93,12 +109,18 @@ final class AddAxiom {
                               ctx.mkFPRoundNearestTiesToEven(), ts.getDouble(l), ts.getDouble(r)))))
           .addBinaryOverloadTranslator(
               StandardFunction.Overload.Arithmetic.ADD_STRING.celOverloadDecl(),
-              (ctx, ts, sink, l, r) ->
-                  Optional.of(ts.wrapString(ts.mkConcatSafe(ts.getString(l), ts.getString(r)))))
+              createConcatTranslator(
+                  "!add_string",
+                  CelZ3TypeSystem::isString,
+                  CelZ3TypeSystem::getString,
+                  CelZ3TypeSystem::wrapString))
           .addBinaryOverloadTranslator(
               StandardFunction.Overload.Arithmetic.ADD_BYTES.celOverloadDecl(),
-              (ctx, ts, sink, l, r) ->
-                  Optional.of(ts.wrapBytes(ts.mkConcatSafe(ts.getBytes(l), ts.getBytes(r)))))
+              createConcatTranslator(
+                  "!add_bytes",
+                  CelZ3TypeSystem::isBytes,
+                  CelZ3TypeSystem::getBytes,
+                  CelZ3TypeSystem::wrapBytes))
           .addBinaryOverloadTranslator(
               StandardFunction.Overload.Arithmetic.ADD_LIST.celOverloadDecl(),
               (ctx, ts, sink, l, r) -> {

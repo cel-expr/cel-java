@@ -43,6 +43,7 @@ final class TypeAxiom {
                 Preconditions.checkArgument(argApproximations.size() == 1);
 
                 Expr<?> val = unwrappedArgs.get(0);
+                constraintSink.accept(typeSystem.isValidStructTypeName(val));
                 Expr<?> result = getTypeExpression(ctx, typeSystem, val);
 
                 // An approximate argument may have a different kind (or be an error) at runtime.
