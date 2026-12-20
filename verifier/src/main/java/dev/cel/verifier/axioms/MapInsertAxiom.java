@@ -18,7 +18,7 @@ package dev.cel.verifier.axioms;
 import com.microsoft.z3.ArrayExpr;
 import com.microsoft.z3.BoolExpr;
 import com.microsoft.z3.Expr;
-import com.microsoft.z3.SeqExpr;
+import com.microsoft.z3.IntExpr;
 import dev.cel.extensions.CelComprehensionsExtensions;
 import java.util.Optional;
 
@@ -53,12 +53,9 @@ final class MapInsertAxiom {
                 ArrayExpr newPresence = ctx.mkStore(oldPresence, keyVal, ctx.mkTrue());
 
                 BoolExpr keyAlreadyPresent = (BoolExpr) ctx.mkSelect(oldPresence, keyVal);
-                SeqExpr<?> oldKeys = typeSystem.getMapKeys(oldMapRef);
-                Expr<?> newKeys =
-                    ctx.mkITE(
-                        keyAlreadyPresent,
-                        oldKeys,
-                        typeSystem.mkConcatSafe(oldKeys, ctx.mkUnit(keyVal)));
+                IntExpr oldLen = typeSystem.getMapLen(oldMapRef);
+                Expr<?> newLen =
+                    ctx.mkITE(keyAlreadyPresent, oldLen, ctx.mkAdd(oldLen, ctx.mkInt(1)));
 
                 constraintSink.accept(
                     ctx.mkImplies(
@@ -69,7 +66,7 @@ final class MapInsertAxiom {
                         ctx.mkEq(typeSystem.getMapPresence(newMapRef), newPresence)));
                 constraintSink.accept(
                     ctx.mkImplies(
-                        isMapAndValidKey, ctx.mkEq(typeSystem.getMapKeys(newMapRef), newKeys)));
+                        isMapAndValidKey, ctx.mkEq(typeSystem.getMapLen(newMapRef), newLen)));
 
                 Expr<?> result =
                     ctx.mkITE(

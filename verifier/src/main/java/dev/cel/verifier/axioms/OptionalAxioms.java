@@ -85,8 +85,7 @@ final class OptionalAxioms {
             ts.isBytes(val), ctx.mkEq(ctx.mkLength((SeqExpr) ts.getBytes(val)), ctx.mkInt(0))),
         ctx.mkAnd(
             ts.isList(val), ctx.mkEq(ctx.mkLength(ts.getSeq(ts.getListRef(val))), ctx.mkInt(0))),
-        ctx.mkAnd(
-            ts.isMap(val), ctx.mkEq(ctx.mkLength(ts.getMapKeys(ts.getMapRef(val))), ctx.mkInt(0))),
+        ctx.mkAnd(ts.isMap(val), ctx.mkEq(ts.getMapLen(ts.getMapRef(val)), ctx.mkInt(0))),
         ctx.mkAnd(
             ts.isMessage(val),
             ctx.mkEq(
