@@ -172,6 +172,10 @@ _TESTS_TO_SKIP_LEGACY = _TESTS_TO_SKIP_COMMON + [
     # optional_map_index_value (and optional_*_optindex_*) when indexing a dyn optional.
     "optionals/optionals/dyn_optional_nested_or_value_index,dyn_optional_or_value_optindex",
 
+    # Legacy DefaultInterpreter.evalMap / cel.@mapInsert does not validate map key types on
+    # checked dyn()-wrapped constructions.
+    "macros2/transformMapEntry/invalid_key_bytes,invalid_key_list,invalid_key_map",
+
     # com.google.protobuf.TextFormat does not conform to the spec. Unknown enum values are supposed
     # to be allowed in proto3. Currently they are rejected.
     # "enums/legacy_proto3/select_big",
