@@ -27,6 +27,7 @@ import com.google.protobuf.Duration;
 import com.google.protobuf.Timestamp;
 import com.google.testing.junit.testparameterinjector.TestParameter;
 import com.google.testing.junit.testparameterinjector.TestParameterInjector;
+import dev.cel.checker.Types.TypeComplexityLimitExceededException;
 import dev.cel.common.CelAbstractSyntaxTree;
 import dev.cel.common.CelContainer;
 import dev.cel.common.CelFunctionDecl;
@@ -127,6 +128,49 @@ public class TypesTest {
     assertThat(Types.isAssignable(subs, intType, CUSTOM_INT)).isEqualTo(subs);
     // But not the other way around.
     assertThat(Types.isAssignable(subs, CUSTOM_INT, intType)).isNull();
+
+    CelType typeOfInt = TypeType.create(SimpleType.INT);
+    assertThat(Types.isAssignable(subs, typeOfInt, CUSTOM_TYPE)).isEqualTo(subs);
+    assertThat(Types.isAssignable(subs, CUSTOM_TYPE, typeOfInt)).isNull();
+  }
+
+  @Test
+  public void isAssignable_lists_unbounded() {
+    Map<CelType, CelType> subs = new HashMap<>();
+    CelType typeParamA = TypeParamType.create("A");
+
+    assertThat(
+            Types.isAssignable(
+                subs,
+                ImmutableList.of(SimpleType.INT, SimpleType.STRING),
+                ImmutableList.of(typeParamA, SimpleType.STRING)))
+        .containsExactly(typeParamA, SimpleType.INT);
+    assertThat(
+            Types.isAssignable(
+                subs,
+                ImmutableList.of(SimpleType.INT, SimpleType.STRING),
+                ImmutableList.of(typeParamA, SimpleType.INT)))
+        .isNull();
+    assertThat(
+            Types.isAssignable(
+                subs,
+                ImmutableList.of(SimpleType.INT),
+                ImmutableList.of(typeParamA, SimpleType.INT)))
+        .isNull();
+  }
+
+  @Test
+  public void inferenceContext_unboundedSpecializeAndFinalize() {
+    InferenceContext context = new InferenceContext();
+    CelType typeParamA = context.newTypeVar("A");
+    CelType typeParamB = context.newTypeVar("B");
+    assertThat(context.isAssignable(SimpleType.INT, typeParamA)).isTrue();
+    CelType mapType = MapType.create(typeParamA, typeParamB);
+
+    assertThat(context.specialize(mapType)).isEqualTo(MapType.create(SimpleType.INT, typeParamB));
+    assertThat(context.specialize(ImmutableList.of(mapType)))
+        .containsExactly(MapType.create(SimpleType.INT, typeParamB));
+    assertThat(context.finalize(mapType)).isEqualTo(MapType.create(SimpleType.INT, SimpleType.DYN));
   }
 
   @Test
@@ -1505,6 +1549,69 @@ public class TypesTest {
 
     assertThat(result1).isEmpty();
     assertThat(result2).isEmpty();
+  }
+
+  @Test
+  public void complexityLimit_deeplyNestedSharedMapType_exceedsLimit() {
+    CelType deepMap = SimpleType.INT;
+    for (int i = 0; i < 25; i++) {
+      deepMap = MapType.create(deepMap, deepMap);
+    }
+    CelType sharedMap = deepMap;
+
+    assertThrows(
+        TypeComplexityLimitExceededException.class,
+        () -> Types.substituteTypeParams(ImmutableMap.of(), sharedMap, false, 64));
+    assertThrows(
+        TypeComplexityLimitExceededException.class,
+        () -> Types.isAssignable(ImmutableMap.of(), sharedMap, sharedMap, 64));
+    assertThrows(
+        TypeComplexityLimitExceededException.class,
+        () -> Types.join(new HashMap<>(), sharedMap, sharedMap, 64));
+  }
+
+  @Test
+  public void complexityLimit_deeplyNestedTypeVars_exceedsLimitWithoutStackOverflow() {
+    Map<CelType, CelType> deepSubs = new HashMap<>();
+    CelType deepLhs = TypeParamType.create("D0");
+    CelType curLhs = deepLhs;
+    for (int i = 1; i <= 50000; i++) {
+      CelType next = TypeParamType.create("D" + i);
+      deepSubs.put(curLhs, ListType.create(next));
+      curLhs = next;
+    }
+    CelType deepRhs = TypeParamType.create("E0");
+    CelType curRhs = deepRhs;
+    for (int i = 1; i <= 50000; i++) {
+      CelType next = TypeParamType.create("E" + i);
+      deepSubs.put(curRhs, ListType.create(next));
+      curRhs = next;
+    }
+    CelType targetTypeVar = TypeParamType.create("T");
+
+    assertThrows(
+        TypeComplexityLimitExceededException.class,
+        () -> Types.isAssignable(deepSubs, deepLhs, targetTypeVar, 64));
+    assertThrows(
+        TypeComplexityLimitExceededException.class,
+        () -> Types.isAssignable(deepSubs, deepLhs, deepRhs, 64));
+    assertThrows(
+        TypeComplexityLimitExceededException.class,
+        () -> Types.join(new HashMap<>(deepSubs), deepLhs, deepRhs, 64));
+    assertThrows(
+        TypeComplexityLimitExceededException.class,
+        () -> Types.substituteTypeParams(deepSubs, deepLhs, true, 64));
+  }
+
+  @Test
+  public void substitute_nonTypeParamKey_substitutesMatchingTypes() {
+    OpaqueType placeholder = OpaqueType.create("%tmp");
+    ImmutableMap<CelType, CelType> subs = ImmutableMap.of(placeholder, SimpleType.INT);
+    CelType target = MapType.create(placeholder, SimpleType.STRING);
+
+    CelType result = Types.substitute(subs, target, /* typeParamToDyn= */ false);
+
+    assertThat(result).isEqualTo(MapType.create(SimpleType.INT, SimpleType.STRING));
   }
 
   @SuppressWarnings("deprecation") // Testing deprecated enableHomogeneousLiterals option.

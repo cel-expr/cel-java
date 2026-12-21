@@ -202,31 +202,117 @@ public final class Types {
     }
   }
 
+  static final class TypeComplexityLimitExceededException extends Exception {
+    TypeComplexityLimitExceededException() {}
+  }
+
+  private static final class NodeBudget {
+    private static final NodeBudget UNBOUNDED = new NodeBudget(-1);
+
+    private final boolean unbounded;
+    private int remainingNodes;
+
+    private NodeBudget(int maxNodes) {
+      this.unbounded = maxNodes < 0;
+      this.remainingNodes = maxNodes;
+    }
+
+    private static NodeBudget create(int maxTypeComplexity) {
+      Preconditions.checkArgument(maxTypeComplexity != 0, "maxTypeComplexity cannot be 0");
+      return maxTypeComplexity < 0 ? UNBOUNDED : new NodeBudget(maxTypeComplexity);
+    }
+
+    private void consumeNode() throws TypeComplexityLimitExceededException {
+      if (unbounded) {
+        return;
+      }
+      if (remainingNodes <= 0) {
+        throw new TypeComplexityLimitExceededException();
+      }
+      remainingNodes--;
+    }
+  }
+
+  private static final class ComplexityBudget {
+    private static final long STEPS_PER_COMPLEXITY_UNIT = 8L;
+    private static final ComplexityBudget UNBOUNDED = new ComplexityBudget(-1);
+
+    private final int maxTypeComplexity;
+    private final long maxSteps;
+    private long remainingSteps;
+
+    private ComplexityBudget(int maxTypeComplexity) {
+      this.maxTypeComplexity = maxTypeComplexity;
+      this.maxSteps = maxTypeComplexity < 0 ? -1L : STEPS_PER_COMPLEXITY_UNIT * maxTypeComplexity;
+      this.remainingSteps = maxSteps;
+    }
+
+    private static ComplexityBudget create(int maxTypeComplexity) {
+      Preconditions.checkArgument(maxTypeComplexity != 0, "maxTypeComplexity cannot be 0");
+      return maxTypeComplexity < 0 ? UNBOUNDED : new ComplexityBudget(maxTypeComplexity);
+    }
+
+    private NodeBudget newNodeBudget() {
+      return maxTypeComplexity < 0 ? NodeBudget.UNBOUNDED : new NodeBudget(maxTypeComplexity);
+    }
+
+    private void reset() {
+      if (maxSteps >= 0) {
+        remainingSteps = maxSteps;
+      }
+    }
+
+    private void consumeStep() throws TypeComplexityLimitExceededException {
+      if (maxSteps < 0) {
+        return;
+      }
+      if (remainingSteps <= 0) {
+        throw new TypeComplexityLimitExceededException();
+      }
+      remainingSteps--;
+    }
+  }
+
   /** Tests whether the {@code type} is a type param. */
   private static boolean isTypeParam(CelType type) {
     return type.kind().equals(CelKind.TYPE_PARAM);
   }
 
-  /** Tests whether the {@code type} contains any type params directly or transitively. */
-  private static boolean hasTypeParam(CelType type) {
-    if (isTypeParam(type)) {
-      return true;
-    }
-    for (CelType param : type.parameters()) {
-      if (hasTypeParam(param)) {
+  /** Tests whether {@code type} has no child type parameters. */
+  private static boolean isLeaf(CelType type) {
+    switch (type.kind()) {
+      case LIST:
+      case MAP:
+      case OPAQUE:
+      case TYPE:
+        return type.parameters().isEmpty();
+      default:
         return true;
-      }
     }
-    return false;
   }
 
-  private static boolean hasError(Map<CelType, CelType> subs, CelType type) {
+  /** Tests whether the {@code type} contains any type params directly or transitively. */
+  private static boolean hasTypeParam(CelType type, NodeBudget budget)
+      throws TypeComplexityLimitExceededException {
+    budget.consumeNode();
+    boolean found = isTypeParam(type);
+    for (CelType param : type.parameters()) {
+      if (hasTypeParam(param, budget)) {
+        found = true;
+      }
+    }
+    return found;
+  }
+
+  private static boolean hasError(Map<CelType, CelType> subs, CelType type, ComplexityBudget budget)
+      throws TypeComplexityLimitExceededException {
+    budget.consumeStep();
     type = resolve(subs, type);
     if (type.kind().isError()) {
       return true;
     }
     for (CelType param : type.parameters()) {
-      if (hasError(subs, param)) {
+      if (hasError(subs, param, budget)) {
         return true;
       }
     }
@@ -239,26 +325,43 @@ public final class Types {
    * when null is returned.
    */
   static @Nullable CelType join(Map<CelType, CelType> subs, CelType type1, CelType type2) {
+    try {
+      return join(subs, type1, type2, ComplexityBudget.UNBOUNDED);
+    } catch (TypeComplexityLimitExceededException e) {
+      throw new AssertionError(e);
+    }
+  }
+
+  static @Nullable CelType join(
+      Map<CelType, CelType> subs, CelType type1, CelType type2, int maxTypeComplexity)
+      throws TypeComplexityLimitExceededException {
+    return join(subs, type1, type2, ComplexityBudget.create(maxTypeComplexity));
+  }
+
+  private static @Nullable CelType join(
+      Map<CelType, CelType> subs, CelType type1, CelType type2, ComplexityBudget budget)
+      throws TypeComplexityLimitExceededException {
+    budget.consumeStep();
     CelType t1 = resolve(subs, type1);
     CelType t2 = resolve(subs, type2);
-    if (t1.equals(t2)) {
+    if (isLeaf(t1) && t1.equals(t2)) {
       return t1;
     }
     if (t1.kind().isError()) {
-      return hasError(subs, t2) ? t1 : t2;
+      return hasError(subs, t2, budget) ? t1 : t2;
     }
     if (t2.kind().isError()) {
-      return hasError(subs, t1) ? t2 : t1;
+      return hasError(subs, t1, budget) ? t2 : t1;
     }
     if (isTypeParam(t2)) {
-      if (notReferencedIn(subs, t2, t1)) {
+      if (notReferencedIn(subs, t2, t1, budget)) {
         subs.put(t2, t1);
         return t1;
       }
       return null;
     }
     if (isTypeParam(t1)) {
-      if (notReferencedIn(subs, t1, t2)) {
+      if (notReferencedIn(subs, t1, t2, budget)) {
         subs.put(t1, t2);
         return t2;
       }
@@ -285,7 +388,7 @@ public final class Types {
     }
     switch (t1.kind()) {
       case TYPE:
-        return joinTypeTypes(subs, t1, t2);
+        return joinTypeTypes(subs, t1, t2, budget);
       case OPAQUE:
       case LIST:
       case MAP:
@@ -296,7 +399,7 @@ public final class Types {
           ImmutableList.Builder<CelType> params =
               ImmutableList.builderWithExpectedSize(t1.parameters().size());
           for (int i = 0; i < t1.parameters().size(); i++) {
-            CelType param = join(subs, t1.parameters().get(i), t2.parameters().get(i));
+            CelType param = join(subs, t1.parameters().get(i), t2.parameters().get(i), budget);
             if (param == null) {
               return null;
             }
@@ -313,7 +416,8 @@ public final class Types {
   }
 
   private static @Nullable CelType joinTypeTypes(
-      Map<CelType, CelType> subs, CelType t1, CelType t2) {
+      Map<CelType, CelType> subs, CelType t1, CelType t2, ComplexityBudget budget)
+      throws TypeComplexityLimitExceededException {
     if (!(t1 instanceof TypeType) || !(t2 instanceof TypeType)) {
       return joinByAssignability(t1, t2);
     }
@@ -323,7 +427,7 @@ public final class Types {
       return TypeType.create(SimpleType.DYN);
     }
     Map<CelType, CelType> scratch = new HashMap<>(subs);
-    CelType joinedParam = join(scratch, inner1, inner2);
+    CelType joinedParam = join(scratch, inner1, inner2, budget);
     if (joinedParam == null) {
       return TypeType.create(SimpleType.DYN);
     }
@@ -348,11 +452,19 @@ public final class Types {
     return null;
   }
 
-  private static CelType resolve(Map<CelType, CelType> subs, CelType type) {
-    while (subs.containsKey(type)) {
-      type = subs.get(type);
+  private static CelType resolveTypeParam(Map<CelType, CelType> subs, CelType type) {
+    while (isTypeParam(type)) {
+      CelType bound = subs.get(type);
+      if (bound == null) {
+        break;
+      }
+      type = bound;
     }
-    return normalize(type);
+    return type;
+  }
+
+  private static CelType resolve(Map<CelType, CelType> subs, CelType type) {
+    return normalize(resolveTypeParam(subs, type));
   }
 
   private static CelType normalize(CelType type) {
@@ -368,8 +480,24 @@ public final class Types {
    */
   public static @Nullable Map<CelType, CelType> isAssignable(
       Map<CelType, CelType> subs, CelType type1, CelType type2) {
+    try {
+      return isAssignable(subs, type1, type2, ComplexityBudget.UNBOUNDED);
+    } catch (TypeComplexityLimitExceededException e) {
+      throw new AssertionError(e);
+    }
+  }
+
+  static @Nullable Map<CelType, CelType> isAssignable(
+      Map<CelType, CelType> subs, CelType type1, CelType type2, int maxTypeComplexity)
+      throws TypeComplexityLimitExceededException {
+    return isAssignable(subs, type1, type2, ComplexityBudget.create(maxTypeComplexity));
+  }
+
+  private static @Nullable Map<CelType, CelType> isAssignable(
+      Map<CelType, CelType> subs, CelType type1, CelType type2, ComplexityBudget budget)
+      throws TypeComplexityLimitExceededException {
     Map<CelType, CelType> subsCopy = new HashMap<>(subs);
-    if (internalIsAssignable(subsCopy, subs.keySet(), type1, type2)) {
+    if (internalIsAssignable(subsCopy, subs.keySet(), type1, type2, budget)) {
       return subsCopy;
     }
     return null;
@@ -415,49 +543,91 @@ public final class Types {
    */
   public static @Nullable Map<CelType, CelType> isAssignable(
       Map<CelType, CelType> subs, List<CelType> list1, List<CelType> list2) {
-    Map<CelType, CelType> subsCopy = new HashMap<>(subs);
-    if (internalIsAssignable(subsCopy, subs.keySet(), list1, list2)) {
-      return subsCopy;
+    try {
+      return isAssignable(subs, list1, list2, ComplexityBudget.UNBOUNDED);
+    } catch (TypeComplexityLimitExceededException e) {
+      throw new AssertionError(e);
     }
-    return null;
+  }
+
+  static @Nullable Map<CelType, CelType> isAssignable(
+      Map<CelType, CelType> subs, List<CelType> list1, List<CelType> list2, int maxTypeComplexity)
+      throws TypeComplexityLimitExceededException {
+    return isAssignable(subs, list1, list2, ComplexityBudget.create(maxTypeComplexity));
+  }
+
+  private static @Nullable Map<CelType, CelType> isAssignable(
+      Map<CelType, CelType> subs, List<CelType> list1, List<CelType> list2, ComplexityBudget budget)
+      throws TypeComplexityLimitExceededException {
+    if (list1.size() != list2.size()) {
+      return null;
+    }
+    Map<CelType, CelType> subsCopy = new HashMap<>(subs);
+    for (int i = 0; i < list1.size(); i++) {
+      budget.reset();
+      if (!internalIsAssignable(subsCopy, subs.keySet(), list1.get(i), list2.get(i), budget)) {
+        return null;
+      }
+    }
+    return subsCopy;
   }
 
   static boolean internalIsAssignable(
-      Map<CelType, CelType> subs, Set<CelType> preboundParams, CelType type1, CelType type2) {
+      Map<CelType, CelType> subs,
+      Set<CelType> preboundParams,
+      CelType type1,
+      CelType type2,
+      int maxTypeComplexity)
+      throws TypeComplexityLimitExceededException {
+    return internalIsAssignable(
+        subs, preboundParams, type1, type2, ComplexityBudget.create(maxTypeComplexity));
+  }
+
+  private static boolean internalIsAssignable(
+      Map<CelType, CelType> subs,
+      Set<CelType> preboundParams,
+      CelType type1,
+      CelType type2,
+      ComplexityBudget budget)
+      throws TypeComplexityLimitExceededException {
+    budget.consumeStep();
     type1 = resolve(subs, type1);
-    while (isTypeParam(type2)
-        && subs.containsKey(type2)
-        && (preboundParams.contains(type2) || isTypeParam(subs.get(type2)))) {
-      type2 = subs.get(type2);
+    while (isTypeParam(type2)) {
+      CelType bound = subs.get(type2);
+      if (bound == null || (!preboundParams.contains(type2) && !isTypeParam(bound))) {
+        break;
+      }
+      type2 = bound;
     }
     type2 = normalize(type2);
-    // A type is always assignable to itself.
-    // Early terminate the call to avoid cases of infinite recursion.
-    if (type1.equals(type2)) {
+    // A leaf type is always assignable to itself.
+    // Composite types are checked structurally so complexity limits cannot be bypassed.
+    if (isLeaf(type1) && type1.equals(type2)) {
       return true;
     }
     // Process type parameters.
-    if (isTypeParam(type1) && notReferencedIn(subs, type1, type2)) {
+    if (isTypeParam(type1) && notReferencedIn(subs, type1, type2, budget)) {
       subs.put(type1, type2);
       return true;
     }
     if (isTypeParam(type2)) {
-      if (subs.containsKey(type2)) {
-        CelType joined = join(subs, type1, subs.get(type2));
+      CelType bound = subs.get(type2);
+      if (bound != null) {
+        CelType joined = join(subs, type1, bound, budget);
         if (joined == null) {
           return false;
         }
         subs.put(type2, joined);
         return true;
       }
-      if (notReferencedIn(subs, type2, type1)) {
+      if (notReferencedIn(subs, type2, type1, budget)) {
         subs.put(type2, type1);
         return true;
       }
     }
     // Next check for wildcard types.
     if (isDyn(type1)) {
-      bindTypeParamsToDyn(subs, preboundParams, type2);
+      bindTypeParamsToDyn(subs, preboundParams, type2, budget.newNodeBudget());
       return true;
     }
     if (isDyn(type2) || type1.kind().isError() || type2.kind().isError()) {
@@ -483,14 +653,16 @@ public final class Types {
         }
         TypeType fromType = (TypeType) type1;
         TypeType toType = (TypeType) type2;
-        if (hasTypeParam(fromType.type()) || hasTypeParam(toType.type())) {
-          return internalIsAssignable(subs, preboundParams, fromType.type(), toType.type());
+        boolean fromHasTypeParam = hasTypeParam(fromType, budget.newNodeBudget());
+        boolean toHasTypeParam = hasTypeParam(toType, budget.newNodeBudget());
+        if (fromHasTypeParam || toHasTypeParam) {
+          return internalIsAssignable(subs, preboundParams, fromType.type(), toType.type(), budget);
         }
         return true;
       case OPAQUE:
       case LIST:
       case MAP:
-        return internalIsCandidateAssignableToTarget(subs, preboundParams, type1, type2);
+        return internalIsCandidateAssignableToTarget(subs, preboundParams, type1, type2, budget);
       default:
         return type2.isAssignableFrom(type1);
     }
@@ -500,13 +672,15 @@ public final class Types {
       Map<CelType, CelType> subs,
       Set<CelType> preboundParams,
       List<CelType> list1,
-      List<CelType> list2) {
+      List<CelType> list2,
+      ComplexityBudget budget)
+      throws TypeComplexityLimitExceededException {
     if (list1.size() != list2.size()) {
       return false;
     }
     int i = 0;
     for (CelType type : list1) {
-      if (!internalIsAssignable(subs, preboundParams, type, list2.get(i++))) {
+      if (!internalIsAssignable(subs, preboundParams, type, list2.get(i++), budget)) {
         return false;
       }
     }
@@ -514,19 +688,27 @@ public final class Types {
   }
 
   private static void bindTypeParamsToDyn(
-      Map<CelType, CelType> subs, Set<CelType> preboundParams, CelType type) {
+      Map<CelType, CelType> subs, Set<CelType> preboundParams, CelType type, NodeBudget budget)
+      throws TypeComplexityLimitExceededException {
+    budget.consumeNode();
     if (isTypeParam(type) && !preboundParams.contains(type)) {
       subs.put(type, SimpleType.DYN);
     }
     for (CelType param : type.parameters()) {
-      bindTypeParamsToDyn(subs, preboundParams, param);
+      bindTypeParamsToDyn(subs, preboundParams, param, budget);
     }
   }
 
   private static boolean internalIsCandidateAssignableToTarget(
-      Map<CelType, CelType> subs, Set<CelType> preboundParams, CelType candidate, CelType target) {
+      Map<CelType, CelType> subs,
+      Set<CelType> preboundParams,
+      CelType candidate,
+      CelType target,
+      ComplexityBudget budget)
+      throws TypeComplexityLimitExceededException {
     return candidate.name().equals(target.name())
-        && internalIsAssignable(subs, preboundParams, candidate.parameters(), target.parameters());
+        && internalIsAssignable(
+            subs, preboundParams, candidate.parameters(), target.parameters(), budget);
   }
 
   private static boolean isAssignableFromNull(CelType targetType) {
@@ -620,18 +802,20 @@ public final class Types {
    * standard requirement for type unification, commonly referred to as the "occurs check".
    */
   private static boolean notReferencedIn(
-      Map<CelType, CelType> subs, CelType type, CelType withinType) {
+      Map<CelType, CelType> subs, CelType type, CelType withinType, ComplexityBudget budget)
+      throws TypeComplexityLimitExceededException {
+    budget.consumeStep();
     withinType = resolve(subs, withinType);
     if (type.equals(withinType)) {
       return false;
     }
 
     if (withinType instanceof NullableType) {
-      return notReferencedIn(subs, type, ((NullableType) withinType).targetType());
+      return notReferencedIn(subs, type, ((NullableType) withinType).targetType(), budget);
     }
 
     for (CelType param : withinType.parameters()) {
-      if (!notReferencedIn(subs, type, param)) {
+      if (!notReferencedIn(subs, type, param, budget)) {
         return false;
       }
     }
@@ -661,34 +845,88 @@ public final class Types {
    */
   public static CelType substitute(
       Map<CelType, CelType> subs, CelType type, boolean typeParamToDyn) {
-    while (subs.containsKey(type)) {
-      type = subs.get(type);
+    try {
+      return internalSubstitute(
+          subs, type, typeParamToDyn, /* typeParamKeysOnly= */ false, NodeBudget.UNBOUNDED);
+    } catch (TypeComplexityLimitExceededException e) {
+      throw new AssertionError(e);
+    }
+  }
+
+  static CelType substituteTypeParams(
+      Map<CelType, CelType> subs, CelType type, boolean typeParamToDyn, int maxTypeComplexity)
+      throws TypeComplexityLimitExceededException {
+    return internalSubstitute(
+        subs,
+        type,
+        typeParamToDyn,
+        /* typeParamKeysOnly= */ true,
+        NodeBudget.create(maxTypeComplexity));
+  }
+
+  private static CelType internalSubstitute(
+      Map<CelType, CelType> subs,
+      CelType type,
+      boolean typeParamToDyn,
+      boolean typeParamKeysOnly,
+      NodeBudget budget)
+      throws TypeComplexityLimitExceededException {
+    budget.consumeNode();
+    if (typeParamKeysOnly) {
+      // Skip hashing composite AutoValue types when subs only binds type-parameter keys.
+      type = resolveTypeParam(subs, type);
+    } else {
+      while (subs.containsKey(type)) {
+        type = subs.get(type);
+      }
     }
     if (typeParamToDyn && isTypeParam(type)) {
       return SimpleType.DYN;
     }
+    if (type instanceof NullableType) {
+      return type;
+    }
     switch (type.kind()) {
       case OPAQUE:
-        ImmutableList.Builder<CelType> parameterTypes = new ImmutableList.Builder<>();
+        if (type.parameters().isEmpty()) {
+          return type;
+        }
+        ImmutableList.Builder<CelType> parameterTypes =
+            ImmutableList.builderWithExpectedSize(type.parameters().size());
         for (int i = 0; i < type.parameters().size(); i++) {
-          parameterTypes.add(substitute(subs, type.parameters().get(i), typeParamToDyn));
+          parameterTypes.add(
+              internalSubstitute(
+                  subs, type.parameters().get(i), typeParamToDyn, typeParamKeysOnly, budget));
         }
 
         if (type instanceof OptionalType) {
           return OptionalType.create(parameterTypes.build().get(0));
         }
-        return OpaqueType.create(type.name()).withParameters(parameterTypes.build());
+        return OpaqueType.create(type.name(), parameterTypes.build());
       case LIST:
+        if (!(type instanceof ListType) || !((ListType) type).hasElemType()) {
+          return type;
+        }
         ListType listType = (ListType) type;
-        return ListType.create(substitute(subs, listType.elemType(), typeParamToDyn));
+        return ListType.create(
+            internalSubstitute(
+                subs, listType.elemType(), typeParamToDyn, typeParamKeysOnly, budget));
       case MAP:
+        if (!(type instanceof MapType)) {
+          return type;
+        }
         MapType mapType = (MapType) type;
         return MapType.create(
-            substitute(subs, mapType.keyType(), typeParamToDyn),
-            substitute(subs, mapType.valueType(), typeParamToDyn));
+            internalSubstitute(subs, mapType.keyType(), typeParamToDyn, typeParamKeysOnly, budget),
+            internalSubstitute(
+                subs, mapType.valueType(), typeParamToDyn, typeParamKeysOnly, budget));
       case TYPE:
+        if (!(type instanceof TypeType)) {
+          return type;
+        }
         TypeType newType = (TypeType) type;
-        return TypeType.create(substitute(subs, newType.type(), typeParamToDyn));
+        return TypeType.create(
+            internalSubstitute(subs, newType.type(), typeParamToDyn, typeParamKeysOnly, budget));
       default:
         return type;
     }

@@ -687,6 +687,10 @@ public class Env {
     return celOptions.enableNamespacedDeclarations();
   }
 
+  int maxTypeComplexity() {
+    return celOptions.maxTypeComplexity();
+  }
+
   /** Add an identifier {@code decl} to the environment. */
   @CanIgnoreReturnValue
   private Env addIdent(CelVarDecl celVarDecl) {
