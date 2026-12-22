@@ -47,20 +47,30 @@ final class CelZ3TypeConstraintGenerator {
         ast.getType(exprId)
             .orElseThrow(
                 () -> new IllegalArgumentException("Type not found for expr ID: " + exprId));
-    BoolExpr typeConstraint = createTypeConstraintForType(val, type);
+    BoolExpr typeConstraint = createTypeConstraintForType(val, type, /* boundTimes= */ false);
     return ctx.mkOr(typeSystem.isErrorOrUnknown(val), typeConstraint);
   }
 
   BoolExpr createTypeConstraintForType(Expr<?> val, CelType type) {
-    return createTypeConstraintForType(val, type, /* guard= */ ctx.mkTrue());
+    return createTypeConstraintForType(
+        val, type, /* boundTimes= */ false, /* guard= */ ctx.mkTrue());
+  }
+
+  BoolExpr createTypeConstraintForType(Expr<?> val, CelType type, boolean boundTimes) {
+    return createTypeConstraintForType(val, type, boundTimes, /* guard= */ ctx.mkTrue());
   }
 
   BoolExpr createTypeConstraintForType(Expr<?> val, CelType type, BoolExpr guard) {
+    return createTypeConstraintForType(val, type, /* boundTimes= */ false, guard);
+  }
+
+  private BoolExpr createTypeConstraintForType(
+      Expr<?> val, CelType type, boolean boundTimes, BoolExpr guard) {
     if (type instanceof NullableType) {
       NullableType nullableType = (NullableType) type;
       return ctx.mkOr(
           typeSystem.isNull(val),
-          createTypeConstraintForType(val, nullableType.targetType(), guard));
+          createTypeConstraintForType(val, nullableType.targetType(), boundTimes, guard));
     }
     if (type instanceof OptionalType) {
       BoolExpr isOpt = typeSystem.isOptional(val);
@@ -73,7 +83,10 @@ final class CelZ3TypeConstraintGenerator {
           ctx.mkAnd(
               ctx.mkNot(typeSystem.isErrorOrUnknown(optVal)),
               createTypeConstraintForType(
-                  optVal, paramType, CelZ3Exprs.mkAndFlattened(ctx, guard, isOpt, hasValue)));
+                  optVal,
+                  paramType,
+                  boundTimes,
+                  CelZ3Exprs.mkAndFlattened(ctx, guard, isOpt, hasValue)));
       return ctx.mkAnd(isOpt, ctx.mkImplies(hasValue, valConstraint));
     }
     if (type.equals(SimpleType.BOOL)) {
@@ -105,17 +118,19 @@ final class CelZ3TypeConstraintGenerator {
       return typeSystem.isBytes(val);
     }
     if (type.equals(SimpleType.TIMESTAMP)) {
-      IntExpr nanos = typeSystem.getTimestamp(val);
-      return ctx.mkAnd(
-          typeSystem.isTimestamp(val), ctx.mkNot(typeSystem.checkTimestampOverflow(nanos)));
+      return ctx.mkAnd(typeSystem.isTimestamp(val), typeSystem.isValidTimestamp(val, boundTimes));
     }
     if (type.equals(SimpleType.DURATION)) {
-      IntExpr nanos = typeSystem.getDuration(val);
-      return ctx.mkAnd(
-          typeSystem.isDuration(val), ctx.mkNot(typeSystem.checkDurationOverflow(nanos)));
+      return ctx.mkAnd(typeSystem.isDuration(val), typeSystem.isValidDuration(val, boundTimes));
     }
-    if (type.equals(SimpleType.DYN) || type.equals(SimpleType.ANY)) {
-      return typeSystem.isValidScalar(val, guard);
+    if (type.equals(SimpleType.DYN)) {
+      return typeSystem.isValidScalar(val, boundTimes, guard);
+    }
+    if (type.equals(SimpleType.ANY)) {
+      return ctx.mkAnd(
+          typeSystem.isValidScalar(val, /* boundTimes= */ false, guard),
+          ctx.mkNot(typeSystem.isType(val)),
+          ctx.mkNot(typeSystem.isOptional(val)));
     }
 
     if (type instanceof ListType) {
@@ -132,9 +147,9 @@ final class CelZ3TypeConstraintGenerator {
 
       List<BoolExpr> boundsAndTypes = new ArrayList<>();
       boundsAndTypes.add(isList);
-      // Elements beyond the limit are unconstrained. That only matters if elemType is known: dyn
-      // elements past it are treated like values nested in a dyn value.
-      if (CelZ3OperatorTranslator.isStaticallyKnown(elemType)) {
+      // Elements beyond the limit are unconstrained. That only matters if elemType carries a
+      // constraint: dyn elements past it are treated like values nested in a dyn value.
+      if (hasTypeConstraint(elemType)) {
         BoolExpr truncated =
             CelZ3Exprs.mkAndFlattened(
                 ctx, guard, isList, ctx.mkGt(length, ctx.mkInt(comprehensionUnrollLimit)));
@@ -149,7 +164,10 @@ final class CelZ3TypeConstraintGenerator {
         boundsAndTypes.add(ctx.mkImplies(validIndex, ctx.mkNot(typeSystem.isErrorOrUnknown(elem))));
         BoolExpr elemConstraint =
             createTypeConstraintForType(
-                elem, elemType, CelZ3Exprs.mkAndFlattened(ctx, guard, isList, validIndex));
+                elem,
+                elemType,
+                boundTimes,
+                CelZ3Exprs.mkAndFlattened(ctx, guard, isList, validIndex));
         boundsAndTypes.add(ctx.mkImplies(validIndex, elemConstraint));
       }
 
@@ -176,10 +194,9 @@ final class CelZ3TypeConstraintGenerator {
       List<BoolExpr> boundsAndTypes = new ArrayList<>();
       boundsAndTypes.add(isMap);
       boundsAndTypes.add(getBoundedMapBijection(mapPresence, seq, (ArithExpr) length));
-      // Entries beyond the limit are unconstrained, which matters if keyType or valType is known
-      // (dyn entries past it are treated like values nested in a dyn value).
-      if (CelZ3OperatorTranslator.isStaticallyKnown(keyType)
-          || CelZ3OperatorTranslator.isStaticallyKnown(valType)) {
+      // Entries beyond the limit are unconstrained, which matters if keyType or valType carries a
+      // constraint (dyn entries past it are treated like values nested in a dyn value).
+      if (hasTypeConstraint(keyType) || hasTypeConstraint(valType)) {
         BoolExpr truncated =
             CelZ3Exprs.mkAndFlattened(
                 ctx, guard, isMap, ctx.mkGt(length, ctx.mkInt(comprehensionUnrollLimit)));
@@ -201,7 +218,10 @@ final class CelZ3TypeConstraintGenerator {
             ctx.mkImplies(
                 validIndex,
                 createTypeConstraintForType(
-                    key, keyType, CelZ3Exprs.mkAndFlattened(ctx, guard, isMap, validIndex))));
+                    key,
+                    keyType,
+                    boundTimes,
+                    CelZ3Exprs.mkAndFlattened(ctx, guard, isMap, validIndex))));
 
         BoolExpr presence = (BoolExpr) ctx.mkSelect(mapPresence, key);
         BoolExpr validEntry = ctx.mkAnd(validIndex, presence);
@@ -213,13 +233,17 @@ final class CelZ3TypeConstraintGenerator {
             ctx.mkImplies(
                 validEntry,
                 createTypeConstraintForType(
-                    mapVal, valType, CelZ3Exprs.mkAndFlattened(ctx, guard, isMap, validEntry))));
+                    mapVal,
+                    valType,
+                    boundTimes,
+                    CelZ3Exprs.mkAndFlattened(ctx, guard, isMap, validEntry))));
       }
 
       return CelZ3Exprs.mkAndFlattened(ctx, boundsAndTypes);
     }
     if (type.kind() == CelKind.TYPE) {
-      return ctx.mkAnd(typeSystem.isType(val), typeSystem.isValidScalar(val));
+      return ctx.mkAnd(
+          typeSystem.isType(val), typeSystem.isValidScalar(val, /* boundTimes= */ false, guard));
     }
     if (type.kind() == CelKind.STRUCT) {
       return ctx.mkAnd(
@@ -260,6 +284,10 @@ final class CelZ3TypeConstraintGenerator {
 
   BoolExpr anyTruncatedTypeConstraint() {
     return CelZ3Exprs.mkOrFlattened(ctx, truncatedConditions);
+  }
+
+  private static boolean hasTypeConstraint(CelType type) {
+    return CelZ3OperatorTranslator.isStaticallyKnown(type) || type.equals(SimpleType.ANY);
   }
 
   CelZ3TypeConstraintGenerator(

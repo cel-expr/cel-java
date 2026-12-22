@@ -45,6 +45,7 @@ import com.microsoft.z3.Sort;
 import dev.cel.common.internal.ProtoTimeUtils;
 import java.math.BigInteger;
 import java.math.RoundingMode;
+import java.time.Instant;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.Iterator;
@@ -79,10 +80,17 @@ public final class CelZ3TypeSystem {
       totalNanosString(ProtoTimeUtils.TIMESTAMP_SECONDS_MIN, 0);
   private static final String MAX_TIMESTAMP_NANOS =
       totalNanosString(ProtoTimeUtils.TIMESTAMP_SECONDS_MAX, ProtoTimeUtils.MAX_NANOS);
+  private static final String MIN_INSTANT_NANOS =
+      totalNanosString(Instant.MIN.getEpochSecond(), Instant.MIN.getNano());
+  private static final String MAX_INSTANT_NANOS =
+      totalNanosString(Instant.MAX.getEpochSecond(), Instant.MAX.getNano());
   private static final String MIN_TOTAL_DURATION_NANOS =
       totalNanosString(ProtoTimeUtils.DURATION_SECONDS_MIN, -ProtoTimeUtils.MAX_NANOS);
   private static final String MAX_TOTAL_DURATION_NANOS =
       totalNanosString(ProtoTimeUtils.DURATION_SECONDS_MAX, ProtoTimeUtils.MAX_NANOS);
+  private static final String MIN_JAVA_DURATION_NANOS = totalNanosString(Long.MIN_VALUE, 0);
+  private static final String MAX_JAVA_DURATION_NANOS =
+      totalNanosString(Long.MAX_VALUE, ProtoTimeUtils.MAX_NANOS);
 
   private static final String TYPE_CEL_VALUE = "CelValue";
   private static final String CONS_BOOL = "Bool";
@@ -222,8 +230,9 @@ public final class CelZ3TypeSystem {
   private final Set<FPExpr> pointRefinedFloats;
   // The names of the runtime types the environment declares.
   private final ImmutableSet<String> typeNames;
-  // Valid values that preferKnownTypeNamesOver may still steer away from unknown type names.
-  private final Set<Expr<?>> unrestrictedTypeValues;
+  // Valid values that preferKnownTypeNamesOver may still steer away from unknown type names,
+  // mapped to when they are active.
+  private final Map<Expr<?>, BoolExpr> unrestrictedTypeValues;
   // Valid values whose absent map slots have not yet been canonicalized, mapped to when active.
   private final Map<Expr<?>, BoolExpr> uncanonicalizedMapValues;
   private boolean needsCanonicalMapValues;
@@ -901,23 +910,26 @@ public final class CelZ3TypeSystem {
         ctx.mkLt(result, ctx.mkInt(MIN_TOTAL_DURATION_NANOS)));
   }
 
-  /**
-   * Returns whether {@code val} holds a value CEL can produce for its kind:
-   *
-   * <ul>
-   *   <li>an int within int64, or a uint within uint64;
-   *   <li>a timestamp or duration within CEL's bounds;
-   *   <li>a double that, if NaN, is the canonical NaN.
-   * </ul>
-   *
-   * <p>Values of other kinds always qualify.
-   */
-  BoolExpr isValidScalar(Expr<?> val) {
-    return isValidScalar(val, /* guard= */ ctx.mkTrue());
+  BoolExpr isValidTimestamp(Expr<?> val, boolean boundTimes) {
+    IntExpr ts = getTimestamp(val);
+    return boundTimes
+        ? ctx.mkNot(checkTimestampOverflow(ts))
+        : ctx.mkAnd(
+            ctx.mkGe(ts, ctx.mkInt(MIN_INSTANT_NANOS)), ctx.mkLe(ts, ctx.mkInt(MAX_INSTANT_NANOS)));
   }
 
-  BoolExpr isValidScalar(Expr<?> val, BoolExpr guard) {
-    unrestrictedTypeValues.add(val);
+  BoolExpr isValidDuration(Expr<?> val, boolean boundTimes) {
+    IntExpr dur = getDuration(val);
+    return boundTimes
+        ? ctx.mkNot(checkDurationOverflow(dur))
+        : ctx.mkAnd(
+            ctx.mkGe(dur, ctx.mkInt(MIN_JAVA_DURATION_NANOS)),
+            ctx.mkLe(dur, ctx.mkInt(MAX_JAVA_DURATION_NANOS)));
+  }
+
+  /** Returns whether {@code val} holds a value CEL can produce for its kind. */
+  BoolExpr isValidScalar(Expr<?> val, boolean boundTimes, BoolExpr guard) {
+    unrestrictedTypeValues.merge(val, guard, (a, b) -> CelZ3Exprs.mkOrFlattened(ctx, a, b));
     registerMapValue(val, guard);
     FPExpr d = getDouble(val);
     return CelZ3Exprs.mkAndFlattened(
@@ -925,17 +937,17 @@ public final class CelZ3TypeSystem {
         ctx.mkImplies(isInt(val), ctx.mkNot(checkIntOverflow(getInt(val)))),
         ctx.mkImplies(isUint(val), ctx.mkNot(checkUintOverflow(getUint(val)))),
         ctx.mkImplies(ctx.mkAnd(isDouble(val), ctx.mkFPIsNaN(d)), ctx.mkEq(val, wrapDouble(d))),
-        ctx.mkImplies(isTimestamp(val), ctx.mkNot(checkTimestampOverflow(getTimestamp(val)))),
-        ctx.mkImplies(isDuration(val), ctx.mkNot(checkDurationOverflow(getDuration(val)))));
+        ctx.mkImplies(isTimestamp(val), isValidTimestamp(val, boundTimes)),
+        ctx.mkImplies(isDuration(val), isValidDuration(val, boundTimes)));
   }
 
-  /** Returns whether {@code val} is a CEL value: neither an error nor unknown, and in range. */
-  public BoolExpr isValidValue(Expr<?> val) {
-    return isValidValue(val, /* guard= */ ctx.mkTrue());
-  }
-
+  /**
+   * Returns whether {@code val} is a CEL value: neither an error nor unknown, and in range. A
+   * timestamp or duration unpacked from a {@code google.protobuf.Any} may lie outside CEL's bounds.
+   */
   BoolExpr isValidValue(Expr<?> val, BoolExpr guard) {
-    return ctx.mkAnd(ctx.mkNot(isErrorOrUnknown(val)), isValidScalar(val, guard));
+    return ctx.mkAnd(
+        ctx.mkNot(isErrorOrUnknown(val)), isValidScalar(val, /* boundTimes= */ false, guard));
   }
 
   /**
@@ -1212,8 +1224,13 @@ public final class CelZ3TypeSystem {
    */
   ImmutableList<BoolExpr> preferKnownTypeNamesOver(Model model) {
     ImmutableList.Builder<BoolExpr> constraints = ImmutableList.builder();
-    for (Iterator<Expr<?>> it = unrestrictedTypeValues.iterator(); it.hasNext(); ) {
-      Expr<?> val = it.next();
+    for (Iterator<Map.Entry<Expr<?>, BoolExpr>> it = unrestrictedTypeValues.entrySet().iterator();
+        it.hasNext(); ) {
+      Map.Entry<Expr<?>, BoolExpr> entry = it.next();
+      if (!model.evaluate(entry.getValue(), /* completion= */ true).isTrue()) {
+        continue;
+      }
+      Expr<?> val = entry.getKey();
       Expr<?> value = model.evaluate(val, /* completion= */ true);
       if (value.getFuncDecl().equals(typeCons.ConstructorDecl())
           && !typeNames.contains(value.getArgs()[0].getString())) {
@@ -1488,7 +1505,7 @@ public final class CelZ3TypeSystem {
     this.undefinedFloats = new LinkedHashMap<>();
     this.pointRefinedFloats = new LinkedHashSet<>();
     this.typeNames = typeNames;
-    this.unrestrictedTypeValues = new LinkedHashSet<>();
+    this.unrestrictedTypeValues = new LinkedHashMap<>();
     this.uncanonicalizedMapValues = new LinkedHashMap<>();
     this.parameterizeUnknowns = parameterizeUnknowns;
   }

@@ -253,6 +253,10 @@ public final class CelVerifierZ3ImplTest {
     return CelVerifierFactory.newVerifier(cel).enableCegar(true);
   }
 
+  private static CelZ3TypeSystem newTypeSystem(Context ctx) {
+    return new CelZ3TypeSystem(
+        ctx, /* parameterizeUnknowns= */ false, /* typeNames= */ ImmutableSet.of());
+  }
   // An exact verdict the runtime didn't refute or fail to check.
   private static void assertExact(CelVerificationResult result, VerificationStatus status) {
     assertWithMessage(result.message()).that(result.status()).isEqualTo(status);
@@ -260,11 +264,13 @@ public final class CelVerifierZ3ImplTest {
   }
 
   private static void assertRuntimeConfirmed(CelAbstractSyntaxTree ast) throws Exception {
-    CelVerificationResult confirmed = VERIFIER.isSatisfiable(ast);
-    assertWithMessage(confirmed.message())
-        .that(confirmed.status())
-        .isEqualTo(VerificationStatus.VERIFIED);
-    assertThat(confirmed.message()).contains("CEL runtime confirmed");
+    assertRuntimeConfirmed(VERIFIER.isSatisfiable(ast), VerificationStatus.VERIFIED);
+  }
+
+  private static void assertRuntimeConfirmed(
+      CelVerificationResult result, VerificationStatus status) {
+    assertWithMessage(result.message()).that(result.status()).isEqualTo(status);
+    assertThat(result.message()).contains("CEL runtime confirmed");
   }
 
   @Immutable
@@ -322,6 +328,10 @@ public final class CelVerifierZ3ImplTest {
             + " && type_var != optional_type && type_var != google.protobuf.Timestamp"
             + " && type_var != google.protobuf.Duration",
         "type_var = (cel\\.expr\\.conformance|google\\.protobuf)\\.[\\w.]+$"),
+    TYPE_VALUE_IN_DYN_LIST(
+        "type(dyn_var) == list && type(dyn_var[0]) == type",
+        "dyn_var = \\[(int|uint|double|bool|string|bytes|null_type|list|map|type|optional_type"
+            + "|(cel\\.expr\\.conformance|google\\.protobuf)\\.[\\w.]+)"),
     TYPE_OF_TRUNCATED_LIST("size(int_list) == 6 && dyn(type(int_list)) == list", "int_list = "),
     TRUNCATED_TYPE_LIST_EQUALITY("size(type_list) == 6 && type_list == type_list", "type_list = "),
     OPTIONAL_OR_VALUE_SKIPS_APPROXIMATE_ALTERNATIVE(
@@ -1100,16 +1110,297 @@ public final class CelVerifierZ3ImplTest {
   }
 
   @Test
-  public void verifyEquivalence_unknownOptionalStructEntry_notEquivalentToError() throws Exception {
-    CelVerifier verifier =
-        CelVerifierFactory.newVerifier(CEL).addUnknownIdentifier("opt_dyn_var").build();
+  public void isSatisfiable_jsonFieldNamesAnyTypeUrl_approximatesUnpack() throws Exception {
+    Cel cel =
+        CelFactory.plannerCelBuilder()
+            .setOptions(CelOptions.current().enableJsonFieldNames(true).build())
+            .addMessageTypes(
+                CEL.getDescriptorPool().findDescriptor("google.protobuf.Any").get(),
+                CEL.getDescriptorPool().findDescriptor("google.protobuf.Int64Value").get())
+            .build();
+    CelAbstractSyntaxTree ast =
+        cel.compile(
+                "google.protobuf.Any{typeUrl: 'type.googleapis.com/google.protobuf.Int64Value'} =="
+                    + " 0")
+            .getAst();
+
+    CelVerificationResult result = CelVerifierFactory.newVerifier(cel).build().isSatisfiable(ast);
+
+    assertInconclusive(
+        result,
+        /* candidate= */ "a satisfying input",
+        /* expectedSources= */ "unpacking google.protobuf.Any literals");
+  }
+
+  @Test
+  public void isSatisfiable_anyLiteralJsonTypeUrl_returnsVerified() throws Exception {
+    Cel cel =
+        CEL.toCelBuilder()
+            .setOptions(CelOptions.current().enableJsonFieldNames(true).build())
+            .build();
+    CelAbstractSyntaxTree ast =
+        cel.compile(
+                "google.protobuf.Any{typeUrl: 'type.googleapis.com/google.protobuf.Int64Value'}"
+                    + " == 0")
+            .getAst();
+
+    CelVerificationResult result = checkedVerifier(cel).build().isSatisfiable(ast);
+
+    assertRuntimeConfirmed(result, VerificationStatus.VERIFIED);
+  }
+
+  @Test
+  public void isSatisfiable_runtimeConfirmed(
+      @TestParameter({
+            "google.protobuf.Any{type_url: 'type.googleapis.com/google.protobuf.Int64Value'} == 0",
+            "google.protobuf.Any{type_url: 'type.googleapis.com/google.protobuf.Int64Value',"
+                + " value: b'\\x08\\x2a'} == 42",
+            "google.protobuf.Any{type_url: 'type.googleapis.com/google.protobuf.Int64Value',"
+                + " value: dyn('x'), ?value: optional.none()} == 0",
+            "google.protobuf.Any{?type_url:"
+                + " optional.of('type.googleapis.com/google.protobuf.Int64Value'), ?value:"
+                + " optional.of(b'\\x08\\x2a')} == 42",
+            "google.protobuf.Any{type_url: '/google.protobuf.Int64Value'} == 0",
+            "TestAllTypes{single_any: google.protobuf.Any{type_url:"
+                + " 'type.googleapis.com/google.protobuf.Int64Value', value:"
+                + " b'\\x08\\x2a'}}.single_any == 42",
+            "type(google.protobuf.Any{type_url: 'type.googleapis.com/google.protobuf.Int64Value',"
+                + " value: b'\\x08\\x80\\x01'}) == int && google.protobuf.Any{type_url:"
+                + " 'type.googleapis.com/google.protobuf.Int64Value', value: b'\\x08\\x80\\x01'} !="
+                + " google.protobuf.Any{type_url: 'type.googleapis.com/google.protobuf.Int64Value',"
+                + " value: b'\\x08\\x81\\x01'}",
+            "google.protobuf.Any{type_url: 'type.googleapis.com/google.protobuf.Timestamp', value:"
+                + " b'\\x08\\x80\\x80\\x80\\x80\\x80\\x10'} > google.protobuf.Timestamp{seconds:"
+                + " 253402300799, nanos: 999999999}",
+            "TestAllTypes{single_any: google.protobuf.Any{type_url:"
+                + " 'type.googleapis.com/google.protobuf.Duration', value:"
+                + " b'\\x08\\x80\\x80\\x80\\x80\\x80\\x10'}}.single_any >"
+                + " google.protobuf.Duration{seconds: 315576000000, nanos: 999999999}",
+            "dyn(TestAllTypes{single_any: google.protobuf.Any{type_url:"
+                + " 'type.googleapis.com/google.protobuf.Duration', value:"
+                + " b'\\x08\\x80\\x80\\x80\\x80\\x80\\x10'}}).single_any >"
+                + " google.protobuf.Duration{seconds: 315576000000, nanos: 999999999}",
+            "[google.protobuf.Any{type_url: 'type.googleapis.com/google.protobuf.Duration', value:"
+                + " b'\\x08\\x80\\x80\\x80\\x80\\x80\\x10'}, 1][0] >"
+                + " google.protobuf.Duration{seconds: 315576000000, nanos: 999999999}",
+            "{'a': google.protobuf.Any{type_url: 'type.googleapis.com/google.protobuf.Duration',"
+                + " value: b'\\x08\\x80\\x80\\x80\\x80\\x80\\x10'}, 'b': 1}.a >"
+                + " google.protobuf.Duration{seconds: 315576000000, nanos: 999999999}",
+            "TestAllTypes{single_duration: google.protobuf.Any{type_url:"
+                + " 'type.googleapis.com/google.protobuf.Duration', value:"
+                + " b'\\x08\\x80\\x80\\x80\\x80\\x80\\x10'}}.single_duration >"
+                + " google.protobuf.Duration{seconds: 315576000000, nanos: 999999999}",
+            "TestAllTypes{single_timestamp: google.protobuf.Any{type_url:"
+                + " 'type.googleapis.com/google.protobuf.Timestamp', value:"
+                + " b'\\x08\\x80\\x80\\x80\\x80\\x80\\x10'}}.single_timestamp >"
+                + " google.protobuf.Timestamp{seconds: 253402300799, nanos: 999999999}",
+            "[duration(google.protobuf.Any{type_url:"
+                + " 'type.googleapis.com/google.protobuf.Duration', value:"
+                + " b'\\x08\\x80\\x80\\x80\\x80\\x80\\x10'})][0] >"
+                + " google.protobuf.Duration{seconds: 315576000000, nanos: 999999999}",
+            "[timestamp(google.protobuf.Any{type_url:"
+                + " 'type.googleapis.com/google.protobuf.Timestamp', value:"
+                + " b'\\x08\\x80\\x80\\x80\\x80\\x80\\x10'})][0] >"
+                + " google.protobuf.Timestamp{seconds: 253402300799, nanos: 999999999}",
+            "(google.protobuf.Any{type_url: 'type.googleapis.com/google.protobuf.Timestamp', value:"
+                + " b'\\x08\\x80\\x80\\x80\\x80\\x80\\x10'} - google.protobuf.Any{type_url:"
+                + " 'type.googleapis.com/google.protobuf.Duration', value:"
+                + " b'\\x08\\x80\\x80\\x80\\x80\\x80\\x10'}) == timestamp(0)",
+            "(google.protobuf.Any{type_url: 'type.googleapis.com/google.protobuf.Duration', value:"
+                + " b'\\x08\\x80\\x80\\x80\\x80\\x80\\x10'} - google.protobuf.Any{type_url:"
+                + " 'type.googleapis.com/google.protobuf.Duration', value:"
+                + " b'\\x08\\x80\\x80\\x80\\x80\\x80\\x10'}) == duration('0s')",
+          })
+          String expr)
+      throws Exception {
+    CelAbstractSyntaxTree ast = CEL.compile(expr).getAst();
+
+    CelVerificationResult result = VERIFIER.isSatisfiable(ast);
+
+    assertRuntimeConfirmed(result, VerificationStatus.VERIFIED);
+  }
+
+  @Test
+  public void isAlwaysTrue_anyLiteral_returnsInconclusive(
+      @TestParameter({
+            "google.protobuf.Any{type_url: 'type.googleapis.com/google.protobuf.Int64Value'} == 0",
+            "google.protobuf.Any{type_url: 'type.googleapis.com/does.not.Exist'} !="
+                + " optional.of(1)",
+            "TestAllTypes{single_value: google.protobuf.Any{type_url:"
+                + " 'type.googleapis.com/cel.expr.conformance.proto3.TestAllTypes'}}.single_value"
+                + " == 0",
+            "google.protobuf.Any{type_url: 'type.googleapis.com/google.protobuf.Int64Value',"
+                + " value: b'\\x08'} == 0",
+            "by == b'' || google.protobuf.Any{type_url:"
+                + " 'type.googleapis.com/google.protobuf.Int64Value', value: by} == 0",
+          })
+          String expr)
+      throws Exception {
+    CelAbstractSyntaxTree ast = CEL.compile(expr).getAst();
+
+    CelVerificationResult result = VERIFIER.isAlwaysTrue(ast);
+
+    assertWithMessage(result.message())
+        .that(result.status())
+        .isEqualTo(VerificationStatus.INCONCLUSIVE);
+    assertThat(result.reason()).contains("unpacking google.protobuf.Any literals");
+  }
+
+  @Test
+  public void isAlwaysTrue_anyLiteralMismatchedValue_returnsViolated() throws Exception {
+    CelAbstractSyntaxTree ast =
+        CEL.compile(
+                "google.protobuf.Any{type_url: 'type.googleapis.com/google.protobuf.Int64Value',"
+                    + " value: b'\\x08\\x2a'} == 0")
+            .getAst();
+
+    CelVerificationResult result = VERIFIER.isAlwaysTrue(ast);
+
+    assertRuntimeConfirmed(result, VerificationStatus.VIOLATED);
+  }
+
+  @Test
+  public void verifyEquivalence_anyLiteralDistinctNonUtf8Payloads_returnsViolated()
+      throws Exception {
     CelAbstractSyntaxTree astA =
-        CEL.compile("TestAllTypes{?single_int64: opt_dyn_var, single_int64: dyn(1.5)}").getAst();
-    CelAbstractSyntaxTree astB = CEL.compile("TestAllTypes{single_int64: dyn(1.5)}").getAst();
+        CEL.compile(
+                "google.protobuf.Any{type_url: 'type.googleapis.com/google.protobuf.Int64Value',"
+                    + " value: b'\\x08\\x80\\x01'}")
+            .getAst();
+    CelAbstractSyntaxTree astB =
+        CEL.compile(
+                "google.protobuf.Any{type_url: 'type.googleapis.com/google.protobuf.Int64Value',"
+                    + " value: b'\\x08\\x81\\x01'}")
+            .getAst();
+
+    CelVerificationResult result = VERIFIER.verifyEquivalence(astA, astB);
+
+    assertRuntimeConfirmed(result, VerificationStatus.VIOLATED);
+  }
+
+  @Test
+  public void isSatisfiable_anyLiteralUnpackedMessageSelfInequality_returnsInconclusive()
+      throws Exception {
+    CelAbstractSyntaxTree ast =
+        CEL.compile(
+                "type(google.protobuf.Any{type_url:"
+                    + " 'type.googleapis.com/cel.expr.conformance.proto3.TestAllTypes', value: by})"
+                    + " == TestAllTypes && google.protobuf.Any{type_url:"
+                    + " 'type.googleapis.com/cel.expr.conformance.proto3.TestAllTypes', value: by}"
+                    + " != google.protobuf.Any{type_url:"
+                    + " 'type.googleapis.com/cel.expr.conformance.proto3.TestAllTypes', value: by}")
+            .getAst();
+
+    CelVerificationResult result = UNCHECKED_VERIFIER.isSatisfiable(ast);
+
+    assertInconclusive(
+        result, /* candidate= */ "a satisfying input", "unpacking google.protobuf.Any literals");
+  }
+
+  @Test
+  public void isSatisfiable_anyContainerPastUnrollLimit_returnsInconclusive(
+      @TestParameter({
+            "test_all_types.repeated_any == [1, 2, 3, 4, 5, optional.of(1)]",
+            "dyn_any_map == {'a': 1, 'b': 2, 'c': 3, 'd': 4, 'e': 5, 'f': optional.of(1)}",
+          })
+          String expr)
+      throws Exception {
+    Cel cel =
+        CEL.toCelBuilder()
+            .addVar("dyn_any_map", MapType.create(SimpleType.DYN, SimpleType.ANY))
+            .build();
+    CelAbstractSyntaxTree ast = cel.compile(expr).getAst();
+
+    // A looser timeout than the default: this takes 2-6 s under coverage and sometimes times out.
+    CelVerifier verifier = CelVerifierFactory.newVerifier(cel).setTimeout(COVERAGE_TIMEOUT).build();
+
+    CelVerificationResult result = verifier.isSatisfiable(ast);
+
+    assertInconclusive(
+        result,
+        /* candidate= */ "a satisfying input",
+        "lists and maps longer than the unroll limit (5)");
+  }
+
+  @Test
+  @TestParameters({
+    "{exprA: 'TestAllTypes{?single_int64: opt_dyn_var, single_int64: dyn(1.5)}', exprB:"
+        + " 'TestAllTypes{single_int64: dyn(1.5)}'}",
+    "{exprA: 'google.protobuf.Any{type_url: unknown_var}', exprB: 'google.protobuf.Any{}'}",
+    "{exprA: 'google.protobuf.Any{value: unknown_var}', exprB: 'google.protobuf.Any{}'}",
+    "{exprA: 'google.protobuf.Any{type_url: \"type.googleapis.com/google.protobuf.Int64Value\","
+        + " value: unknown_var}', exprB: 'google.protobuf.Any{}'}",
+  })
+  public void verifyEquivalence_unknownStructEntry_notEquivalentToError(String exprA, String exprB)
+      throws Exception {
+    CelVerifier verifier =
+        CelVerifierFactory.newVerifier(CEL)
+            .addUnknownIdentifier("opt_dyn_var")
+            .addUnknownIdentifier("unknown_var")
+            .build();
+    CelAbstractSyntaxTree astA = CEL.compile(exprA).getAst();
+    CelAbstractSyntaxTree astB = CEL.compile(exprB).getAst();
 
     CelVerificationResult result = verifier.verifyEquivalence(astA, astB);
 
     assertExact(result, VerificationStatus.VIOLATED);
+  }
+
+  private enum TimeKind {
+    TIMESTAMP {
+      @Override
+      BoolExpr predicate(CelZ3TypeSystem ts, Expr<?> val) {
+        return ts.isTimestamp(val);
+      }
+
+      @Override
+      IntExpr nanos(CelZ3TypeSystem ts, Expr<?> val) {
+        return ts.getTimestamp(val);
+      }
+    },
+    DURATION {
+      @Override
+      BoolExpr predicate(CelZ3TypeSystem ts, Expr<?> val) {
+        return ts.isDuration(val);
+      }
+
+      @Override
+      IntExpr nanos(CelZ3TypeSystem ts, Expr<?> val) {
+        return ts.getDuration(val);
+      }
+    };
+
+    abstract BoolExpr predicate(CelZ3TypeSystem ts, Expr<?> val);
+
+    abstract IntExpr nanos(CelZ3TypeSystem ts, Expr<?> val);
+  }
+
+  @Test
+  @TestParameters({
+    "{kind: TIMESTAMP, nanos: '-31557014167219200000000000', expected: SATISFIABLE}",
+    "{kind: TIMESTAMP, nanos: '-31557014167219200000000001', expected: UNSATISFIABLE}",
+    "{kind: TIMESTAMP, nanos: '31556889864403199999999999', expected: SATISFIABLE}",
+    "{kind: TIMESTAMP, nanos: '31556889864403200000000000', expected: UNSATISFIABLE}",
+    "{kind: DURATION, nanos: '-9223372036854775808000000000', expected: SATISFIABLE}",
+    "{kind: DURATION, nanos: '-9223372036854775808000000001', expected: UNSATISFIABLE}",
+    "{kind: DURATION, nanos: '9223372036854775807999999999', expected: SATISFIABLE}",
+    "{kind: DURATION, nanos: '9223372036854775808000000000', expected: UNSATISFIABLE}",
+  })
+  public void isValidScalar_unboundedTimes_enforcesExactJavaRange(
+      TimeKind kind, String nanos, Status expected) {
+    try (Context ctx = new Context()) {
+      CelZ3TypeSystem ts = newTypeSystem(ctx);
+      Expr<?> val = ctx.mkConst("t", ts.celValueSort());
+      Solver solver = ctx.mkSolver();
+      solver.add(
+          kind.predicate(ts, val),
+          ts.isValidScalar(val, /* boundTimes= */ false, ctx.mkTrue()),
+          ctx.mkEq(kind.nanos(ts, val), ctx.mkInt(nanos)));
+
+      Status status = solver.check();
+
+      assertThat(status).isEqualTo(expected);
+    }
   }
 
   @Test
@@ -1190,24 +1481,9 @@ public final class CelVerifierZ3ImplTest {
   }
 
   @Test
-  public void isAlwaysTrue_anyHasOrOptionalSelect_returnsInconclusive(
-      @TestParameter({
-            "has(dyn(google.protobuf.Any{}).bb) || !has(dyn(google.protobuf.Any{}).bb)",
-            "type(dyn(google.protobuf.Any{}).?bb) == optional_type",
-          })
-          String expr)
-      throws Exception {
-    CelAbstractSyntaxTree ast = CEL.compile(expr).getAst();
-
-    assertInconclusive(
-        UNCHECKED_VERIFIER.isAlwaysTrue(ast),
-        /* candidate= */ "a counterexample",
-        /* expectedSources= */ "messages of types the type provider doesn't declare");
-  }
-
-  @Test
   public void isAlwaysTrue_emptyTypeProviderExcludesUnwrappedWktAndAstEnum_returnsVerified(
       @TestParameter({
+            "type(dyn_var) != google.protobuf.Any",
             "type(dyn_var) != google.protobuf.Struct",
             "type(dyn_var) != google.protobuf.ListValue",
             "type(dyn_var) != google.protobuf.Value",
@@ -1469,12 +1745,16 @@ public final class CelVerifierZ3ImplTest {
           String expr)
       throws Exception {
     CelAbstractSyntaxTree ast = CEL.compile(expr).getAst();
+    // Dynamic overload dispatch on unverified entries can exceed 10 s under coverage.
+    CelVerifier unchecked =
+        CelVerifierFactory.newVerifier(CEL).setTimeout(COVERAGE_TIMEOUT).build();
+    CelVerifier checked = checkedVerifier(CEL).setTimeout(COVERAGE_TIMEOUT).build();
 
     assertInconclusive(
-        UNCHECKED_VERIFIER.isSatisfiable(ast),
+        unchecked.isSatisfiable(ast),
         /* candidate= */ "a satisfying input",
         /* expectedSources= */ "unverified protobuf container entry conversions");
-    assertRuntimeConfirmed(ast);
+    assertRuntimeConfirmed(checked.isSatisfiable(ast), VerificationStatus.VERIFIED);
   }
 
   @Test
@@ -2400,7 +2680,10 @@ public final class CelVerifierZ3ImplTest {
     LIST_OF_STRUCT_TRUNCATED_LIST_VALUE(
         "[TestAllTypes{list_value: bool_list}] == [TestAllTypes{list_value: [true, true, true,"
             + " true, true, 'bad']}]",
-        "lists and maps longer than the unroll limit (5)");
+        "lists and maps longer than the unroll limit (5)"),
+    ANY_LITERAL(
+        "google.protobuf.Any{type_url: 'type.googleapis.com/google.protobuf.Int64Value'} == 0",
+        "unpacking google.protobuf.Any literals");
 
     private final String expr;
     private final String expectedSources;
@@ -2734,12 +3017,60 @@ public final class CelVerifierZ3ImplTest {
     DYN_OPTIONAL_OR_VALUE_OUT_OF_RANGE(
         "type(dyn_var.orValue(1u)) == uint && dyn_var.orValue(1u) < 0u"),
     ANY_NEGATIVE_UINT("type(test_all_types.single_any) == uint && test_all_types.single_any < 0u"),
+    ANY_TYPE_VALUE("test_all_types.single_any == type_var"),
+    ANY_OPTIONAL_VALUE("test_all_types.single_any == optional.of(1)"),
+    ANY_LITERAL_EMPTY("google.protobuf.Any{} == google.protobuf.Any{}"),
+    ANY_LITERAL_ONLY_SLASH("google.protobuf.Any{type_url: '/'} == 0"),
+    ANY_LITERAL_TRAILING_SLASH("google.protobuf.Any{type_url: 'type.googleapis.com/'} == 0"),
+    ANY_LITERAL_NON_STRING_TYPE_URL("google.protobuf.Any{type_url: dyn(1)} == 0"),
+    ANY_LITERAL_NON_BYTES_VALUE(
+        "google.protobuf.Any{type_url: 'type.googleapis.com/google.protobuf.Int64Value', value:"
+            + " dyn('x')} == 0"),
+    ANY_LITERAL_NON_OPTIONAL_VALUE(
+        "google.protobuf.Any{type_url: 'type.googleapis.com/google.protobuf.Int64Value', ?value:"
+            + " dyn(1)} == 0"),
+    ANY_LITERAL_ERROR_VALUE_CLEARED_BY_OPTIONAL_NONE(
+        "google.protobuf.Any{type_url: 'type.googleapis.com/google.protobuf.Int64Value', value:"
+            + " dyn(1 / 0), ?value: optional.none()} == 0"),
+    ANY_LITERAL_ABSENT_OPTIONAL_TYPE_URL(
+        "google.protobuf.Any{type_url: 'type.googleapis.com/google.protobuf.Int64Value',"
+            + " ?type_url: optional.none()} == 0"),
+    ANY_LITERAL_OPTIONAL_VALUE(
+        "google.protobuf.Any{type_url: 'type.googleapis.com/google.protobuf.Int64Value'} =="
+            + " optional.of(1)"),
+    ANY_LITERAL_TYPE_VALUE(
+        "google.protobuf.Any{type_url: 'type.googleapis.com/google.protobuf.Int64Value'} =="
+            + " type_var"),
+    ANY_LITERAL_NEGATIVE_UINT(
+        "cel.bind(v, google.protobuf.Any{type_url:"
+            + " 'type.googleapis.com/google.protobuf.UInt64Value'}, type(v) == uint && v < 0u)"),
+    ANY_TIMESTAMP_OUT_OF_INSTANT_RANGE(
+        "has(test_all_types.single_any)"
+            + " && type(test_all_types.single_any) == google.protobuf.Timestamp"
+            + " && (int(test_all_types.single_any) < -31557014167219200"
+            + " || int(test_all_types.single_any) > 31556889864403199)"),
+    ANY_OUT_OF_RANGE_TIMESTAMP_SUBTRACT(
+        "has(test_all_types.single_any)"
+            + " && test_all_types.single_any > google.protobuf.Timestamp{seconds: 253402300799,"
+            + " nanos: 999999999}"
+            + " && ((test_all_types.single_any - timestamp(0)) > google.protobuf.Duration{}"
+            + " || (timestamp(0) - test_all_types.single_any) < google.protobuf.Duration{})"),
     DYN_TIMESTAMP_OUT_OF_RANGE(
         "type(dyn_var) == google.protobuf.Timestamp"
             + " && dyn_var < google.protobuf.Timestamp{seconds: -62135596800}"),
     DYN_DURATION_OUT_OF_RANGE(
         "type(dyn_var) == google.protobuf.Duration"
             + " && dyn_var > google.protobuf.Duration{seconds: 315576000000, nanos: 999999999}"),
+    DYN_BUILT_IN_MESSAGE_NAME(
+        "(type(dyn_var) == int && dyn_var + 0 != dyn_var)"
+            + " || type(dyn_var) == cel.expr.conformance.proto3.GlobalEnum"
+            + " || type(dyn_var) == google.protobuf.NullValue"),
+    DYN_WKT_MESSAGE_NAME(
+        "type(dyn_var) == google.protobuf.Duration"
+            + " && dyn_var + google.protobuf.Duration{} != dyn_var"),
+    ANY_BUILT_IN_MESSAGE_NAME(
+        "type(test_all_types.single_any) == int"
+            + " && test_all_types.single_any + 0 != test_all_types.single_any"),
     DYN_LIST_ELEMENT_OUT_OF_RANGE(
         "size(dyn_list) == 1 && type(dyn_list[0]) == int && dyn_list[0] > 9223372036854775807"),
     JSON_STRUCT_DYN_MAP_BIJECTION(
@@ -3683,7 +4014,6 @@ public final class CelVerifierZ3ImplTest {
     EMPTY_DYNAMIC_MAP_ENTRY_NOT_UNVERIFIED(
         "dyn_map != {} || type([TestAllTypes{map_string_string: dyn_map},"
             + " test_all_types][1].single_int64) == int"),
-    TYPE_EQUALS_ANY_MESSAGE("type(google.protobuf.Any{}) == google.protobuf.Any"),
     TYPE_EQUALS_FIELD_MASK("type(google.protobuf.FieldMask{}) == google.protobuf.FieldMask"),
     ;
 
@@ -4153,6 +4483,27 @@ public final class CelVerifierZ3ImplTest {
         "dyn_var = 1\\.5"),
     STRUCT_LITERAL_REPEATED_FIELD_OF_OTHER_KIND(
         "dyn_var != 1 || has(TestAllTypes{repeated_int64: dyn_var}.repeated_int64)", "dyn_var = 1"),
+    STRUCT_LITERAL_MESSAGE_WRONG_TYPE(
+        "dyn_var != TestAllTypes{} || has(TestAllTypes{single_nested_message:"
+            + " dyn_var}.single_nested_message)",
+        "dyn_var = .*TestAllTypes\\{\\}"),
+    STRUCT_LITERAL_MESSAGE_OF_OTHER_KIND(
+        "dyn_var != 1 || has(TestAllTypes{single_nested_message: dyn_var}.single_nested_message)",
+        "dyn_var = 1"),
+    STRUCT_LITERAL_TIMESTAMP_OF_OTHER_KIND(
+        "dyn_var != 1 || has(TestAllTypes{single_timestamp: dyn_var}.single_timestamp)",
+        "dyn_var = 1"),
+    STRUCT_LITERAL_DURATION_OF_OTHER_KIND(
+        "dyn_var != 1 || has(TestAllTypes{single_duration: dyn_var}.single_duration)",
+        "dyn_var = 1"),
+    STRUCT_LITERAL_ANY_TYPE_REJECTED(
+        "has(TestAllTypes{single_any: dyn(int)}.single_any)", "Condition is not always true\\."),
+    STRUCT_LITERAL_ANY_OPTIONAL_REJECTED(
+        "has(TestAllTypes{single_any: dyn(optional.of(1))}.single_any)",
+        "Condition is not always true\\."),
+    ANY_LITERAL_INVALID_TYPE_URL(
+        "string_var != 'invalid' || google.protobuf.Any{type_url: string_var} == 0",
+        "string_var = \"invalid\""),
     STRUCT_LITERAL_ENUM_FIELD_OUT_OF_RANGE(
         "x != 2147483648 || has(TestAllTypes{standalone_enum: x}.standalone_enum)",
         "x = 2147483648"),
@@ -5014,7 +5365,21 @@ public final class CelVerifierZ3ImplTest {
     CHAINED_MAP_ALL_TRUE("int_list.map(x, 1).all(v, v == 1)", "true"),
     UNMODELED_MESSAGE_DISTINCT_ABSENT_FIELDS(
         "(!has(dyn_var.unknown_a) && !has(dyn_var.unknown_b)) ? (dyn_var.unknown_a == 0) : false",
-        "(!has(dyn_var.unknown_a) && !has(dyn_var.unknown_b)) ? (dyn_var.unknown_b == 0) : false");
+        "(!has(dyn_var.unknown_a) && !has(dyn_var.unknown_b)) ? (dyn_var.unknown_b == 0) : false"),
+    ANY_OUT_OF_RANGE_DURATION_GET_MILLISECONDS(
+        "(has(test_all_types.single_any) && test_all_types.single_any >"
+            + " google.protobuf.Duration{seconds: 315576000000, nanos: 999999999}) ?"
+            + " (duration(test_all_types.single_any).getMilliseconds() =="
+            + " duration(test_all_types.single_any).getMilliseconds()) : false",
+        "has(test_all_types.single_any) && test_all_types.single_any >"
+            + " google.protobuf.Duration{seconds: 315576000000, nanos: 999999999}"),
+    ANY_OUT_OF_RANGE_TIMESTAMP_GET_FULL_YEAR(
+        "(has(test_all_types.single_any) && test_all_types.single_any >"
+            + " google.protobuf.Timestamp{seconds: 253402300799, nanos: 999999999}) ?"
+            + " (timestamp(test_all_types.single_any).getFullYear() =="
+            + " timestamp(test_all_types.single_any).getFullYear()) : false",
+        "has(test_all_types.single_any) && test_all_types.single_any >"
+            + " google.protobuf.Timestamp{seconds: 253402300799, nanos: 999999999}");
 
     private final String exprA;
     private final String exprB;
@@ -5511,6 +5876,12 @@ public final class CelVerifierZ3ImplTest {
         "google.protobuf.Duration{seconds: 0, nanos: -1} < google.protobuf.Duration{}", "true"),
     DURATION_STRUCT_NEGATIVE_SECONDS_ZERO_NANOS_VALID(
         "google.protobuf.Duration{seconds: -1, nanos: 0} < google.protobuf.Duration{}", "true"),
+    ANY_LITERAL_EMPTY_EQUIVALENT_TO_INVALID(
+        "google.protobuf.Any{}", "google.protobuf.Any{type_url: 'invalid'}"),
+    ANY_LITERAL_NOT_UNKNOWN_ERROR_PRECEDENCE(
+        "google.protobuf.Any{type_url: 'type.googleapis.com/google.protobuf.Int64Value'} =="
+            + " dyn(1 / 0)",
+        "1 / 0 == 0"),
     OPTIONAL_OF_NON_ZERO_VALUE_TIMESTAMP_ZERO(
         "optional.ofNonZeroValue(google.protobuf.Timestamp{})", "optional.none()"),
     OPTIONAL_OF_NON_ZERO_VALUE_TIMESTAMP_NANOS(
@@ -5581,13 +5952,10 @@ public final class CelVerifierZ3ImplTest {
         "cel.bind(x, x + 1, int_list.all(e, e > x && a))",
         "cel.bind(x, x + 1, int_list.all(v, a && v > x))"),
     UNMODELED_MESSAGE_SELECT_MATCHES_HAS_GUARDED_SELECT(
-        "dyn(google.protobuf.Any{}).bb",
-        "has(dyn(google.protobuf.Any{}).bb) ? dyn(google.protobuf.Any{}).bb :"
-            + " dyn(google.protobuf.Any{}).bb"),
+        "dyn_var.bb", "has(dyn_var.bb) ? dyn_var.bb : dyn_var.bb"),
     UNMODELED_MESSAGE_ABSENT_FIELD_DEFAULT_IS_VALID_VALUE(
-        "has(dyn(google.protobuf.Any{}).bb) ? true :"
-            + " type(dyn(google.protobuf.Any{}).bb) == type(dyn(google.protobuf.Any{}).bb)",
-        "has(dyn(google.protobuf.Any{}).bb) ? true : true");
+        "(type(dyn_var) == map || has(dyn_var.bb)) ? true : type(dyn_var.bb) == type(dyn_var.bb)",
+        "(type(dyn_var) == map || has(dyn_var.bb)) ? true : true");
 
     private final String exprA;
     private final String exprB;
