@@ -19,6 +19,7 @@ import static com.google.common.base.Preconditions.checkArgument;
 import com.google.common.collect.ImmutableList;
 import dev.cel.common.annotations.Internal;
 import dev.cel.common.internal.CelCodePointArray;
+import java.util.Collections;
 import java.util.List;
 import java.util.Optional;
 
@@ -52,33 +53,16 @@ public final class CelSourceHelper {
    */
   public static Optional<CelSourceLocation> getOffsetLocation(
       CelCodePointArray content, int offset) {
+    return Optional.of(findOffsetLocation(content, offset));
+  }
+
+  /** Returns the line and column for the given code point {@code offset}. */
+  public static CelSourceLocation findOffsetLocation(CelCodePointArray content, int offset) {
     checkArgument(offset >= 0);
-    LineAndOffset lineAndOffset = findLine(content.lineOffsets(), offset);
-    return Optional.of(CelSourceLocation.of(lineAndOffset.line, offset - lineAndOffset.offset));
-  }
-
-  private static LineAndOffset findLine(List<Integer> lineOffsets, int offset) {
-    int line = 1;
-    for (Integer lineOffset : lineOffsets) {
-      if (lineOffset > offset) {
-        break;
-      }
-      line++;
-    }
-    if (line == 1) {
-      return new LineAndOffset(line, 0);
-    }
-    return new LineAndOffset(line, lineOffsets.get(line - 2));
-  }
-
-  private static final class LineAndOffset {
-    private LineAndOffset(int line, int offset) {
-      this.line = line;
-      this.offset = offset;
-    }
-
-    private final int line;
-    private final int offset;
+    ImmutableList<Integer> lineOffsets = content.lineOffsets();
+    int index = Collections.binarySearch(lineOffsets, offset);
+    int line = index >= 0 ? index + 2 : -index;
+    return CelSourceLocation.of(line, offset - (line > 1 ? lineOffsets.get(line - 2) : 0));
   }
 
   static int findLineOffset(List<Integer> lineOffsets, int line) {

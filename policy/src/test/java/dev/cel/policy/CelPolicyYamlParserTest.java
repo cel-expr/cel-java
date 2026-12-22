@@ -17,6 +17,7 @@ package dev.cel.policy;
 import static com.google.common.truth.Truth.assertThat;
 import static org.junit.Assert.assertThrows;
 
+import com.google.common.base.Strings;
 import com.google.common.collect.Iterables;
 import com.google.testing.junit.testparameterinjector.TestParameter;
 import com.google.testing.junit.testparameterinjector.TestParameterInjector;
@@ -305,6 +306,67 @@ public final class CelPolicyYamlParserTest {
                 + " rule.variables");
   }
 
+  @Test
+  public void parseYamlPolicy_blockScalar(@TestParameter BlockScalarTestCase testCase)
+      throws Exception {
+    String policySource =
+        "name: blank_lines\n"
+            + "rule:\n"
+            + "  match:\n"
+            + "    - condition: "
+            + testCase.condition
+            + "      output: 'true'\n";
+
+    CelPolicy policy = POLICY_PARSER.parse(policySource);
+
+    assertThat(Iterables.getOnlyElement(policy.rule().matches()).condition().value())
+        .isEqualTo(testCase.expectedCondition);
+  }
+
+  private enum BlockScalarTestCase {
+    BLANK_LINE_BETWEEN_CLAUSES(
+        "|\n        request.auth.verified\n\n        && request.auth.claims.admin\n",
+        "        request.auth.verified\n\n        && request.auth.claims.admin"),
+    WHITESPACE_ONLY_LINE_SHORTER_THAN_INDENT(
+        "|\n        request.auth.verified\n   \n        && request.auth.claims.admin\n",
+        "        request.auth.verified\n   \n        && request.auth.claims.admin"),
+    LEADING_BLANK_LINES(
+        "|\n\n   \n        request.auth.verified\n", "        request.auth.verified"),
+    TRAILING_BLANK_LINES(
+        "|\n        request.auth.verified\n\n          \n", "        request.auth.verified"),
+    LEADING_TAB("|\n        \ttrue\n        && false\n", "        \ttrue\n        && false"),
+    EXPLICIT_INDENTATION_INDICATOR(
+        "|2\n          true\n        && false\n", "          true\n        && false"),
+    EMPTY("|\n", ""),
+    EMPTY_KEEP_CHOMPING("|+\n\n", ""),
+    TEXT_TAG("!txt |\n        true\n", "        true"),
+    ANCHOR_AND_COMMENT_ON_PREVIOUS_LINE("&a| # >\n        |\n        true\n", "        true"),
+    VERBATIM_TAG_ON_PREVIOUS_LINE(
+        "!<tag:yaml.org,2002:str>\n        |\n        true\n", "        true"),
+    EMPTY_WITH_TAG_ON_PREVIOUS_LINE("!!str\n        |\n", ""),
+    LONG_WHITESPACE_AFTER_TAG(
+        "!txt" + Strings.repeat(" \n", 3000) + "        |\n        true\n", "        true"),
+    INDENTED_TAB_ONLY_LINE(
+        "|\n        request.auth.verified\n        \t\n",
+        "        request.auth.verified\n        \t"),
+    CRLF_BLANK_LINE(
+        "|\r\n\r\n"
+            + "        request.auth.verified\r\n\r\n"
+            + "        && request.auth.claims.admin\r\n\r\n",
+        "        request.auth.verified\r\n\r\n        && request.auth.claims.admin"),
+    FOLDED_STYLE(
+        ">\n        request.auth.verified\n\n        || request.auth.claims.admin\n",
+        "        request.auth.verified\n\n        || request.auth.claims.admin");
+
+    private final String condition;
+    private final String expectedCondition;
+
+    BlockScalarTestCase(String condition, String expectedCondition) {
+      this.condition = condition;
+      this.expectedCondition = expectedCondition;
+    }
+  }
+
   private enum PolicyParseErrorTestCase {
     MALFORMED_YAML_DOCUMENT(
         "a:\na",
@@ -408,6 +470,14 @@ public final class CelPolicyYamlParserTest {
     UNSUPPORTED_POLICY_TAG(
         "inputs:\n" + "  - name: a\n" + "  - name: b",
         "ERROR: <input>:1:1: Unsupported policy tag: inputs\n" + " | inputs:\n" + " | ^"),
+    BARE_CR_IN_BLOCK_SCALAR(
+        "rule:\n" + "  match:\n" + "    - output: |\n" + "        true &&\r        undeclared\n",
+        "ERROR: <input>:3:15: Block scalar line breaks must be LF or CRLF\n"
+            + " |     - output: |\n"
+            + " | ..............^"),
+    UNSUPPORTED_POLICY_TAG_ON_SECOND_LINE(
+        "name: test\n" + "inputs: a",
+        "ERROR: <input>:2:1: Unsupported policy tag: inputs\n" + " | inputs: a\n" + " | ^"),
     UNSUPPORTED_VARIABLE_TAG(
         "rule:\n" //
             + "  variables:\n" //

@@ -17,17 +17,18 @@ package dev.cel.common.formats;
 import static dev.cel.common.formats.YamlHelper.ERROR;
 import static dev.cel.common.formats.YamlHelper.assertYamlType;
 
-import com.google.common.base.Strings;
+import com.google.common.base.CharMatcher;
 import dev.cel.common.CelIssue;
+import dev.cel.common.CelSourceHelper;
 import dev.cel.common.CelSourceLocation;
 import dev.cel.common.Source;
 import dev.cel.common.annotations.Internal;
 import dev.cel.common.formats.YamlHelper.YamlNodeType;
+import dev.cel.common.internal.CelCodePointArray;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import org.yaml.snakeyaml.DumperOptions;
 import org.yaml.snakeyaml.DumperOptions.ScalarStyle;
 import org.yaml.snakeyaml.nodes.Node;
 import org.yaml.snakeyaml.nodes.ScalarNode;
@@ -39,6 +40,8 @@ import org.yaml.snakeyaml.nodes.ScalarNode;
  */
 @Internal
 public final class YamlParserContextImpl implements ParserContext<Node> {
+
+  private static final CharMatcher SPACE_OR_LINE_BREAK = CharMatcher.anyOf(" \r\n");
 
   private final ArrayList<CelIssue> issues;
   private final HashMap<Long, CelSourceLocation> idToLocationMap;
@@ -82,28 +85,21 @@ public final class YamlParserContextImpl implements ParserContext<Node> {
     ScalarNode scalarNode = (ScalarNode) node;
     ScalarStyle style = scalarNode.getScalarStyle();
     if (style.equals(ScalarStyle.FOLDED) || style.equals(ScalarStyle.LITERAL)) {
-      CelSourceLocation location = idToLocationMap.get(id);
-      int line = location.getLine();
-      int column = location.getColumn();
-
-      String indent = Strings.padStart("", column, ' ');
-      String text = policySource.getSnippet(line).orElse("");
-      StringBuilder raw = new StringBuilder();
-      while (text.startsWith(indent)) {
-        line++;
-        raw.append(text);
-        text = policySource.getSnippet(line).orElse("");
-        if (text.isEmpty()) {
-          break;
-        }
-        if (text.startsWith(indent)) {
-          raw.append("\n");
-        }
+      if (!hasLfOrCrlfLineBreaks(node)) {
+        reportError(id, "Block scalar line breaks must be LF or CRLF");
+        return ValueString.of(id, ERROR);
       }
+      int contentOffset = idToOffsetMap.get(id);
+      if (contentOffset == node.getStartMark().getIndex()) {
+        return ValueString.of(id, "");
+      }
+      int startOffset = contentOffset - idToLocationMap.get(id).getColumn();
+      idToOffsetMap.put(id, startOffset);
 
-      idToOffsetMap.compute(id, (k, offset) -> offset - column);
-
-      return ValueString.of(id, raw.toString());
+      return ValueString.of(
+          id,
+          SPACE_OR_LINE_BREAK.trimTrailingFrom(
+              policySource.getContent().substring(startOffset, node.getEndMark().getIndex())));
     }
 
     return ValueString.of(id, scalarNode.getValue());
@@ -112,39 +108,24 @@ public final class YamlParserContextImpl implements ParserContext<Node> {
   @Override
   public long collectMetadata(Node node) {
     long id = nextId();
-    int line = node.getStartMark().getLine() + 1; // Yaml lines are 0 indexed
-    int column = node.getStartMark().getColumn();
+    int offset = node.getStartMark().getIndex();
     if (node instanceof ScalarNode) {
-      DumperOptions.ScalarStyle style = ((ScalarNode) node).getScalarStyle();
-      switch (style) {
+      switch (((ScalarNode) node).getScalarStyle()) {
         case SINGLE_QUOTED:
         case DOUBLE_QUOTED:
-          column++;
+          offset++;
           break;
         case LITERAL:
         case FOLDED:
-          // For multi-lines, actual string content begins on next line
-          line++;
-          // Columns must be computed from the indentation
-          column = 0;
-          String snippet = policySource.getSnippet(line).orElse("");
-          for (char c : snippet.toCharArray()) {
-            if (!Character.isWhitespace(c)) {
-              break;
-            }
-            column++;
+          if (hasLfOrCrlfLineBreaks(node)) {
+            offset = blockContentOffset(node);
           }
           break;
         default:
           break;
       }
     }
-    idToLocationMap.put(id, CelSourceLocation.of(line, column));
-
-    int offset = 0;
-    if (line > 1) {
-      offset = policySource.getContent().lineOffsets().get(line - 2) + column;
-    }
+    idToLocationMap.put(id, toSourceLocation(offset));
     idToOffsetMap.put(id, offset);
 
     return id;
@@ -153,6 +134,43 @@ public final class YamlParserContextImpl implements ParserContext<Node> {
   @Override
   public long nextId() {
     return ++id;
+  }
+
+  private CelSourceLocation toSourceLocation(int offset) {
+    return CelSourceHelper.findOffsetLocation(policySource.getContent(), offset);
+  }
+
+  /** Returns the offset of a block scalar's first content character, or its start if empty. */
+  private int blockContentOffset(Node node) {
+    CelCodePointArray content = policySource.getContent();
+    int start = node.getStartMark().getIndex();
+    int end = node.getEndMark().getIndex();
+    int i = start;
+    for (int c = content.get(i); c != '|' && c != '>'; c = content.get(++i)) {
+      if (c == '#') {
+        while (content.get(i + 1) != '\n') {
+          i++;
+        }
+      } else if (c == '!' || c == '&') {
+        while (content.get(i + 1) > ' ') {
+          i++;
+        }
+      }
+    }
+    while (i < end && content.get(i) != '\n') {
+      i++;
+    }
+    while (i < end && " \r\n".indexOf(content.get(i)) != -1) {
+      i++;
+    }
+    return i < end ? i : start;
+  }
+
+  /** YAML also breaks lines on bare CR, NEL, LS and PS, which the source does not. */
+  private boolean hasLfOrCrlfLineBreaks(Node node) {
+    return node.getEndMark().getLine() - node.getStartMark().getLine()
+        == toSourceLocation(node.getEndMark().getIndex()).getLine()
+            - toSourceLocation(node.getStartMark().getIndex()).getLine();
   }
 
   public static ParserContext<Node> newInstance(Source source) {

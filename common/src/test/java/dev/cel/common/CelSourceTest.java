@@ -59,6 +59,22 @@ public final class CelSourceTest {
   }
 
   @Test
+  public void getOffsetLocation_multiline() {
+    CelSource source = CelSource.newBuilder(LATIN_1_NL_EXPR).build();
+
+    assertThat(source.getOffsetLocation(5)).hasValue(CelSourceLocation.of(1, 5));
+    assertThat(source.getOffsetLocation(6)).hasValue(CelSourceLocation.of(2, 0));
+    assertThat(source.getOffsetLocation(9)).hasValue(CelSourceLocation.of(2, 3));
+  }
+
+  @Test
+  public void getOffsetLocation_negativeOffset_throws() {
+    CelSource source = CelSource.newBuilder(LATIN_1_EXPR).build();
+
+    assertThrows(IllegalArgumentException.class, () -> source.getOffsetLocation(-1));
+  }
+
+  @Test
   public void fromString_handlesSingleLineLatin1() throws Exception {
     CelSource source =
         CelSource.newBuilder(LATIN_1_EXPR).setDescription(UNKNOWN_SOURCE_NAME).build();

@@ -52,6 +52,7 @@ java_library(
     tags = [
     ],
     deps = [
+        "//common:cel_source_helper",
         "//common:compiler_common",
         "//common:source",
         "//common:source_location",
@@ -59,6 +60,7 @@ java_library(
         "//common/formats:parser_context",
         "//common/formats:value_string",
         "//common/formats:yaml_helper",
+        "//common/internal",
         "@maven//:com_google_guava_guava",
         "@maven//:org_yaml_snakeyaml",
     ],

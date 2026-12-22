@@ -32,10 +32,5 @@ java_library(
 
 cel_policy_conformance_test_java(
     name = "policy_conformance_tests",
-    # Skip until multiline YAML block scalar blank-line parsing is fixed in CEL-Java.
-    skip_tests = [
-        "multiline_blank_lines",
-        "compile_errors/multiline_blank_lines",
-    ],
     testdata = "@cel_policy//conformance:testdata",
 )
