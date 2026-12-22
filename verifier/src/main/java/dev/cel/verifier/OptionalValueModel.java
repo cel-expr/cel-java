@@ -87,7 +87,8 @@ final class OptionalValueModel implements ValueModel {
             .flatMap(e -> context.lookupSymbol(e.ident().name()))
             .<Expr<?>>map(TranslatedValue::z3Expr)
             .orElseGet(() -> typeSystem.getOptionalValue(ref));
-    return TranslatedValue.create(value, arg, typeSystem, /* isApproximate= */ ctx.mkFalse());
+    return TranslatedValue.create(value, arg, typeSystem, /* isApproximate= */ ctx.mkFalse())
+        .withMayHaveUnverifiedEntry(opt.mayHaveUnverifiedEntry());
   }
 
   OptionalValueModel(CelZ3TranslationContext context) {
