@@ -14,8 +14,6 @@
 
 package dev.cel.verifier;
 
-import static dev.cel.verifier.WktTranslator.isJsonWkt;
-
 import com.google.common.collect.ImmutableList;
 import com.microsoft.z3.ArrayExpr;
 import com.microsoft.z3.BoolExpr;
@@ -54,17 +52,8 @@ final class CelZ3StructTranslator {
 
   TranslatedValue translateStruct(CelExpr celExpr, CelAbstractSyntaxTree ast) {
     CelExpr.CelStruct createStruct = celExpr.struct();
-    if (isJsonWkt(createStruct.messageName())) {
-      return wktTranslator.translateJsonWktStruct(celExpr, createStruct, ast);
-    }
-    if (CelTypes.isWrapperType(createStruct.messageName())) {
-      return wktTranslator.translateWrapperWktStruct(celExpr, createStruct, ast);
-    }
-    if (createStruct.messageName().equals(CelTypes.TIMESTAMP_MESSAGE)) {
-      return wktTranslator.translateTimestampWktStruct(celExpr, createStruct, ast);
-    }
-    if (createStruct.messageName().equals(CelTypes.DURATION_MESSAGE)) {
-      return wktTranslator.translateDurationWktStruct(celExpr, createStruct, ast);
+    if (CelTypes.isWellKnownType(createStruct.messageName())) {
+      return wktTranslator.translate(celExpr, createStruct, ast);
     }
 
     ImmutableList<CelExpr.CelStruct.Entry> entries = createStruct.entries();
@@ -171,10 +160,7 @@ final class CelZ3StructTranslator {
 
   StructType declaredStructType(String messageName) {
     return context
-        .typeProvider()
-        .findType(messageName)
-        .filter(StructType.class::isInstance)
-        .map(StructType.class::cast)
+        .findStructType(messageName)
         .orElseThrow(() ->
             new IllegalArgumentException(
                 "Struct type "

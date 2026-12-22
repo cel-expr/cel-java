@@ -25,12 +25,17 @@ final class FieldValidation {
   private final BoolExpr isApproximate;
   private final BoolExpr mayHaveUnverifiedEntry;
 
-  static FieldValidation exact(Context ctx, Expr<?> value, BoolExpr isValid) {
+  static FieldValidation of(Context ctx, Expr<?> value, BoolExpr isValid, BoolExpr isApproximate) {
     return new FieldValidation(
-        value,
-        isValid,
-        /* isApproximate= */ ctx.mkFalse(),
-        /* mayHaveUnverifiedEntry= */ ctx.mkFalse());
+        value, isValid, isApproximate, /* mayHaveUnverifiedEntry= */ ctx.mkFalse());
+  }
+
+  static FieldValidation exact(Context ctx, Expr<?> value, BoolExpr isValid) {
+    return of(ctx, value, isValid, /* isApproximate= */ ctx.mkFalse());
+  }
+
+  static FieldValidation validExact(Context ctx, Expr<?> value) {
+    return exact(ctx, value, ctx.mkTrue());
   }
 
   Expr<?> value() {

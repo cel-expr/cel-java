@@ -30,6 +30,7 @@ import com.microsoft.z3.FuncDecl;
 import com.microsoft.z3.Model;
 import com.microsoft.z3.SeqExpr;
 import com.microsoft.z3.Sort;
+import dev.cel.checker.CelStandardDeclarations.StandardFunction.Overload.DateTime;
 import dev.cel.common.CelAbstractSyntaxTree;
 import dev.cel.common.Operator;
 import dev.cel.common.ast.CelBlock;
@@ -46,6 +47,7 @@ import dev.cel.common.types.CelTypeProvider;
 import dev.cel.common.types.CelTypes;
 import dev.cel.common.types.DefaultTypeProvider;
 import dev.cel.common.types.EnumType;
+import dev.cel.common.types.SimpleType;
 import dev.cel.common.types.StructType;
 import dev.cel.common.types.TypeType;
 import java.util.ArrayList;
@@ -81,6 +83,18 @@ final class CelAstToZ3Translator {
   private static final String MAP_REF_PREFIX = "!mapRef_";
   private static final String LIST_REF_PREFIX = "!listRef_";
   private static final String FUNCTION_PREFIX = "!fn_";
+  private static final ImmutableSet<String> FALLIBLE_TIME_OVERLOADS =
+      EnumSet.allOf(DateTime.class).stream()
+          .map(o -> o.celOverloadDecl().overloadId())
+          .collect(toImmutableSet());
+  private static final ImmutableSet<String> BUILTIN_NON_MESSAGE_TYPE_NAMES =
+      Streams.concat(
+              DefaultTypeProvider.getInstance().types().stream().map(CelType::name),
+              Stream.of(SimpleType.DYN.name(), "google.protobuf.NullValue"),
+              EnumSet.allOf(WellKnownProto.class).stream()
+                  .map(WellKnownProto::typeName)
+                  .filter(CelTypes::isWellKnownType))
+          .collect(toImmutableSet());
   private final Context ctx;
   private final CelZ3TypeSystem typeSystem;
   private final CelZ3TranslationContext context;
@@ -107,17 +121,11 @@ final class CelAstToZ3Translator {
               typeConstraintGenerator.anyTruncatedTypeConstraint()));
     }
     if (typeSystem.hasValidStructTypeConstraint()) {
-      Streams.concat(
-              DefaultTypeProvider.getInstance().types().stream().map(CelType::name),
-              EnumSet.allOf(WellKnownProto.class).stream()
-                  .map(WellKnownProto::typeName)
-                  .filter(n -> CelTypes.isWellKnownType(n) && !n.equals(CelTypes.ANY_MESSAGE)),
-              Stream.of("google.protobuf.NullValue"),
-              enumTypeNames.stream())
+      Streams.concat(BUILTIN_NON_MESSAGE_TYPE_NAMES.stream(), enumTypeNames.stream())
           .map(typeSystem::isNonStructTypeName)
           .forEach(all::add);
     }
-    return all.build();
+    return all.addAll(context.truncatedFieldRulePropagations()).build();
   }
 
   BoolExpr hasUnmodeledResult() {
@@ -302,7 +310,12 @@ final class CelAstToZ3Translator {
               // Basically prevents error being a counterexample of var == var
               context.addConstraint(ctx.mkNot(typeSystem.isError(v)));
 
-              BoolExpr constraint = typeConstraintGenerator.createTypeConstraint(v, exprId, ast);
+              // Keep the disjunction so nested time bounds on top-level vars don't slow the solver.
+              BoolExpr constraint =
+                  ctx.mkOr(
+                      typeSystem.isErrorOrUnknown(v),
+                      typeConstraintGenerator.createTypeConstraintForType(
+                          v, type, /* boundTimes= */ true));
               if (unknownIdentifiers.contains(n)) {
                 context.addConstraint(ctx.mkOr(typeSystem.isUnknown(v), constraint));
               } else {
@@ -525,12 +538,18 @@ final class CelAstToZ3Translator {
                   Optional.of(expr),
                   /* baseTaint= */ context.recordCallApproximation(functionName, ctx.mkTrue()),
                   args);
+          BoolExpr notError =
+              ast.getReferenceOrThrow(exprId).overloadIds().stream()
+                      .noneMatch(FALLIBLE_TIME_OVERLOADS::contains)
+                  ? ctx.mkNot(typeSystem.isError(callRes))
+                  : ctx.mkTrue();
           context.addConstraint(
               CelZ3Exprs.mkOrFlattened(
                   ctx,
                   result.mayHaveUnverifiedEntry(),
-                  ctx.mkAnd(
-                      ctx.mkNot(typeSystem.isError(callRes)),
+                  CelZ3Exprs.mkAndFlattened(
+                      ctx,
+                      notError,
                       typeConstraintGenerator.createTypeConstraint(callRes, exprId, ast))));
           return result;
         });
@@ -584,15 +603,18 @@ final class CelAstToZ3Translator {
     this.comprehensionTranslator = new CelZ3ComprehensionTranslator(context, this::translateExpr);
     DefaultValues defaultValues = new DefaultValues(context);
     FieldValidator fieldValidator = new FieldValidator(context);
+    ProtoStructModel protoStructModel =
+        new ProtoStructModel(context, descriptorPool, defaultValues);
     this.structTranslator =
         new CelZ3StructTranslator(
             context,
             this::translateExpr,
             fieldValidator,
             defaultValues,
-            new ProtoStructModel(context, descriptorPool, defaultValues),
+            protoStructModel,
             new DefaultStructModel(context, defaultValues));
-    this.selectTranslator = new SelectTranslator(context, this::translateExpr, defaultValues);
+    this.selectTranslator =
+        new SelectTranslator(context, this::translateExpr, defaultValues, protoStructModel);
     this.unknownIdentifiers = unknownIdentifiers;
     this.listLiteralCache = new HashMap<>();
     this.enumTypeNames = new LinkedHashSet<>();

@@ -159,22 +159,29 @@ final class FieldValidator {
       CelType fieldType, FieldRules rules, Expr<?> val, BoolExpr guard) {
     BoolExpr validType =
         context.typeConstraintGenerator().createTypeConstraintForType(val, fieldType);
+    BoolExpr baseValid = validType;
+    BoolExpr nullApprox = ctx.mkFalse();
     if (rules.acceptsNullAsUnset(fieldType)) {
-      return FieldValidation.exact(ctx, val, ctx.mkOr(typeSystem.isNull(val), validType));
-    }
-    if (rules.approximatesNullField(fieldType)) {
+      baseValid = ctx.mkOr(typeSystem.isNull(val), validType);
+    } else if (rules.approximatesNullField(fieldType)) {
       BoolExpr isNull = typeSystem.isNull(val);
-      BoolExpr isValid =
+      baseValid =
           ctx.mkOr(
               validType, ctx.mkAnd(isNull, ctx.mkFreshConst("!accepts_null", ctx.getBoolSort())));
-      BoolExpr isApproximate =
+      nullApprox =
           context.recordApproximation(
               DefaultStructModel.UNMODELED_PRESENCE_REASON,
               CelZ3Exprs.mkAndFlattened(ctx, guard, isNull));
-      return new FieldValidation(
-          val, isValid, isApproximate, /* mayHaveUnverifiedEntry= */ ctx.mkFalse());
     }
-    return FieldValidation.exact(ctx, val, validType);
+    Optional<FieldValidation> ruleResult = rules.applyScalarRule(val, guard);
+    if (!ruleResult.isPresent()) {
+      return FieldValidation.of(ctx, val, baseValid, nullApprox);
+    }
+    return FieldValidation.of(
+        ctx,
+        ruleResult.get().value(),
+        CelZ3Exprs.mkAndFlattened(ctx, baseValid, ruleResult.get().isValid()),
+        CelZ3Exprs.mkOrFlattened(ctx, nullApprox, ruleResult.get().isApproximate()));
   }
 
   private FieldValidation validateDynamicValue(
@@ -201,11 +208,11 @@ final class FieldValidator {
       boolean isJsonConvertible = WktTranslator.isJsonWkt(name) || isEmpty || isFieldMask;
       if (isJsonConvertible || !CelTypes.isWellKnownType(name)) {
         if (convertsToJson && (isEmpty || (!allowAnyMessage && isFieldMask))) {
-          return new FieldValidation(
+          return FieldValidation.of(
+              ctx,
               convertedJsonValue(val),
               /* isValid= */ ctx.mkTrue(),
-              context.recordApproximation(JSON_CONVERSION_REASON, guard),
-              /* mayHaveUnverifiedEntry= */ ctx.mkFalse());
+              context.recordApproximation(JSON_CONVERSION_REASON, guard));
         }
         return FieldValidation.exact(ctx, val, ctx.mkBool(allowAnyMessage || isJsonConvertible));
       }
@@ -261,8 +268,7 @@ final class FieldValidator {
               guard,
               ctx.mkEq(storedVal, ctx.mkITE(needsConversion, convertedJsonValue(val), val))));
     }
-    return new FieldValidation(
-        storedVal, isValid, isApproximate, /* mayHaveUnverifiedEntry= */ ctx.mkFalse());
+    return FieldValidation.of(ctx, storedVal, isValid, isApproximate);
   }
 
   private Expr<?> convertedJsonValue(Expr<?> val) {
