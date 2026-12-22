@@ -117,7 +117,7 @@ final class CelAstToZ3Translator {
           .map(typeSystem::isNonStructTypeName)
           .forEach(all::add);
     }
-    return all.build();
+    return all.addAll(context.truncatedFieldRulePropagations()).build();
   }
 
   BoolExpr hasUnmodeledResult() {
@@ -584,15 +584,18 @@ final class CelAstToZ3Translator {
     this.comprehensionTranslator = new CelZ3ComprehensionTranslator(context, this::translateExpr);
     DefaultValues defaultValues = new DefaultValues(context);
     FieldValidator fieldValidator = new FieldValidator(context);
+    ProtoStructModel protoStructModel =
+        new ProtoStructModel(context, descriptorPool, defaultValues);
     this.structTranslator =
         new CelZ3StructTranslator(
             context,
             this::translateExpr,
             fieldValidator,
             defaultValues,
-            new ProtoStructModel(context, descriptorPool, defaultValues),
+            protoStructModel,
             new DefaultStructModel(context, defaultValues));
-    this.selectTranslator = new SelectTranslator(context, this::translateExpr, defaultValues);
+    this.selectTranslator =
+        new SelectTranslator(context, this::translateExpr, defaultValues, protoStructModel);
     this.unknownIdentifiers = unknownIdentifiers;
     this.listLiteralCache = new HashMap<>();
     this.enumTypeNames = new LinkedHashSet<>();

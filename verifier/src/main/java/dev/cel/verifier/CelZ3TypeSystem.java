@@ -165,6 +165,7 @@ public final class CelZ3TypeSystem {
   private static final String FUNC_MSG_TYPE_NAME = "msg_type_name";
   private static final String FUNC_NON_STRUCT_TYPE_NAME = "!non_struct_type_name";
   private static final String FUNC_HAS_TRUNCATED_TYPE_CONSTRAINT = "!has_truncated_type_constraint";
+  private static final String FUNC_HAS_TRUNCATED_FIELD_RULE = "!has_truncated_field_rule";
   private static final String FUNC_TRUNCATE_DOUBLE = "!truncate_double";
   private static final String FUNC_HAS_FRACTION = "!has_fraction";
   private static final String FUNC_NARROW_FLOAT = "!narrow_float";
@@ -209,6 +210,7 @@ public final class CelZ3TypeSystem {
   private final FuncDecl msgTypeNameFunc;
   private final FuncDecl<BoolSort> nonStructTypeNameFunc;
   private final FuncDecl<?> hasTruncatedTypeConstraintFunc;
+  private final FuncDecl<?> hasTruncatedFieldRuleFunc;
   private final FuncDecl<IntSort> truncateDoubleFunc;
   private final FuncDecl<BoolSort> hasFractionFunc;
   private final FuncDecl<FPSort> narrowFloatFunc;
@@ -216,6 +218,8 @@ public final class CelZ3TypeSystem {
   private final Set<FPExpr> undefinedDoubles;
   // Doubles whose float32 narrowing is still uninterpreted, mapped to when they are active.
   private final Map<FPExpr, BoolExpr> undefinedFloats;
+  // Floats that received one point lemma before escalating to full fpa2bv bit-blasting.
+  private final Set<FPExpr> pointRefinedFloats;
   // The names of the runtime types the environment declares.
   private final ImmutableSet<String> typeNames;
   // Valid values that preferKnownTypeNamesOver may still steer away from unknown type names.
@@ -847,6 +851,11 @@ public final class CelZ3TypeSystem {
     return (BoolExpr) ctx.mkApp(hasTruncatedTypeConstraintFunc, val);
   }
 
+  /** Whether {@code val} holds or embeds a selected field whose element rule was truncated. */
+  BoolExpr hasTruncatedFieldRule(Expr<?> val) {
+    return (BoolExpr) ctx.mkApp(hasTruncatedFieldRuleFunc, val);
+  }
+
   /** Checks if the given arithmetic expression overflows a 64-bit integer. */
   public BoolExpr checkIntOverflow(ArithExpr result) {
     return ctx.mkOr(
@@ -1116,21 +1125,28 @@ public final class CelZ3TypeSystem {
 
   private void defineFloatsContradictedBy(
       Model model, ImmutableList.Builder<BoolExpr> definitions) {
-    for (Iterator<Map.Entry<FPExpr, BoolExpr>> it = undefinedFloats.entrySet().iterator();
-        it.hasNext(); ) {
-      Map.Entry<FPExpr, BoolExpr> entry = it.next();
+    Optional<FPExpr> escalate = Optional.empty();
+    boolean emittedPoint = false;
+    for (Map.Entry<FPExpr, BoolExpr> entry : undefinedFloats.entrySet()) {
       if (!model.evaluate(entry.getValue(), /* completion= */ true).isTrue()) {
         continue;
       }
       FPExpr d = entry.getKey();
       double value = evalDouble(model, d);
       double actual = evalDouble(model, ctx.mkApp(narrowFloatFunc, d));
-      if (Double.doubleToLongBits((float) value) != Double.doubleToLongBits(actual)) {
-        it.remove();
-        definitions.add(defineFloatNarrowing(d));
-        // Define one float at a time so multi-element sequences only bit-blast the active slot.
-        break;
+      if (Double.doubleToLongBits((float) value) == Double.doubleToLongBits(actual)) {
+        continue;
       }
+      // Point lemma first so concrete checks (e.g. map_bool_float[true] != 0.1) avoid fpa2bv.
+      if (pointRefinedFloats.add(d)) {
+        definitions.add(defineFloatAtValue(d, value));
+        emittedPoint = true;
+      } else if (!escalate.isPresent()) {
+        escalate = Optional.of(d);
+      }
+    }
+    if (!emittedPoint && escalate.isPresent()) {
+      definitions.add(defineFloatNarrowing(escalate.get()));
     }
   }
 
@@ -1250,6 +1266,13 @@ public final class CelZ3TypeSystem {
     return toJavaDouble((FPNum) model.evaluate(expr, /* completion= */ true));
   }
 
+  private BoolExpr defineFloatAtValue(FPExpr d, double value) {
+    return Double.isNaN(value)
+        ? ctx.mkImplies(
+            ctx.mkFPIsNaN(d),
+            ctx.mkEq(ctx.mkApp(narrowFloatFunc, d), ctx.mkFPNaN(ctx.mkFPSortDouble())))
+        : ctx.mkEq(ctx.mkApp(narrowFloatFunc, mkFpDouble(value)), mkFpDouble((float) value));
+  }
   private BoolExpr defineFloatNarrowing(FPExpr d) {
     FPExpr narrowed =
         ctx.mkFPToFP(
@@ -1452,6 +1475,9 @@ public final class CelZ3TypeSystem {
     this.hasTruncatedTypeConstraintFunc =
         ctx.mkFuncDecl(
             FUNC_HAS_TRUNCATED_TYPE_CONSTRAINT, new Sort[] {this.celValueSort}, ctx.getBoolSort());
+    this.hasTruncatedFieldRuleFunc =
+        ctx.mkFuncDecl(
+            FUNC_HAS_TRUNCATED_FIELD_RULE, new Sort[] {this.celValueSort}, ctx.getBoolSort());
     this.truncateDoubleFunc =
         ctx.mkFuncDecl(FUNC_TRUNCATE_DOUBLE, ctx.mkFPSortDouble(), ctx.getIntSort());
     this.hasFractionFunc =
@@ -1460,6 +1486,7 @@ public final class CelZ3TypeSystem {
         ctx.mkFuncDecl(FUNC_NARROW_FLOAT, ctx.mkFPSortDouble(), ctx.mkFPSortDouble());
     this.undefinedDoubles = new LinkedHashSet<>();
     this.undefinedFloats = new LinkedHashMap<>();
+    this.pointRefinedFloats = new LinkedHashSet<>();
     this.typeNames = typeNames;
     this.unrestrictedTypeValues = new LinkedHashSet<>();
     this.uncanonicalizedMapValues = new LinkedHashMap<>();

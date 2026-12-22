@@ -171,10 +171,7 @@ final class CelZ3StructTranslator {
 
   StructType declaredStructType(String messageName) {
     return context
-        .typeProvider()
-        .findType(messageName)
-        .filter(StructType.class::isInstance)
-        .map(StructType.class::cast)
+        .findStructType(messageName)
         .orElseThrow(() ->
             new IllegalArgumentException(
                 "Struct type "
