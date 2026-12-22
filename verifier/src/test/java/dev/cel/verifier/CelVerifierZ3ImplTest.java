@@ -130,6 +130,9 @@ public final class CelVerifierZ3ImplTest {
           .addVar("unknown_var", SimpleType.DYN)
           .addVar("int_list", ListType.create(SimpleType.INT))
           .addVar("int_list_2", ListType.create(SimpleType.INT))
+          .addVar("uint_list", ListType.create(SimpleType.UINT))
+          .addVar("double_list", ListType.create(SimpleType.DOUBLE))
+          .addVar("int_int_map", MapType.create(SimpleType.INT, SimpleType.INT))
           .addVar("nested_list", ListType.create(ListType.create(SimpleType.INT)))
           .addVar("nested_list_2", ListType.create(ListType.create(SimpleType.INT)))
           .addVar("dyn_list", ListType.create(SimpleType.DYN))
@@ -216,10 +219,14 @@ public final class CelVerifierZ3ImplTest {
           .addCompilerLibraries(CelExtensions.protos(), CelOptionalLibrary.INSTANCE)
           .addRuntimeLibraries(CelOptionalLibrary.INSTANCE)
           .addFileTypes(TestAllTypesExtensions.getDescriptor())
+          .addVar("x", SimpleType.INT)
           .addVar("dyn_var", SimpleType.DYN)
           .build();
 
   private static final CelVerifier PROTO2_VERIFIER = checkedVerifier(PROTO2_CEL).build();
+
+  private static final CelVerifier UNCHECKED_PROTO2_VERIFIER =
+      CelVerifierFactory.newVerifier(PROTO2_CEL).build();
 
   private static final CelFunctionDecl ZERO_DECL =
       CelFunctionDecl.newFunctionDeclaration(
@@ -1006,6 +1013,29 @@ public final class CelVerifierZ3ImplTest {
         + " has(TestAllTypes{`cel.expr.conformance.proto2.repeated_test_all_types`:"
         + " [dyn_var]}.`cel.expr.conformance.proto2.repeated_test_all_types`)', expected:"
         + " VIOLATED}",
+    "{expr: 'TestAllTypes{standalone_enum: 1}.standalone_enum == 1"
+        + " && (x in [0, 1, 2] ? TestAllTypes{standalone_enum: x}.standalone_enum == x : true)"
+        + " && TestAllTypes{repeated_nested_enum: [0, 1, 2]}.repeated_nested_enum == [0, 1, 2]"
+        + " && TestAllTypes{map_bool_enum: {true: 1}}.map_bool_enum == {true: 1}"
+        + " && TestAllTypes{null_value: 0}.null_value == 0', expected: VERIFIED}",
+    "{expr: 'TestAllTypes{`cel.expr.conformance.proto2.int32_ext`: 2147483647}"
+        + ".`cel.expr.conformance.proto2.int32_ext` == 2147483647"
+        + " && TestAllTypes{`cel.expr.conformance.proto2.nested_enum_ext`: 1}"
+        + ".`cel.expr.conformance.proto2.nested_enum_ext` == 1"
+        + " && TestAllTypes{?standalone_enum: optional.none()} == TestAllTypes{}',"
+        + " expected: VERIFIED}",
+    "{expr: 'has(TestAllTypes{single_float: 1e-100}.single_float)"
+        + " && TestAllTypes{single_float: 1e-100}.single_float == 0.0', expected: VERIFIED}",
+    "{expr: 'TestAllTypes{standalone_enum: 2147483648}.standalone_enum == 2147483648',"
+        + " expected: VIOLATED}",
+    "{expr: 'TestAllTypes{repeated_nested_enum: [2147483648]}.repeated_nested_enum =="
+        + " [2147483648]', expected: VIOLATED}",
+    "{expr: 'TestAllTypes{map_bool_enum: {true: 2147483648}}.map_bool_enum == {true: 2147483648}',"
+        + " expected: VIOLATED}",
+    "{expr: 'TestAllTypes{`cel.expr.conformance.proto2.int32_ext`: 2147483648}"
+        + ".`cel.expr.conformance.proto2.int32_ext` == 2147483648', expected: VIOLATED}",
+    "{expr: 'TestAllTypes{map_int32_enum: {2147483648: 99}} == TestAllTypes{}',"
+        + " expected: VIOLATED}",
   })
   public void isAlwaysTrue_proto2FieldsAndExtensions_isExact(
       String expr, VerificationStatus expected) throws Exception {
@@ -1031,7 +1061,8 @@ public final class CelVerifierZ3ImplTest {
                 "has(TestAllTypes{oneofBool: false}.oneofBool)"
                     + " && !has(TestAllTypes{singleBool: false}.singleBool)"
                     + " && TestAllTypes{oneofBool: false, oneofMsg: TestAllTypes.NestedMessage{}}"
-                    + " == TestAllTypes{oneofMsg: TestAllTypes.NestedMessage{}}")
+                    + " == TestAllTypes{oneofMsg: TestAllTypes.NestedMessage{}}"
+                    + " && !has(TestAllTypes{singleFloat: 1e-100}.singleFloat)")
             .getAst();
 
     CelVerificationResult result = checkedVerifier(cel).build().isAlwaysTrue(ast);
@@ -1237,6 +1268,16 @@ public final class CelVerifierZ3ImplTest {
             "size(dyn_map) == 1 ? size(google.protobuf.Struct{fields: dyn_map}) == 1 : true",
             "size(int_list) == 1 ? has(TestAllTypes{repeated_nested_enum:"
                 + " int_list}.repeated_nested_enum) : true",
+            "size(int_list) == 1 ? has(TestAllTypes{repeated_int32: int_list}.repeated_int32)"
+                + " : true",
+            "size(uint_list) == 1 ? has(TestAllTypes{repeated_uint32: uint_list}.repeated_uint32)"
+                + " : true",
+            "size(double_list) == 1 ? has(TestAllTypes{repeated_float:"
+                + " double_list}.repeated_float) : true",
+            "size(int_int_map) == 1 ? has(TestAllTypes{map_int32_int64:"
+                + " int_int_map}.map_int32_int64) : true",
+            "size(string_int_map) == 1 ? has(TestAllTypes{map_string_int32:"
+                + " string_int_map}.map_string_int32) : true",
             "size(nullable_int_list) == 1 ? size(TestAllTypes{repeated_int64_wrapper:"
                 + " nullable_int_list}.repeated_int64_wrapper) == 0 : true",
             "size(string_nullable_int_map) == 1 ? size(TestAllTypes{map_string_int64_wrapper:"
@@ -1575,6 +1616,7 @@ public final class CelVerifierZ3ImplTest {
             "!(type(dyn_var) == int && dyn_var == 1)"
                 + " || TestAllTypes{map_bool_int64_wrapper: {dyn_var: null}} == TestAllTypes{}",
             "TestAllTypes{map_string_int64: {dyn(1): dyn(null)}} == TestAllTypes{}",
+            "TestAllTypes{map_int32_int64_wrapper: {2147483648: null}} == TestAllTypes{}",
             "!has(TestAllTypes{repeated_int64: [dyn(null)]}.repeated_int64)",
             "!has(TestAllTypes{repeated_nested_enum: [dyn(null)]}.repeated_nested_enum)",
             "!has(TestAllTypes{repeated_struct: [dyn(null)]}.repeated_struct)",
@@ -1661,6 +1703,213 @@ public final class CelVerifierZ3ImplTest {
     assertWithMessage("isSatisfiable(%s)", expr)
         .that(verifier.isSatisfiable(ast).status())
         .isEqualTo(VerificationStatus.INCONCLUSIVE);
+  }
+
+  @Test
+  @TestParameters({
+    "{expr: 'TestAllTypes{single_int64: 42}.single_int64 == 42"
+        + " && TestAllTypes{single_uint64: 42u}.single_uint64 == 42u"
+        + " && TestAllTypes{single_double: 1.5}.single_double == 1.5', expected: VERIFIED}",
+    "{expr: 'TestAllTypes{single_int32: 2147483647}.single_int32 == 2147483647"
+        + " && TestAllTypes{single_int32: -2147483648}.single_int32 == -2147483648"
+        + " && TestAllTypes{single_sint32: 2147483647}.single_sint32 == 2147483647"
+        + " && TestAllTypes{single_sfixed32: -2147483648}.single_sfixed32 == -2147483648"
+        + " && TestAllTypes{single_int32_wrapper: null} == TestAllTypes{}"
+        + " && TestAllTypes{single_int32_wrapper: 2147483647}.single_int32_wrapper == 2147483647',"
+        + " expected: VERIFIED}",
+    "{expr: 'TestAllTypes{single_int32: 2147483648}.single_int32 == 2147483648',"
+        + " expected: VIOLATED}",
+    "{expr: 'TestAllTypes{single_int32: -2147483649}.single_int32 == -2147483649',"
+        + " expected: VIOLATED}",
+    "{expr: 'TestAllTypes{single_sint32: 2147483648}.single_sint32 == 2147483648',"
+        + " expected: VIOLATED}",
+    "{expr: 'TestAllTypes{single_sfixed32: -2147483649}.single_sfixed32 == -2147483649',"
+        + " expected: VIOLATED}",
+    "{expr: 'TestAllTypes{single_int32_wrapper: 2147483648}.single_int32_wrapper == 2147483648',"
+        + " expected: VIOLATED}",
+    "{expr: 'TestAllTypes{single_int32: x}.single_int32 == x', expected: VIOLATED}",
+    "{expr: 'TestAllTypes{single_uint32: 4294967295u}.single_uint32 == 4294967295u"
+        + " && TestAllTypes{single_fixed32: 4294967295u}.single_fixed32 == 4294967295u"
+        + " && TestAllTypes{single_uint32_wrapper: null} == TestAllTypes{}"
+        + " && TestAllTypes{single_uint32_wrapper: 4294967295u}.single_uint32_wrapper"
+        + " == 4294967295u', expected: VERIFIED}",
+    "{expr: 'TestAllTypes{single_uint32: 4294967296u}.single_uint32 == 4294967296u',"
+        + " expected: VIOLATED}",
+    "{expr: 'TestAllTypes{single_fixed32: 4294967296u}.single_fixed32 == 4294967296u',"
+        + " expected: VIOLATED}",
+    "{expr: 'TestAllTypes{single_uint32_wrapper: 4294967296u}.single_uint32_wrapper"
+        + " == 4294967296u', expected: VIOLATED}",
+    "{expr: 'TestAllTypes{single_uint32: u}.single_uint32 == u', expected: VIOLATED}",
+    "{expr: 'TestAllTypes{single_float: 1.5}.single_float == 1.5"
+        + " && TestAllTypes{single_float: 0.1} == TestAllTypes{single_float: 0.1}"
+        + " && has(TestAllTypes{single_float: -0.0}.single_float)"
+        + " && TestAllTypes{single_float: -0.0} != TestAllTypes{}"
+        + " && TestAllTypes{single_float: 1e-100} == TestAllTypes{}"
+        + " && !has(TestAllTypes{single_float: 1e-100}.single_float)"
+        + " && has(TestAllTypes{single_float: -1e-100}.single_float)"
+        + " && TestAllTypes{single_float: -1e-100} != TestAllTypes{}"
+        + " && TestAllTypes{single_float: -1e-100}.single_float == 0.0', expected: VERIFIED}",
+    "{expr: 'TestAllTypes{single_float: 1.401298464324817e-45}.single_float != 0.0"
+        + " && TestAllTypes{single_float: 7.006492321624085e-46} == TestAllTypes{}"
+        + " && TestAllTypes{single_float: -7.006492321624085e-46} != TestAllTypes{}',"
+        + " expected: VERIFIED}",
+    "{expr: 'TestAllTypes{single_float: 1e300}.single_float == 1.0 / 0.0"
+        + " && TestAllTypes{single_float: -1e300}.single_float == -1.0 / 0.0"
+        + " && TestAllTypes{single_float: 3.4028235677973362e38}.single_float"
+        + " == 3.4028234663852886e38"
+        + " && TestAllTypes{single_float: 3.4028235677973366e38}.single_float == 1.0 / 0.0"
+        + " && TestAllTypes{single_float: 0.0 / 0.0}.single_float"
+        + " != TestAllTypes{single_float: 0.0 / 0.0}.single_float', expected: VERIFIED}",
+    "{expr: 'TestAllTypes{single_float_wrapper: null} == TestAllTypes{}"
+        + " && has(TestAllTypes{single_float_wrapper: 1e-100}.single_float_wrapper)"
+        + " && TestAllTypes{single_float_wrapper: 1e-100}.single_float_wrapper == 0.0',"
+        + " expected: VERIFIED}",
+    "{expr: 'TestAllTypes{single_float: 0.1}.single_float == 0.1', expected: VIOLATED}",
+    "{expr: 'TestAllTypes{single_float_wrapper: 0.1}.single_float_wrapper == 0.1',"
+        + " expected: VIOLATED}",
+    "{expr: 'TestAllTypes{single_float: d}.single_float == d', expected: VIOLATED}",
+    "{expr: 'TestAllTypes{single_float: d}.single_float != 0.1', expected: VERIFIED}",
+    "{expr: '!(d != d) || TestAllTypes{single_float: d}.single_float"
+        + " != TestAllTypes{single_float: d}.single_float', expected: VERIFIED}",
+    "{expr: 'TestAllTypes{repeated_int32: int_list}.repeated_int32 == int_list',"
+        + " expected: VIOLATED}",
+    "{expr: 'TestAllTypes{repeated_uint32: uint_list}.repeated_uint32 == uint_list',"
+        + " expected: VIOLATED}",
+    "{expr: 'has(TestAllTypes{map_int32_int64: int_int_map}.map_int32_int64)"
+        + " || size(int_int_map) == 0', expected: VIOLATED}",
+    "{expr: 'TestAllTypes{repeated_int32_wrapper: [null, 2147483647]}.repeated_int32_wrapper"
+        + " == [2147483647]', expected: VERIFIED}",
+    "{expr: 'TestAllTypes{repeated_float: [1.5]}.repeated_float == [1.5]"
+        + " && cel.bind(l, TestAllTypes{repeated_float: [0.1, 0.1]}.repeated_float,"
+        + " l[0] == l[1])', expected: VERIFIED}",
+    "{expr: 'TestAllTypes{map_int32_int64: {2147483647: 5000000000}}.map_int32_int64[2147483647]"
+        + " == 5000000000', expected: VERIFIED}",
+    "{expr: 'TestAllTypes{single_struct: {\"a\": 0.1}}.single_struct[\"a\"] == 0.1"
+        + " && TestAllTypes{list_value: [0.1]}.list_value == [0.1]', expected: VERIFIED}",
+    "{expr: 'TestAllTypes{repeated_int32_wrapper: [null, 2147483648]}.repeated_int32_wrapper"
+        + " == [2147483648]', expected: VIOLATED}",
+    "{expr: 'TestAllTypes{repeated_float: [0.1]}.repeated_float == [0.1]', expected: VIOLATED}",
+    "{expr: 'TestAllTypes{map_int32_int64: {2147483648: 1}}.map_int32_int64[2147483648] == 1',"
+        + " expected: VIOLATED}",
+    "{expr: 'TestAllTypes{map_uint32_uint32: {4294967296u: 1u}}.map_uint32_uint32[4294967296u]"
+        + " == 1u', expected: VIOLATED}",
+    "{expr: 'TestAllTypes{map_uint32_uint32: {1u: 4294967296u}}.map_uint32_uint32[1u]"
+        + " == 4294967296u', expected: VIOLATED}",
+    "{expr: 'TestAllTypes{map_int32_float: {1: 0.1}}.map_int32_float == {1: 0.1}',"
+        + " expected: VIOLATED}",
+    "{expr: 'TestAllTypes{standalone_enum: 99}.standalone_enum == 99"
+        + " && TestAllTypes{standalone_enum: -1}.standalone_enum == -1"
+        + " && TestAllTypes{repeated_nested_enum: [99]}.repeated_nested_enum == [99]',"
+        + " expected: VERIFIED}",
+    "{expr: 'TestAllTypes{standalone_enum: 2147483648}.standalone_enum == 2147483648',"
+        + " expected: VIOLATED}",
+    "{expr: 'TestAllTypes{repeated_int32: [1, 2, 3, 4, 5, 6]}.repeated_int32[0] == 0',"
+        + " expected: VIOLATED}",
+  })
+  public void isAlwaysTrue_numericWidthFloatAndOpenEnum_isExact(
+      String expr, VerificationStatus expected) throws Exception {
+    CelAbstractSyntaxTree ast = CEL.compile(expr).getAst();
+
+    assertExact(VERIFIER.isAlwaysTrue(ast), expected);
+  }
+
+  @Test
+  public void isAlwaysTrue_symbolicRepeatedFloat_returnsExactViolated() throws Exception {
+    CelVerifier verifier = checkedVerifier(CEL).setComprehensionUnrollLimit(1).build();
+    CelAbstractSyntaxTree ast =
+        CEL.compile(
+                "size(double_list) == 1"
+                    + " ? TestAllTypes{repeated_float: double_list}.repeated_float == double_list"
+                    + " : true")
+            .getAst();
+
+    CelVerificationResult result = verifier.isAlwaysTrue(ast);
+
+    assertExact(result, VerificationStatus.VIOLATED);
+  }
+
+  @Test
+  public void isAlwaysTrue_proto2UnknownClosedEnumValue_inconclusive(
+      @TestParameter({
+            "TestAllTypes{standalone_enum: 99}.standalone_enum == 99",
+            "x >= -2147483648 && x <= 2147483647"
+                + " ? TestAllTypes{standalone_enum: x}.standalone_enum == x : true",
+            "TestAllTypes{repeated_nested_enum: [99]}.repeated_nested_enum == [99]",
+            "TestAllTypes{map_bool_enum: {true: 99}}.map_bool_enum == {true: 99}",
+            "TestAllTypes{null_value: 99}.null_value == 99",
+            "TestAllTypes{`cel.expr.conformance.proto2.nested_enum_ext`: 99}"
+                + ".`cel.expr.conformance.proto2.nested_enum_ext` == 99",
+            "TestAllTypes{standalone_enum: 99}.standalone_enum != 0",
+            "TestAllTypes{repeated_nested_enum: [99]}.repeated_nested_enum != [0]",
+          })
+          String expr)
+      throws Exception {
+    CelAbstractSyntaxTree ast = PROTO2_CEL.compile(expr).getAst();
+
+    CelVerificationResult result = UNCHECKED_PROTO2_VERIFIER.isAlwaysTrue(ast);
+
+    assertInconclusive(
+        result,
+        /* candidate= */ "a counterexample",
+        /* expectedSources= */ "unknown values for closed protobuf enum fields");
+  }
+
+  @Test
+  public void isSatisfiable_proto2UnknownClosedEnumValue_inconclusive(
+      @TestParameter({
+            "TestAllTypes{standalone_enum: 99}.standalone_enum == 99",
+            "TestAllTypes{standalone_enum: 99}.standalone_enum == 0",
+            "TestAllTypes{repeated_nested_enum: [99]}.repeated_nested_enum == [0]",
+          })
+          String expr)
+      throws Exception {
+    CelAbstractSyntaxTree ast = PROTO2_CEL.compile(expr).getAst();
+
+    CelVerificationResult result = UNCHECKED_PROTO2_VERIFIER.isSatisfiable(ast);
+
+    assertInconclusive(
+        result,
+        /* candidate= */ "a satisfying input",
+        /* expectedSources= */ "unknown values for closed protobuf enum fields");
+  }
+
+  @Test
+  public void isAlwaysTrue_nullableIntListRepeatedWrapper_verified() throws Exception {
+    CelAbstractSyntaxTree ast =
+        CEL.compile(
+                "size(nullable_int_list) <= 5 && nullable_int_list.all(e, e == null)"
+                    + " ? TestAllTypes{repeated_int64_wrapper: nullable_int_list} == TestAllTypes{}"
+                    + " : true")
+            .getAst();
+
+    CelVerificationResult result = checkedVerifier(CEL).build().isAlwaysTrue(ast);
+
+    assertExact(result, VerificationStatus.VERIFIED);
+  }
+
+  @Test
+  public void verifyEquivalence_proto2ClosedEnumCrossFieldNotEquivalent_inconclusive()
+      throws Exception {
+    CelAbstractSyntaxTree astA =
+        PROTO2_CEL.compile("has(TestAllTypes{map_bool_enum: {true: 99}}.map_bool_enum)").getAst();
+    CelAbstractSyntaxTree astB =
+        PROTO2_CEL.compile("has(TestAllTypes{standalone_enum: 99}.standalone_enum)").getAst();
+
+    CelVerificationResult result = UNCHECKED_PROTO2_VERIFIER.verifyEquivalence(astA, astB);
+
+    assertInconclusive(
+        result,
+        /* candidate= */ "a divergence",
+        /* expectedSources= */ "unknown values for closed protobuf enum fields");
+  }
+
+  @Test
+  public void verifyEquivalence_proto2UnknownClosedEnumSameExpr_returnsVerified() throws Exception {
+    CelAbstractSyntaxTree ast = PROTO2_CEL.compile("TestAllTypes{standalone_enum: 99}").getAst();
+
+    CelVerificationResult result = PROTO2_VERIFIER.verifyEquivalence(ast, ast);
+
+    assertExact(result, VerificationStatus.VERIFIED);
   }
 
   private static CelWitness.Variable generateWitness(
@@ -5441,15 +5690,14 @@ public final class CelVerifierZ3ImplTest {
     assertExact(result, VerificationStatus.VIOLATED);
     boolean matched =
         testCase.expectedFragments.stream()
-            .anyMatch(
-                f ->
-                    result
-                        .message()
-                        .matches(
-                            "(?s).*Equivalence violation detected\\. Counterexample input:\n"
-                                + " {2}"
-                                + f
-                                + ".*"));
+            .anyMatch(f ->
+                result
+                    .message()
+                    .matches(
+                        "(?s).*Equivalence violation detected\\. Counterexample input:\n"
+                            + " {2}"
+                            + f
+                            + ".*"));
     assertWithMessage(result.message()).that(matched).isTrue();
   }
 

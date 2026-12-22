@@ -84,11 +84,7 @@ final class CelZ3TypeConstraintGenerator {
       return ctx.mkAnd(typeSystem.isInt(val), ctx.mkNot(typeSystem.checkIntOverflow(unwrapped)));
     }
     if (type instanceof EnumType) {
-      IntExpr unwrapped = typeSystem.getInt(val);
-      return ctx.mkAnd(
-          typeSystem.isInt(val),
-          ctx.mkGe(unwrapped, ctx.mkInt(Integer.MIN_VALUE)),
-          ctx.mkLe(unwrapped, ctx.mkInt(Integer.MAX_VALUE)));
+      return ctx.mkAnd(typeSystem.isInt(val), typeSystem.inInt32Range(val));
     }
     if (type.equals(SimpleType.UINT)) {
       IntExpr unwrapped = typeSystem.getUint(val);
