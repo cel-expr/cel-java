@@ -521,8 +521,8 @@ final class CelVerifierZ3Impl implements CelVerifier {
     params.add("timeout", (int) timeout.toMillis());
     solver.setParameters(params);
     solver.add(baseConstraints.toArray(new BoolExpr[0]));
-    solver.push();
     solver.add(learnedDefinitions.toArray(new BoolExpr[0]));
+    solver.push();
     solver.add(assertions);
     solver.add(preferences.toArray(new BoolExpr[0]));
     return solver;

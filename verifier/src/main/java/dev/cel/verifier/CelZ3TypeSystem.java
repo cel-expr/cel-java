@@ -235,7 +235,8 @@ public final class CelZ3TypeSystem {
   private final Map<Expr<?>, BoolExpr> unrestrictedTypeValues;
   // Valid values whose absent map slots have not yet been canonicalized, mapped to when active.
   private final Map<Expr<?>, BoolExpr> uncanonicalizedMapValues;
-  private boolean needsCanonicalMapValues;
+  private BoolExpr canonicalMapValuesCondition;
+  private boolean hasUninterpretedCall;
   private int maxMapLiteralSize;
 
   private final boolean parameterizeUnknowns;
@@ -1166,8 +1167,21 @@ public final class CelZ3TypeSystem {
     uncanonicalizedMapValues.merge(val, guard, (a, b) -> CelZ3Exprs.mkOrFlattened(ctx, a, b));
   }
 
-  void requireCanonicalMapValues() {
-    needsCanonicalMapValues = true;
+  /**
+   * Records an uninterpreted call; later equality checks widen canonicalization unconditionally.
+   */
+  void markUninterpretedCall() {
+    hasUninterpretedCall = true;
+  }
+
+  boolean hasUninterpretedCall() {
+    return hasUninterpretedCall;
+  }
+
+  /** Records a condition under which Z3 term identity may observe absent map slots. */
+  void requireCanonicalMapValues(BoolExpr condition) {
+    canonicalMapValuesCondition =
+        CelZ3Exprs.mkOrFlattened(ctx, canonicalMapValuesCondition, condition);
   }
 
   void recordMapLiteralSize(int size) {
@@ -1175,11 +1189,12 @@ public final class CelZ3TypeSystem {
   }
 
   /**
-   * Returns canonical absent-key constraints for any active map in {@code model} whose absent
-   * entries are not {@code Unknown}, matching map literals and {@link ContainerValidator}.
+   * When a condition recorded by {@link #requireCanonicalMapValues} holds in {@code model}, returns
+   * canonical absent-key constraints for any active map whose absent slots are not {@code Unknown},
+   * matching map literals and {@link ContainerValidator}.
    */
   ImmutableList<BoolExpr> defineMapValuesContradictedBy(Model model, int unrollLimit) {
-    if (!needsCanonicalMapValues) {
+    if (!model.evaluate(canonicalMapValuesCondition, /* completion= */ true).isTrue()) {
       return ImmutableList.of();
     }
     int limit = Math.max(unrollLimit, maxMapLiteralSize);
@@ -1269,7 +1284,7 @@ public final class CelZ3TypeSystem {
     // 65-bit two's complement holds every truncation below 2^64.
     IntExpr truncated =
         ctx.mkBV2Int(
-            ctx.mkFPToBV(ctx.mkFPRoundTowardZero(), d, 65, /* signed= */ true), /* signed= */ true);
+            ctx.mkFPToBV(ctx.mkFPRoundTowardZero(), d, 65, /* signed */ true), /* signed= */ true);
     BoolExpr hasFraction =
         ctx.mkNot(ctx.mkFPEq(d, ctx.mkFPRoundToIntegral(ctx.mkFPRoundTowardZero(), d)));
     return ctx.mkImplies(
@@ -1507,6 +1522,7 @@ public final class CelZ3TypeSystem {
     this.typeNames = typeNames;
     this.unrestrictedTypeValues = new LinkedHashMap<>();
     this.uncanonicalizedMapValues = new LinkedHashMap<>();
+    this.canonicalMapValuesCondition = ctx.mkFalse();
     this.parameterizeUnknowns = parameterizeUnknowns;
   }
 }

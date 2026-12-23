@@ -273,7 +273,14 @@ final class FieldValidator {
 
   private Expr<?> convertedJsonValue(Expr<?> val) {
     Sort sort = typeSystem.celValueSort();
-    return ctx.mkApp(typeSystem.internFuncDecl("!json_value", new Sort[] {sort}, sort), val);
+    Expr<?> converted =
+        ctx.mkApp(typeSystem.internFuncDecl("!json_value", new Sort[] {sort}, sort), val);
+    context.addConstraint(
+        ctx.mkAnd(
+            ctx.mkNot(typeSystem.isErrorOrUnknown(converted)),
+            ctx.mkNot(typeSystem.isType(converted)),
+            ctx.mkNot(typeSystem.isOptional(converted))));
+    return converted;
   }
 
   private static Optional<String> structMessageName(ValidationTarget target) {
