@@ -23,7 +23,6 @@ import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.ImmutableSet;
 import com.google.common.io.Resources;
-import com.google.rpc.context.AttributeContext;
 import com.google.testing.junit.testparameterinjector.TestParameter;
 import com.google.testing.junit.testparameterinjector.TestParameterInjector;
 import dev.cel.bundle.CelEnvironment.ContextVariable;
@@ -40,6 +39,7 @@ import dev.cel.common.CelOptions;
 import dev.cel.common.CelSource;
 import dev.cel.common.ast.CelExpr;
 import dev.cel.common.types.SimpleType;
+import dev.cel.expr.conformance.proto3.TestAllTypes;
 import dev.cel.parser.CelUnparserFactory;
 import dev.cel.runtime.CelEvaluationListener;
 import dev.cel.runtime.CelFunctionBinding;
@@ -57,9 +57,7 @@ public final class CelEnvironmentYamlParserTest {
   private static final CelOptions CEL_OPTIONS = CelOptions.DEFAULT;
 
   private static final Cel CEL_WITH_MESSAGE_TYPES =
-      CelFactory.plannerCelBuilder()
-          .addMessageTypes(AttributeContext.Request.getDescriptor())
-          .build();
+      CelFactory.plannerCelBuilder().addMessageTypes(TestAllTypes.getDescriptor()).build();
 
   private static final CelEnvironmentYamlParser ENVIRONMENT_PARSER =
       CelEnvironmentYamlParser.newInstance();
@@ -422,7 +420,7 @@ public final class CelEnvironmentYamlParserTest {
         "variables:\n"
             + "- name: 'request'\n"
             + "  type:\n"
-            + "    type_name: 'google.rpc.context.AttributeContext.Request'";
+            + "    type_name: 'cel.expr.conformance.proto3.TestAllTypes'";
 
     CelEnvironment environment = ENVIRONMENT_PARSER.parse(yamlConfig);
 
@@ -434,7 +432,7 @@ public final class CelEnvironmentYamlParserTest {
                     ImmutableSet.of(
                         VariableDecl.create(
                             "request",
-                            TypeDecl.create("google.rpc.context.AttributeContext.Request"))))
+                            TypeDecl.create("cel.expr.conformance.proto3.TestAllTypes"))))
                 .build());
     assertThat(environment.extend(CEL_WITH_MESSAGE_TYPES, CEL_OPTIONS)).isNotNull();
   }
@@ -521,7 +519,7 @@ public final class CelEnvironmentYamlParserTest {
     String yamlConfig =
         "variables:\n" //
             + "- name: 'request'\n" //
-            + "  type: 'google.rpc.context.AttributeContext.Request'";
+            + "  type: 'cel.expr.conformance.proto3.TestAllTypes'";
 
     CelEnvironment environment = ENVIRONMENT_PARSER.parse(yamlConfig);
 
@@ -533,7 +531,7 @@ public final class CelEnvironmentYamlParserTest {
                     ImmutableSet.of(
                         VariableDecl.create(
                             "request",
-                            TypeDecl.create("google.rpc.context.AttributeContext.Request"))))
+                            TypeDecl.create("cel.expr.conformance.proto3.TestAllTypes"))))
                 .build());
     assertThat(environment.extend(CEL_WITH_MESSAGE_TYPES, CEL_OPTIONS)).isNotNull();
   }
@@ -542,7 +540,7 @@ public final class CelEnvironmentYamlParserTest {
   public void environment_setContextVariable_type() throws Exception {
     String yamlConfig =
         "context_variable:\n" //
-            + "  type: 'google.rpc.context.AttributeContext.Request'";
+            + "  type: 'cel.expr.conformance.proto3.TestAllTypes'";
 
     CelEnvironment environment = ENVIRONMENT_PARSER.parse(yamlConfig);
 
@@ -551,7 +549,7 @@ public final class CelEnvironmentYamlParserTest {
             CelEnvironment.newBuilder()
                 .setSource(environment.source().get())
                 .setContextVariable(
-                    ContextVariable.create("google.rpc.context.AttributeContext.Request"))
+                    ContextVariable.create("cel.expr.conformance.proto3.TestAllTypes"))
                 .build());
     assertThat(environment.extend(CEL_WITH_MESSAGE_TYPES, CEL_OPTIONS)).isNotNull();
   }
@@ -759,24 +757,24 @@ public final class CelEnvironmentYamlParserTest {
   @Test
   public void environment_setContainer() throws Exception {
     String yamlConfig =
-        "container: google.rpc.context\n"
+        "container: cel.expr.conformance.proto3\n"
             + "variables:\n"
             + "- name: 'request'\n"
             + "  type:\n"
-            + "    type_name: 'google.rpc.context.AttributeContext.Request'";
+            + "    type_name: 'cel.expr.conformance.proto3.TestAllTypes'";
 
     CelEnvironment environment = ENVIRONMENT_PARSER.parse(yamlConfig);
 
     assertThat(environment)
         .isEqualTo(
             CelEnvironment.newBuilder()
-                .setContainer("google.rpc.context")
+                .setContainer("cel.expr.conformance.proto3")
                 .setSource(environment.source().get())
                 .setVariables(
                     ImmutableSet.of(
                         VariableDecl.create(
                             "request",
-                            TypeDecl.create("google.rpc.context.AttributeContext.Request"))))
+                            TypeDecl.create("cel.expr.conformance.proto3.TestAllTypes"))))
                 .build());
     assertThat(environment.extend(CEL_WITH_MESSAGE_TYPES, CEL_OPTIONS)).isNotNull();
   }
@@ -816,7 +814,7 @@ public final class CelEnvironmentYamlParserTest {
     String yamlConfig =
         "variables:\n"
             + "- name: 'request'\n"
-            + "  type_name: 'google.rpc.context.AttributeContext.Request'\n"
+            + "  type_name: 'cel.expr.conformance.proto3.TestAllTypes'\n"
             + "- name: 'map_var'\n"
             + "  type_name: 'map'\n"
             + "  params:\n"
@@ -832,8 +830,7 @@ public final class CelEnvironmentYamlParserTest {
                 .setVariables(
                     ImmutableSet.of(
                         VariableDecl.create(
-                            "request",
-                            TypeDecl.create("google.rpc.context.AttributeContext.Request")),
+                            "request", TypeDecl.create("cel.expr.conformance.proto3.TestAllTypes")),
                         VariableDecl.create(
                             "map_var",
                             TypeDecl.newBuilder()

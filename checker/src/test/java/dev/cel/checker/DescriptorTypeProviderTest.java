@@ -18,10 +18,10 @@ import static com.google.common.truth.Truth.assertThat;
 
 import dev.cel.expr.Type;
 import com.google.common.collect.ImmutableList;
-import com.google.rpc.context.AttributeContext;
 import dev.cel.checker.TypeProvider.CombinedTypeProvider;
 import dev.cel.checker.TypeProvider.ExtensionFieldType;
 import dev.cel.common.types.CelProtoTypes;
+import dev.cel.expr.conformance.proto2.NestedTestAllTypes;
 import dev.cel.expr.conformance.proto2.TestAllTypes;
 import dev.cel.expr.conformance.proto2.TestAllTypesExtensions;
 import java.util.Arrays;
@@ -64,24 +64,16 @@ public final class DescriptorTypeProviderTest {
   @Test
   public void lookupFieldNames_combinedProvider() {
     final TypeProvider typeProvider =
-        new DescriptorTypeProvider(Arrays.asList(AttributeContext.getDescriptor().getFile()));
+        new DescriptorTypeProvider(Arrays.asList(NestedTestAllTypes.getDescriptor().getFile()));
     TypeProvider partialTypeProvider = makePartialTypeProvider(typeProvider);
     TypeProvider combinedTypeProvider =
         new CombinedTypeProvider(Arrays.asList(typeProvider, partialTypeProvider));
-    Type attrContextType = combinedTypeProvider.lookupType("google.rpc.context.AttributeContext");
-    assertThat(attrContextType).isNotNull();
-    assertThat(combinedTypeProvider.lookupFieldType(attrContextType.getType(), "resource"))
-        .isNotNull();
-    assertThat(combinedTypeProvider.lookupFieldNames(attrContextType.getType()))
-        .containsExactly(
-            "resource",
-            "request",
-            "api",
-            "origin",
-            "response",
-            "destination",
-            "source",
-            "extensions");
+    Type nestedType =
+        combinedTypeProvider.lookupType("cel.expr.conformance.proto2.NestedTestAllTypes");
+    assertThat(nestedType).isNotNull();
+    assertThat(combinedTypeProvider.lookupFieldType(nestedType.getType(), "payload")).isNotNull();
+    assertThat(combinedTypeProvider.lookupFieldNames(nestedType.getType()))
+        .containsExactly("child", "payload");
 
     Assert.assertThrows(
         UnsupportedOperationException.class,

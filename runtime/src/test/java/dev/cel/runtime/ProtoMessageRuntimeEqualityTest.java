@@ -36,10 +36,6 @@ import com.google.protobuf.Struct;
 import com.google.protobuf.UInt32Value;
 import com.google.protobuf.UInt64Value;
 import com.google.protobuf.Value;
-import com.google.rpc.context.AttributeContext;
-import com.google.rpc.context.AttributeContext.Auth;
-import com.google.rpc.context.AttributeContext.Peer;
-import com.google.rpc.context.AttributeContext.Request;
 import dev.cel.common.CelDescriptorUtil;
 import dev.cel.common.CelOptions;
 import dev.cel.common.exceptions.CelRuntimeException;
@@ -50,6 +46,8 @@ import dev.cel.common.internal.DefaultMessageFactory;
 import dev.cel.common.internal.DynamicProto;
 import dev.cel.common.internal.ProtoTimeUtils;
 import dev.cel.common.values.CelByteString;
+import dev.cel.expr.conformance.proto3.NestedTestAllTypes;
+import dev.cel.expr.conformance.proto3.TestAllTypes;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Optional;
@@ -75,7 +73,7 @@ public final class ProtoMessageRuntimeEqualityTest {
           DefaultMessageFactory.create(
               DefaultDescriptorPool.create(
                   CelDescriptorUtil.getAllDescriptorsFromFileDescriptor(
-                      AttributeContext.getDescriptor().getFile()))));
+                      TestAllTypes.getDescriptor().getFile()))));
 
   private static final ProtoMessageRuntimeEquality RUNTIME_EQUALITY_LEGACY_OPTIONS =
       ProtoMessageRuntimeEquality.create(DYNAMIC_PROTO, CelOptions.LEGACY);
@@ -174,16 +172,14 @@ public final class ProtoMessageRuntimeEqualityTest {
 
   @Test
   public void hashCode_delegatesBasedOnOptions() {
-    AttributeContext hostAttr =
-        AttributeContext.newBuilder().setRequest(Request.newBuilder().setHost("localhost")).build();
+    TestAllTypes message = TestAllTypes.newBuilder().setSingleString("localhost").build();
     ProtoMessageRuntimeEquality legacyWithProtoDiff =
         ProtoMessageRuntimeEquality.create(
             DYNAMIC_PROTO, PROTO_EQUALITY.toBuilder().disableCelStandardEquality(true).build());
 
-    assertThat(RUNTIME_EQUALITY_PROTO_EQUALITY.hashCode(hostAttr))
-        .isNotEqualTo(hostAttr.hashCode());
-    assertThat(RUNTIME_EQUALITY_EMPTY_OPTIONS.hashCode(hostAttr)).isEqualTo(hostAttr.hashCode());
-    assertThat(legacyWithProtoDiff.hashCode(hostAttr)).isEqualTo(hostAttr.hashCode());
+    assertThat(RUNTIME_EQUALITY_PROTO_EQUALITY.hashCode(message)).isNotEqualTo(message.hashCode());
+    assertThat(RUNTIME_EQUALITY_EMPTY_OPTIONS.hashCode(message)).isEqualTo(message.hashCode());
+    assertThat(legacyWithProtoDiff.hashCode(message)).isEqualTo(message.hashCode());
   }
 
   @AutoValue
@@ -279,18 +275,12 @@ public final class ProtoMessageRuntimeEqualityTest {
 
   @Parameters
   public static List<Object[]> data() {
-    AttributeContext nanAttributeContext =
-        AttributeContext.newBuilder()
-            .setRequest(
-                Request.newBuilder()
-                    .setAuth(
-                        Auth.newBuilder()
-                            .setClaims(
-                                Struct.newBuilder()
-                                    .putFields(
-                                        "custom",
-                                        Value.newBuilder().setNumberValue(Double.NaN).build()))))
-            .build();
+    TestAllTypes nanMessage =
+        messageWithStructField(Value.newBuilder().setNumberValue(Double.NaN).build());
+    NestedTestAllTypes nestedPayload =
+        NestedTestAllTypes.newBuilder().setPayload(TestAllTypes.getDefaultInstance()).build();
+    NestedTestAllTypes nestedPayloadAndChild =
+        nestedPayload.toBuilder().setChild(NestedTestAllTypes.getDefaultInstance()).build();
     return Arrays.asList(
         new Object[][] {
           // Boolean tests.
@@ -557,159 +547,86 @@ public final class ProtoMessageRuntimeEqualityTest {
 
           // Protobuf tests.
           {
-            AttributeContext.newBuilder().setRequest(Request.getDefaultInstance()).build(),
-            AttributeContext.newBuilder().setRequest(Request.newBuilder().setHost("")).build(),
+            nestedPayload,
+            NestedTestAllTypes.newBuilder()
+                .setPayload(TestAllTypes.newBuilder().setSingleString(""))
+                .build(),
             Result.alwaysTrue()
           },
-          {
-            AttributeContext.newBuilder()
-                .setRequest(Request.getDefaultInstance())
-                .setOrigin(Peer.getDefaultInstance())
-                .build(),
-            AttributeContext.newBuilder().setRequest(Request.getDefaultInstance()).build(),
-            Result.alwaysFalse()
-          },
+          {nestedPayloadAndChild, nestedPayload, Result.alwaysFalse()},
           // Proto differencer unpacks any values.
           {
-            AttributeContext.newBuilder()
-                .addExtensions(
+            TestAllTypes.newBuilder()
+                .addRepeatedAny(
                     Any.newBuilder()
-                        .setTypeUrl("type.googleapis.com/google.rpc.context.AttributeContext")
-                        .setValue(ByteString.copyFromUtf8("\032\000:\000"))
-                        .build())
+                        .setTypeUrl(
+                            "type.googleapis.com/cel.expr.conformance.proto3.NestedTestAllTypes")
+                        .setValue(ByteString.copyFromUtf8("\n\000\022\000")))
                 .build(),
-            AttributeContext.newBuilder()
-                .addExtensions(
+            TestAllTypes.newBuilder()
+                .addRepeatedAny(
                     Any.newBuilder()
-                        .setTypeUrl("type.googleapis.com/google.rpc.context.AttributeContext")
-                        .setValue(ByteString.copyFromUtf8(":\000\032\000"))
-                        .build())
+                        .setTypeUrl(
+                            "type.googleapis.com/cel.expr.conformance.proto3.NestedTestAllTypes")
+                        .setValue(ByteString.copyFromUtf8("\022\000\n\000")))
                 .build(),
-            Result.builder()
-                .states(
-                    ImmutableList.of(
-                        State.create(false, RUNTIME_EQUALITY_EMPTY_OPTIONS),
-                        State.create(true, RUNTIME_EQUALITY_PROTO_EQUALITY)))
-                .build()
+            Result.proto(/* equalsOutcome= */ false, /* diffOutcome= */ true)
           },
           // If type url is missing, fallback to bytes comparison for payload.
           {
-            AttributeContext.newBuilder()
-                .addExtensions(
-                    Any.newBuilder().setValue(ByteString.copyFromUtf8("\032\000:\000")).build())
+            TestAllTypes.newBuilder()
+                .addRepeatedAny(
+                    Any.newBuilder().setValue(ByteString.copyFromUtf8("\n\000\022\000")))
                 .build(),
-            AttributeContext.newBuilder()
-                .addExtensions(
-                    Any.newBuilder().setValue(ByteString.copyFromUtf8(":\000\032\000")).build())
-                .build(),
-            Result.alwaysFalse()
-          },
-          {
-            AttributeContext.newBuilder()
-                .setRequest(Request.getDefaultInstance())
-                .setOrigin(Peer.getDefaultInstance())
-                .build(),
-            "test string",
-            Result.alwaysFalse()
-          },
-          {
-            AttributeContext.newBuilder()
-                .setRequest(Request.getDefaultInstance())
-                .setOrigin(Peer.getDefaultInstance())
-                .build(),
-            null,
-            Result.alwaysFalse()
-          },
-          {
-            AttributeContext.newBuilder()
-                .addExtensions(
-                    Any.pack(
-                        AttributeContext.newBuilder()
-                            .setRequest(Request.getDefaultInstance())
-                            .setOrigin(Peer.getDefaultInstance())
-                            .build()))
-                .build(),
-            AttributeContext.newBuilder()
-                .addExtensions(
-                    Any.pack(
-                        AttributeContext.newBuilder()
-                            .setRequest(Request.getDefaultInstance())
-                            .build()))
+            TestAllTypes.newBuilder()
+                .addRepeatedAny(
+                    Any.newBuilder().setValue(ByteString.copyFromUtf8("\022\000\n\000")))
                 .build(),
             Result.alwaysFalse()
           },
+          {nestedPayloadAndChild, "test string", Result.alwaysFalse()},
+          {nestedPayloadAndChild, null, Result.alwaysFalse()},
           {
-            AttributeContext.getDefaultInstance(),
-            AttributeContext.newBuilder()
-                .setRequest(Request.newBuilder().setHost("localhost"))
+            TestAllTypes.newBuilder().addRepeatedAny(Any.pack(nestedPayloadAndChild)).build(),
+            TestAllTypes.newBuilder().addRepeatedAny(Any.pack(nestedPayload)).build(),
+            Result.alwaysFalse()
+          },
+          {
+            NestedTestAllTypes.getDefaultInstance(),
+            NestedTestAllTypes.newBuilder()
+                .setPayload(TestAllTypes.newBuilder().setSingleString("localhost"))
                 .build(),
             Result.alwaysFalse()
           },
           // Differently typed messages aren't comparable.
-          {AttributeContext.getDefaultInstance(), Auth.getDefaultInstance(), Result.alwaysFalse()},
+          {
+            NestedTestAllTypes.getDefaultInstance(),
+            TestAllTypes.getDefaultInstance(),
+            Result.alwaysFalse()
+          },
           // Message.equals() treats NaN values as equal. Message differencer treats NaN values
           // as inequal (the same behavior as the C++ implementation).
           {
-            nanAttributeContext,
-            nanAttributeContext,
+            nanMessage,
+            nanMessage,
             Result.proto(/* equalsOutcome= */ true, /* diffOutcome= */ false),
           },
           {
-            nanAttributeContext,
-            AttributeContext.newBuilder()
-                .setRequest(
-                    Request.newBuilder()
-                        .setAuth(
-                            Auth.newBuilder()
-                                .setClaims(
-                                    Struct.newBuilder()
-                                        .putFields(
-                                            "custom",
-                                            Value.newBuilder()
-                                                .setNumberValue(Double.NaN)
-                                                .build()))))
-                .build(),
+            nanMessage,
+            messageWithStructField(Value.newBuilder().setNumberValue(Double.NaN).build()),
             Result.proto(/* equalsOutcome= */ true, /* diffOutcome= */ false),
           },
           {
-            Auth.newBuilder()
-                .setClaims(
-                    Struct.newBuilder()
-                        .putFields("custom", Value.newBuilder().setNumberValue(-0.0).build()))
-                .build(),
-            Auth.newBuilder()
-                .setClaims(
-                    Struct.newBuilder()
-                        .putFields("custom", Value.newBuilder().setNumberValue(0.0).build()))
-                .build(),
+            messageWithStructField(Value.newBuilder().setNumberValue(-0.0).build()),
+            messageWithStructField(Value.newBuilder().setNumberValue(0.0).build()),
             Result.proto(/* equalsOutcome= */ false, /* diffOutcome= */ true),
           },
 
           // Note: this is the motivating use case for converting to heterogeneous equality in
           // the future.
           {
-            AttributeContext.newBuilder()
-                .setRequest(
-                    Request.newBuilder()
-                        .setAuth(
-                            Auth.newBuilder()
-                                .setClaims(
-                                    Struct.newBuilder()
-                                        .putFields(
-                                            "custom",
-                                            Value.newBuilder().setNumberValue(123.0).build()))))
-                .build(),
-            AttributeContext.newBuilder()
-                .setRequest(
-                    Request.newBuilder()
-                        .setAuth(
-                            Auth.newBuilder()
-                                .setClaims(
-                                    Struct.newBuilder()
-                                        .putFields(
-                                            "custom",
-                                            Value.newBuilder().setBoolValue(true).build()))))
-                .build(),
+            messageWithStructField(Value.newBuilder().setNumberValue(123.0).build()),
+            messageWithStructField(Value.newBuilder().setBoolValue(true).build()),
             Result.alwaysFalse(),
           },
         });
@@ -732,5 +649,11 @@ public final class ProtoMessageRuntimeEqualityTest {
             .isEqualTo(state.runtimeEquality().hashCode(rhs));
       }
     }
+  }
+
+  private static TestAllTypes messageWithStructField(Value value) {
+    return TestAllTypes.newBuilder()
+        .setSingleStruct(Struct.newBuilder().putFields("custom", value))
+        .build();
   }
 }

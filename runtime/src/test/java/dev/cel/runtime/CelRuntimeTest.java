@@ -29,7 +29,6 @@ import com.google.protobuf.BoolValue;
 import com.google.protobuf.ByteString;
 import com.google.protobuf.DescriptorProtos.FileDescriptorSet;
 import com.google.protobuf.InvalidProtocolBufferException;
-import com.google.rpc.context.AttributeContext;
 import com.google.testing.junit.testparameterinjector.TestParameter;
 import com.google.testing.junit.testparameterinjector.TestParameterInjector;
 import com.google.testing.junit.testparameterinjector.TestParameters;
@@ -73,13 +72,10 @@ public class CelRuntimeTest {
     Cel cel =
         runtimeFlavor
             .builder()
-            .setOptions(
-                CelOptions.current()
-                    .enableProtoDifferencerEquality(true)
-                    .build())
-            .addVar("a", StructTypeReference.create(AttributeContext.getDescriptor().getFullName()))
-            .addVar("b", StructTypeReference.create(AttributeContext.getDescriptor().getFullName()))
-            .addMessageTypes(AttributeContext.getDescriptor())
+            .setOptions(CelOptions.current().enableProtoDifferencerEquality(true).build())
+            .addVar("a", StructTypeReference.create(TestAllTypes.getDescriptor().getFullName()))
+            .addVar("b", StructTypeReference.create(TestAllTypes.getDescriptor().getFullName()))
+            .addMessageTypes(TestAllTypes.getDescriptor())
             .build();
     CelAbstractSyntaxTree ast = cel.compile("a == b").getAst();
     CelRuntime.Program program = cel.createProgram(ast);
@@ -88,20 +84,20 @@ public class CelRuntimeTest {
         program.eval(
             ImmutableMap.of(
                 "a",
-                AttributeContext.newBuilder()
-                    .addExtensions(
+                TestAllTypes.newBuilder()
+                    .addRepeatedAny(
                         Any.newBuilder()
-                            .setTypeUrl("type.googleapis.com/google.rpc.context.AttributeContext")
-                            .setValue(ByteString.copyFromUtf8("\032\000:\000"))
-                            .build())
+                            .setTypeUrl(
+                                "type.googleapis.com/cel.expr.conformance.proto3.NestedTestAllTypes")
+                            .setValue(ByteString.copyFromUtf8("\n\000\022\000")))
                     .build(),
                 "b",
-                AttributeContext.newBuilder()
-                    .addExtensions(
+                TestAllTypes.newBuilder()
+                    .addRepeatedAny(
                         Any.newBuilder()
-                            .setTypeUrl("type.googleapis.com/google.rpc.context.AttributeContext")
-                            .setValue(ByteString.copyFromUtf8(":\000\032\000"))
-                            .build())
+                            .setTypeUrl(
+                                "type.googleapis.com/cel.expr.conformance.proto3.NestedTestAllTypes")
+                            .setValue(ByteString.copyFromUtf8("\022\000\n\000")))
                     .build()));
 
     assertThat(evaluatedResult).isEqualTo(true);

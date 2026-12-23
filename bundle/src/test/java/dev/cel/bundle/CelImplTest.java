@@ -45,7 +45,6 @@ import com.google.protobuf.DescriptorProtos.FileDescriptorProto;
 import com.google.protobuf.DescriptorProtos.FileDescriptorSet;
 import com.google.protobuf.Descriptors.Descriptor;
 import com.google.protobuf.Descriptors.FileDescriptor;
-import com.google.protobuf.Duration;
 import com.google.protobuf.DynamicMessage;
 import com.google.protobuf.ExtensionRegistry;
 import com.google.protobuf.FieldMask;
@@ -54,7 +53,6 @@ import com.google.protobuf.Struct;
 import com.google.protobuf.TextFormat;
 import com.google.protobuf.Timestamp;
 import com.google.protobuf.TypeRegistry;
-import com.google.rpc.context.AttributeContext;
 import com.google.testing.junit.testparameterinjector.TestParameter;
 import com.google.testing.junit.testparameterinjector.TestParameterInjector;
 import dev.cel.checker.CelCheckerLegacyImpl;
@@ -95,6 +93,7 @@ import dev.cel.compiler.CelCompilerFactory;
 import dev.cel.compiler.CelCompilerImpl;
 import dev.cel.expr.conformance.proto2.Proto2ExtensionScopedMessage;
 import dev.cel.expr.conformance.proto2.TestAllTypesExtensions;
+import dev.cel.expr.conformance.proto3.NestedTestAllTypes;
 import dev.cel.expr.conformance.proto3.TestAllTypes;
 import dev.cel.extensions.CelExtensions;
 import dev.cel.parser.CelParserImpl;
@@ -134,6 +133,8 @@ import org.junit.runner.RunWith;
 
 @RunWith(TestParameterInjector.class)
 public final class CelImplTest {
+
+  private static final String TEST_ALL_TYPES_TYPE = "cel.expr.conformance.proto3.TestAllTypes";
 
   private static final Expr NOT_EXPR =
       Expr.newBuilder()
@@ -267,51 +268,58 @@ public final class CelImplTest {
   @Test
   public void compile_combinedTypeProvider() {
     ProtoMessageTypeProvider celTypeProvider =
-        new ProtoMessageTypeProvider(ImmutableList.of(AttributeContext.getDescriptor()));
+        ProtoMessageTypeProvider.newBuilder()
+            .addFileDescriptors(SingleFile.getDescriptor().getFile())
+            .build();
     Cel cel =
         plannerCelBuilderWithMacros()
-            .setContainer(CelContainer.ofName("google"))
+            .setContainer(CelContainer.ofName("cel.expr.conformance"))
             .setTypeProvider(celTypeProvider)
-            .addMessageTypes(com.google.type.Expr.getDescriptor())
+            .addMessageTypes(TestAllTypes.getDescriptor())
             .addProtoTypeMasks(
-                ImmutableList.of(ProtoTypeMask.ofAllFields("google.rpc.context.AttributeContext")))
-            .addVar("condition", StructTypeReference.create("google.type.Expr"))
+                ImmutableList.of(
+                    ProtoTypeMask.ofAllFields(SingleFile.getDescriptor().getFullName())))
+            .addVar("condition", StructTypeReference.create(TEST_ALL_TYPES_TYPE))
             .setProtoResultType(CelProtoTypes.BOOL)
             .build();
     CelValidationResult result =
-        cel.compile("type.Expr{expression: \"'hello'\"}.expression == condition.expression");
+        cel.compile(
+            "proto3.TestAllTypes{single_string: \"'hello'\"}.single_string =="
+                + " condition.single_string");
     assertThat(result.getErrorString()).isEmpty();
   }
 
   @Test
   public void compile_customTypeProvider() {
     ProtoMessageTypeProvider celTypeProvider =
-        new ProtoMessageTypeProvider(
-            ImmutableList.of(
-                AttributeContext.getDescriptor(), com.google.type.Expr.getDescriptor()));
+        ProtoMessageTypeProvider.newBuilder()
+            .addFileDescriptors(TestAllTypes.getDescriptor().getFile())
+            .build();
     Cel cel =
         plannerCelBuilderWithMacros()
-            .setContainer(CelContainer.ofName("google"))
+            .setContainer(CelContainer.ofName("cel.expr.conformance"))
             .setTypeProvider(celTypeProvider)
-            .addVar("condition", StructTypeReference.create("google.type.Expr"))
+            .addVar("condition", StructTypeReference.create(TEST_ALL_TYPES_TYPE))
             .setResultType(SimpleType.BOOL)
             .build();
     CelValidationResult result =
-        cel.compile("type.Expr{expression: \"'hello'\"}.expression == condition.expression");
+        cel.compile(
+            "proto3.TestAllTypes{single_string: \"'hello'\"}.single_string =="
+                + " condition.single_string");
     assertThat(result.getErrorString()).isEmpty();
   }
 
   @Test
   public void compile_customTypesWithAliasingCombinedProviders() throws Exception {
-    // The custom type provider sets up an alias from "Condition" to "google.type.Expr".
+    // The custom type provider sets up an alias from "Condition" to "TestAllTypes".
     // However, the first type resolution from the alias to the qualified type name won't be
     // sufficient as future checks will expect the resolved alias to also be a type.
     TypeProvider customTypeProvider =
         aliasingProvider(
-            ImmutableMap.of("Condition", CelProtoTypes.createMessage("google.type.Expr")));
+            ImmutableMap.of("Condition", CelProtoTypes.createMessage(TEST_ALL_TYPES_TYPE)));
 
-    // The registration of the aliasing TypeProvider and the google.type.Expr descriptor
-    // ensures that once the alias is resolved, the additional details about the Expr type
+    // The registration of the aliasing TypeProvider and the TestAllTypes descriptor
+    // ensures that once the alias is resolved, the additional details about the TestAllTypes type
     // are discoverable.
     //
     // The custom type factory is then necessary to ensure that the Condition type listed
@@ -319,49 +327,41 @@ public final class CelImplTest {
     Cel cel =
         legacyCelBuilderWithMacros()
             .setTypeProvider(customTypeProvider)
-            .addMessageTypes(com.google.type.Expr.getDescriptor())
+            .addMessageTypes(TestAllTypes.getDescriptor())
             .setTypeFactory(
-                (typeName) ->
-                    typeName.equals("Condition") ? com.google.type.Expr.newBuilder() : null)
-            .setResultType(StructTypeReference.create("google.type.Expr"))
+                typeName -> typeName.equals("Condition") ? TestAllTypes.newBuilder() : null)
+            .setResultType(StructTypeReference.create(TEST_ALL_TYPES_TYPE))
             .build();
-    CelValidationResult result = cel.compile("Condition{expression: \"'hello'\"}");
+    CelValidationResult result = cel.compile("Condition{single_string: \"'hello'\"}");
     assertThat(result.getErrorString()).isEmpty();
     CelRuntime.Program program = cel.createProgram(result.getAst());
     assertThat(program.eval())
-        .isEqualTo(com.google.type.Expr.newBuilder().setExpression("'hello'").build());
+        .isEqualTo(TestAllTypes.newBuilder().setSingleString("'hello'").build());
   }
 
   @Test
   public void compile_customTypesWithAliasingSelfContainedProvider() throws Exception {
-    // The custom type provider sets up an alias from "Condition" to "google.type.Expr".
+    // The custom type provider sets up an alias from "Condition" to "TestAllTypes".
     TypeProvider customTypeProvider =
         aliasingProvider(
             ImmutableMap.of(
                 "Condition",
-                CelProtoTypes.createMessage("google.type.Expr"),
-                "google.type.Expr",
-                CelProtoTypes.createMessage("google.type.Expr")));
+                CelProtoTypes.createMessage(TEST_ALL_TYPES_TYPE),
+                TEST_ALL_TYPES_TYPE,
+                CelProtoTypes.createMessage(TEST_ALL_TYPES_TYPE)));
 
-    // The registration of the aliasing TypeProvider and the google.type.Expr descriptor
-    // ensures that once the alias is resolved, the additional details about the Expr type
-    // are discoverable.
-    //
-    // The custom type factory is then necessary to ensure that the Condition type listed
-    // in the AST can be resolved to the appropriate message builder instance.
     Cel cel =
         legacyCelBuilderWithMacros()
             .setTypeProvider(customTypeProvider)
             .setTypeFactory(
-                (typeName) ->
-                    typeName.equals("Condition") ? com.google.type.Expr.newBuilder() : null)
-            .setResultType(StructTypeReference.create("google.type.Expr"))
+                typeName -> typeName.equals("Condition") ? TestAllTypes.newBuilder() : null)
+            .setResultType(StructTypeReference.create(TEST_ALL_TYPES_TYPE))
             .build();
-    CelValidationResult result = cel.compile("Condition{expression: \"'hello'\"}");
+    CelValidationResult result = cel.compile("Condition{single_string: \"'hello'\"}");
     assertThat(result.getErrorString()).isEmpty();
     CelRuntime.Program program = cel.createProgram(result.getAst());
     assertThat(program.eval())
-        .isEqualTo(com.google.type.Expr.newBuilder().setExpression("'hello'").build());
+        .isEqualTo(TestAllTypes.newBuilder().setSingleString("'hello'").build());
   }
 
   @Test
@@ -369,24 +369,23 @@ public final class CelImplTest {
     // Arrange
     CelCompiler celCompiler =
         CelCompilerFactory.standardCelCompilerBuilder()
-            .addVar("input", StructTypeReference.create("google.type.Expr"))
-            .addMessageTypes(com.google.type.Expr.getDescriptor())
+            .addVar("input", StructTypeReference.create(TEST_ALL_TYPES_TYPE))
+            .addMessageTypes(TestAllTypes.getDescriptor())
             .setResultType(SimpleType.STRING)
             .build();
-    CelAbstractSyntaxTree ast = celCompiler.compile("input.expression").getAst();
+    CelAbstractSyntaxTree ast = celCompiler.compile("input.single_string").getAst();
     CelRuntime celRuntime =
         CelRuntimeFactory.legacyCelRuntimeBuilder()
             // CEL-Internal-2
             .setTypeFactory(
-                (typeName) ->
-                    typeName.equals("google.type.Expr") ? com.google.type.Expr.newBuilder() : null)
+                typeName -> typeName.equals(TEST_ALL_TYPES_TYPE) ? TestAllTypes.newBuilder() : null)
             .build();
     CelRuntime.Program program = celRuntime.createProgram(ast);
-    Message exprMessage = com.google.type.Expr.newBuilder().setExpression("test").build();
+    Message message = TestAllTypes.newBuilder().setSingleString("test").build();
 
     // Act
-    Object evaluatedResult1 = program.eval(ImmutableMap.of("input", exprMessage));
-    Object evaluatedResult2 = program.eval(ImmutableMap.of("input", Any.pack(exprMessage)));
+    Object evaluatedResult1 = program.eval(ImmutableMap.of("input", message));
+    Object evaluatedResult2 = program.eval(ImmutableMap.of("input", Any.pack(message)));
 
     // Assert
     assertThat(evaluatedResult1).isEqualTo("test");
@@ -399,8 +398,8 @@ public final class CelImplTest {
     // Arrange
     CelCompiler celCompiler =
         CelCompilerFactory.standardCelCompilerBuilder()
-            .addVar("input", StructTypeReference.create("google.type.Expr"))
-            .addMessageTypes(com.google.type.Expr.getDescriptor())
+            .addVar("input", StructTypeReference.create(TEST_ALL_TYPES_TYPE))
+            .addMessageTypes(TestAllTypes.getDescriptor())
             .build();
     CelAbstractSyntaxTree ast = celCompiler.compile("input").getAst();
 
@@ -408,19 +407,18 @@ public final class CelImplTest {
         CelRuntimeFactory.legacyCelRuntimeBuilder()
             // CEL-Internal-2
             .setTypeFactory(
-                (typeName) ->
-                    typeName.equals("google.type.Expr") ? com.google.type.Expr.newBuilder() : null)
+                typeName -> typeName.equals(TEST_ALL_TYPES_TYPE) ? TestAllTypes.newBuilder() : null)
             .build();
     CelRuntime.Program program = celRuntime.createProgram(ast);
-    Message exprMessage = com.google.type.Expr.newBuilder().setExpression("test").build();
+    Message message = TestAllTypes.newBuilder().setSingleString("test").build();
 
     // Act
-    Object evaluatedResult1 = program.eval(ImmutableMap.of("input", exprMessage));
-    Object evaluatedResult2 = program.eval(ImmutableMap.of("input", Any.pack(exprMessage)));
+    Object evaluatedResult1 = program.eval(ImmutableMap.of("input", message));
+    Object evaluatedResult2 = program.eval(ImmutableMap.of("input", Any.pack(message)));
 
     // Assert
-    assertThat(evaluatedResult1).isEqualTo(exprMessage);
-    assertThat(evaluatedResult2).isEqualTo(exprMessage);
+    assertThat(evaluatedResult1).isEqualTo(message);
+    assertThat(evaluatedResult2).isEqualTo(message);
   }
 
   @Test
@@ -432,32 +430,25 @@ public final class CelImplTest {
     int threadCount = 10;
     Cel cel =
         plannerCelBuilderWithMacros()
-            .setContainer(CelContainer.ofName("google.rpc.context.AttributeContext"))
-            .addFileTypes(
-                Any.getDescriptor().getFile(),
-                Duration.getDescriptor().getFile(),
-                Struct.getDescriptor().getFile(),
-                Timestamp.getDescriptor().getFile(),
-                AttributeContext.getDescriptor().getFile())
-            .setResultType(
-                StructTypeReference.create("google.rpc.context.AttributeContext.Resource"))
+            .setContainer(CelContainer.ofName("cel.expr.conformance.proto3"))
+            .addFileTypes(TestAllTypes.getDescriptor().getFile())
+            .setResultType(StructTypeReference.create(TEST_ALL_TYPES_TYPE))
             .build();
     CelRuntime.Program program =
-        cel.createProgram(cel.compile("Resource{name: \"'hello'\"}").getAst());
+        cel.createProgram(cel.compile("TestAllTypes{single_string: \"'hello'\"}").getAst());
     ExecutorService executor =
         MoreExecutors.getExitingExecutorService(
             (ThreadPoolExecutor) Executors.newFixedThreadPool(threadCount));
 
     // Act
-    List<Future<AttributeContext.Resource>> futures = new ArrayList<>();
+    List<Future<TestAllTypes>> futures = new ArrayList<>();
     for (int i = 0; i < threadCount; i++) {
-      futures.add(executor.submit(() -> (AttributeContext.Resource) program.eval()));
+      futures.add(executor.submit(() -> (TestAllTypes) program.eval()));
     }
 
     // Assert
-    AttributeContext.Resource expectedResult =
-        AttributeContext.Resource.newBuilder().setName("'hello'").build();
-    for (Future<AttributeContext.Resource> future : futures) {
+    TestAllTypes expectedResult = TestAllTypes.newBuilder().setSingleString("'hello'").build();
+    for (Future<TestAllTypes> future : futures) {
       assertThat(future.get()).isEqualTo(expectedResult);
     }
   }
@@ -570,24 +561,22 @@ public final class CelImplTest {
   public void program_withProtoVars() throws Exception {
     Cel cel =
         plannerCelBuilderWithMacros()
-            .addMessageTypes(AttributeContext.getDescriptor())
+            .addMessageTypes(NestedTestAllTypes.getDescriptor())
             .addProtoTypeMasks(
                 ProtoTypeMask.of(
-                        "google.rpc.context.AttributeContext",
-                        FieldMask.newBuilder().addPaths("resource.*").build())
+                        "cel.expr.conformance.proto3.NestedTestAllTypes",
+                        FieldMask.newBuilder().addPaths("payload.*").build())
                     .withFieldsAsVariableDeclarations())
             .setResultType(SimpleType.BOOL)
             .build();
     CelRuntime.Program program =
         cel.createProgram(
-            cel.compile("resource.name == 'secure' && resource.type == 'compute.vm'").getAst());
+            cel.compile("payload.single_string == 'secure' && payload.single_int64 == 1").getAst());
     assertThat(
             program.eval(
-                AttributeContext.newBuilder()
-                    .setResource(
-                        AttributeContext.Resource.newBuilder()
-                            .setName("secure")
-                            .setType("compute.vm"))
+                NestedTestAllTypes.newBuilder()
+                    .setPayload(
+                        TestAllTypes.newBuilder().setSingleString("secure").setSingleInt64(1))
                     .build()))
         .isEqualTo(true);
   }
@@ -596,66 +585,65 @@ public final class CelImplTest {
   public void program_withAllFieldsHidden_emptyMessageConstructionSuccess() throws Exception {
     Cel cel =
         plannerCelBuilderWithMacros()
-            .addMessageTypes(AttributeContext.getDescriptor())
-            .setContainer(CelContainer.ofName("google.rpc.context.AttributeContext"))
-            .addProtoTypeMasks(
-                ProtoTypeMask.ofAllFieldsHidden("google.rpc.context.AttributeContext"))
+            .addMessageTypes(TestAllTypes.getDescriptor())
+            .setContainer(CelContainer.ofName("cel.expr.conformance.proto3"))
+            .addProtoTypeMasks(ProtoTypeMask.ofAllFieldsHidden(TEST_ALL_TYPES_TYPE))
             .build();
 
-    assertThat(cel.createProgram(cel.compile("AttributeContext{}").getAst()).eval())
-        .isEqualTo(AttributeContext.getDefaultInstance());
+    assertThat(cel.createProgram(cel.compile("TestAllTypes{}").getAst()).eval())
+        .isEqualTo(TestAllTypes.getDefaultInstance());
   }
 
   @Test
   public void compile_withAllFieldsHidden_selectHiddenField_throws() throws Exception {
     Cel cel =
         plannerCelBuilderWithMacros()
-            .addMessageTypes(AttributeContext.getDescriptor())
-            .setContainer(CelContainer.ofName("google.rpc.context.AttributeContext"))
-            .addProtoTypeMasks(
-                ProtoTypeMask.ofAllFieldsHidden("google.rpc.context.AttributeContext"))
+            .addMessageTypes(TestAllTypes.getDescriptor())
+            .setContainer(CelContainer.ofName("cel.expr.conformance.proto3"))
+            .addProtoTypeMasks(ProtoTypeMask.ofAllFieldsHidden(TEST_ALL_TYPES_TYPE))
             .build();
 
     CelValidationException e =
         assertThrows(
             CelValidationException.class,
-            () -> cel.compile("AttributeContext{ request: AttributeContext.Request{} }").getAst());
-    assertThat(e).hasMessageThat().contains("undefined field 'request'");
+            () ->
+                cel.compile("TestAllTypes{ standalone_message: TestAllTypes.NestedMessage{} }")
+                    .getAst());
+    assertThat(e).hasMessageThat().contains("undefined field 'standalone_message'");
   }
 
   @Test
   public void compile_withAllFieldsHidden_selectHiddenFieldOnVar_throws() throws Exception {
     Cel cel =
         plannerCelBuilderWithMacros()
-            .addMessageTypes(AttributeContext.getDescriptor())
-            .setContainer(CelContainer.ofName("google.rpc.context.AttributeContext"))
-            .addProtoTypeMasks(
-                ProtoTypeMask.ofAllFieldsHidden("google.rpc.context.AttributeContext"))
-            .addVar("attr_ctx", StructTypeReference.create("google.rpc.context.AttributeContext"))
+            .addMessageTypes(TestAllTypes.getDescriptor())
+            .setContainer(CelContainer.ofName("cel.expr.conformance.proto3"))
+            .addProtoTypeMasks(ProtoTypeMask.ofAllFieldsHidden(TEST_ALL_TYPES_TYPE))
+            .addVar("msg", StructTypeReference.create(TEST_ALL_TYPES_TYPE))
             .build();
 
     CelValidationException e =
-        assertThrows(CelValidationException.class, () -> cel.compile("attr_ctx.source").getAst());
-    assertThat(e).hasMessageThat().contains("undefined field 'source'");
+        assertThrows(CelValidationException.class, () -> cel.compile("msg.single_string").getAst());
+    assertThat(e).hasMessageThat().contains("undefined field 'single_string'");
   }
 
   @Test
   public void program_withNestedRestrictedProtoVars() throws Exception {
     Cel cel =
         plannerCelBuilderWithMacros()
-            .addMessageTypes(AttributeContext.getDescriptor())
+            .addMessageTypes(NestedTestAllTypes.getDescriptor())
             .addProtoTypeMasks(
                 ProtoTypeMask.of(
-                        "google.rpc.context.AttributeContext",
-                        FieldMask.newBuilder().addPaths("resource.type").build())
+                        "cel.expr.conformance.proto3.NestedTestAllTypes",
+                        FieldMask.newBuilder().addPaths("payload.single_int64").build())
                     .withFieldsAsVariableDeclarations())
             .setResultType(SimpleType.BOOL)
             .build();
     CelValidationException e =
         assertThrows(
             CelValidationException.class,
-            () -> cel.compile("{1:resource}[1].name == 'secure'").getAst());
-    assertThat(e).hasMessageThat().contains("undefined field 'name'");
+            () -> cel.compile("{1:payload}[1].single_string == 'secure'").getAst());
+    assertThat(e).hasMessageThat().contains("undefined field 'single_string'");
   }
 
   @Test
@@ -794,14 +782,14 @@ public final class CelImplTest {
   public void program_messageConstruction() throws Exception {
     Cel cel =
         plannerCelBuilderWithMacros()
-            .setContainer(CelContainer.ofName("google.type"))
-            .addMessageTypes(com.google.type.Expr.getDescriptor())
-            .setResultType(StructTypeReference.create("google.type.Expr"))
+            .setContainer(CelContainer.ofName("cel.expr.conformance.proto3"))
+            .addMessageTypes(TestAllTypes.getDescriptor())
+            .setResultType(StructTypeReference.create(TEST_ALL_TYPES_TYPE))
             .build();
     CelRuntime.Program program =
-        cel.createProgram(cel.compile("type.Expr{expression: \"'hello'\"}").getAst());
+        cel.createProgram(cel.compile("proto3.TestAllTypes{single_string: \"'hello'\"}").getAst());
     assertThat(program.eval())
-        .isEqualTo(com.google.type.Expr.newBuilder().setExpression("'hello'").build());
+        .isEqualTo(TestAllTypes.newBuilder().setSingleString("'hello'").build());
   }
 
   @Test
@@ -891,23 +879,21 @@ public final class CelImplTest {
   public void program_protoActivation() throws Exception {
     Cel cel =
         plannerCelBuilderWithMacros()
-            .addMessageTypes(AttributeContext.getDescriptor())
+            .addMessageTypes(NestedTestAllTypes.getDescriptor())
             .addDeclarations(
                 Decl.newBuilder()
-                    .setName("resource")
+                    .setName("payload")
                     .setIdent(
                         IdentDecl.newBuilder()
-                            .setType(
-                                CelProtoTypes.createMessage(
-                                    "google.rpc.context.AttributeContext.Resource")))
+                            .setType(CelProtoTypes.createMessage(TEST_ALL_TYPES_TYPE)))
                     .build())
             .setResultType(SimpleType.STRING)
             .build();
-    CelRuntime.Program program = cel.createProgram(cel.compile("resource.name").getAst());
+    CelRuntime.Program program = cel.createProgram(cel.compile("payload.single_string").getAst());
     assertThat(
             program.eval(
-                AttributeContext.newBuilder()
-                    .setResource(AttributeContext.Resource.newBuilder().setName("test/name"))
+                NestedTestAllTypes.newBuilder()
+                    .setPayload(TestAllTypes.newBuilder().setSingleString("test/name"))
                     .build()))
         .isEqualTo("test/name");
   }

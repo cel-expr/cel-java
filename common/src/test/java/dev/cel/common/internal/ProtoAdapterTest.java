@@ -39,9 +39,9 @@ import com.google.protobuf.Timestamp;
 import com.google.protobuf.UInt32Value;
 import com.google.protobuf.UInt64Value;
 import com.google.protobuf.Value;
-import com.google.type.Expr;
 import dev.cel.common.CelOptions;
 import dev.cel.common.values.CelByteString;
+import dev.cel.expr.conformance.proto3.TestAllTypes;
 import java.time.Instant;
 import java.util.Arrays;
 import java.util.List;
@@ -162,18 +162,17 @@ public final class ProtoAdapterTest {
   public static class BidirectionalConversionCustomMessageTest {
     @Test
     public void adaptAnyValue_hermeticTypes_bidirectionalConversion() {
-      Expr expr = Expr.newBuilder().setExpression("test").build();
+      TestAllTypes message = TestAllTypes.newBuilder().setSingleString("test").build();
       ProtoAdapter protoAdapter =
           new ProtoAdapter(
-              DynamicProto.create(
-                  (typeName) ->
-                      typeName.equals(Expr.getDescriptor().getFullName())
-                          ? Optional.of(Expr.newBuilder())
-                          : Optional.empty()),
+              DynamicProto.create(typeName ->
+                  typeName.equals(TestAllTypes.getDescriptor().getFullName())
+                      ? Optional.of(TestAllTypes.newBuilder())
+                      : Optional.empty()),
               CelOptions.DEFAULT);
-      assertThat(protoAdapter.adaptValueToProto(expr, Any.getDescriptor().getFullName()))
-          .isEqualTo(Any.pack(expr));
-      assertThat(protoAdapter.adaptProtoToValue(Any.pack(expr))).isEqualTo(expr);
+      assertThat(protoAdapter.adaptValueToProto(message, Any.getDescriptor().getFullName()))
+          .isEqualTo(Any.pack(message));
+      assertThat(protoAdapter.adaptProtoToValue(Any.pack(message))).isEqualTo(message);
     }
   }
 
@@ -305,7 +304,8 @@ public final class ProtoAdapterTest {
 
       assertThrows(
           IllegalStateException.class,
-          () -> protoAdapter.adaptValueToProto("Hello", Expr.getDescriptor().getFullName()));
+          () ->
+              protoAdapter.adaptValueToProto("Hello", TestAllTypes.getDescriptor().getFullName()));
     }
 
     @Test

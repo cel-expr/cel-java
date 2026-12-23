@@ -38,9 +38,9 @@ import com.google.protobuf.Message;
 import com.google.protobuf.Struct;
 import com.google.protobuf.TextFormat;
 import com.google.protobuf.Value;
-import com.google.type.Expr;
 import dev.cel.common.CelDescriptorUtil;
 import dev.cel.common.CelDescriptors;
+import dev.cel.expr.conformance.proto3.TestAllTypes;
 import dev.cel.testing.testdata.MultiFile;
 import dev.cel.testing.testdata.SingleFile;
 import java.io.IOException;
@@ -54,19 +54,14 @@ public final class DynamicProtoTest {
 
   @Test
   public void unpackLinkedMessageType_withTypeRegistry() throws Exception {
-    Expr expr =
-        Expr.newBuilder().setExpression("a < b").setTitle("Simple ordering predicate").build();
-    Any packedExpr = Any.pack(expr);
-    CelDescriptors celDescriptors =
-        CelDescriptorUtil.getAllDescriptorsFromFileDescriptor(Expr.getDescriptor().getFile());
-    DynamicProto dynamicProto =
-        DynamicProto.create(
-            DefaultMessageFactory.create(DefaultDescriptorPool.create(celDescriptors)));
+    TestAllTypes message = TestAllTypes.newBuilder().setSingleString("a < b").build();
+    Any packed = Any.pack(message);
+    DynamicProto dynamicProto = newDynamicProto(TestAllTypes.getDescriptor().getFile());
 
-    Message unpacked = dynamicProto.unpack(packedExpr);
+    Message unpacked = dynamicProto.unpack(packed);
 
-    assertThat(expr).isEqualTo(unpacked);
-    assertThat(unpacked).isInstanceOf(Expr.class);
+    assertThat(unpacked).isEqualTo(message);
+    assertThat(unpacked).isInstanceOf(TestAllTypes.class);
   }
 
   @Test
@@ -107,21 +102,16 @@ public final class DynamicProtoTest {
 
   @Test
   public void unpackLinkedMessageType_withTypeRegistryCached() throws Exception {
-    Expr expr =
-        Expr.newBuilder().setExpression("a < b").setTitle("Simple ordering predicate").build();
-    Any packedExpr = Any.pack(expr);
-    CelDescriptors celDescriptors =
-        CelDescriptorUtil.getAllDescriptorsFromFileDescriptor(Expr.getDescriptor().getFile());
-    DynamicProto dynamicProto =
-        DynamicProto.create(
-            DefaultMessageFactory.create(DefaultDescriptorPool.create(celDescriptors)));
+    TestAllTypes message = TestAllTypes.newBuilder().setSingleString("a < b").build();
+    Any packed = Any.pack(message);
+    DynamicProto dynamicProto = newDynamicProto(TestAllTypes.getDescriptor().getFile());
 
     // Order is important here.
-    Message unpacked = dynamicProto.unpack(packedExpr);
-    assertThat(expr).isEqualTo(unpacked);
-    assertThat(unpacked).isInstanceOf(Expr.class);
-    Message unpacked2 = dynamicProto.unpack(packedExpr);
-    assertThat(expr).isEqualTo(unpacked2);
+    Message unpacked = dynamicProto.unpack(packed);
+    assertThat(unpacked).isEqualTo(message);
+    assertThat(unpacked).isInstanceOf(TestAllTypes.class);
+    Message unpacked2 = dynamicProto.unpack(packed);
+    assertThat(unpacked2).isEqualTo(message);
   }
 
   @Test
