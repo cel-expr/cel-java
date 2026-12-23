@@ -389,14 +389,21 @@ final class ContainerValidator {
       Expr<?> rebuiltRef = typeSystem.mkListRefConst("!rebuilt_list");
       SeqExpr<?> seqRef = typeSystem.getSeq(rebuiltRef);
       Expr<?> rebuilt = typeSystem.wrapList(rebuiltRef);
-      finishContainer(
-          rebuilt,
-          seqRef,
-          ctx.mkEq(seqRef, rebuiltSeq),
-          activeContainer,
-          pastLimit,
-          preserveLength,
-          origSeq);
+      BoolExpr eq = ctx.mkEq(seqRef, rebuiltSeq);
+      // NOMUTANTS -- Equivalent to seqRef == rebuiltSeq; avoids nested seq.++ solver timeouts.
+      if (preserveLength) {
+        IntExpr origLen = ctx.mkLength(origSeq);
+        List<BoolExpr> constraints = new ArrayList<>();
+        constraints.add(ctx.mkEq(ctx.mkLength(seqRef), origLen));
+        for (int i = 0; i < keptValues.size(); i++) {
+          IntExpr idx = ctx.mkInt(i);
+          constraints.add(
+              ctx.mkImplies(
+                  ctx.mkLt(idx, origLen), ctx.mkEq(ctx.mkNth(seqRef, idx), keptValues.get(i))));
+        }
+        eq = CelZ3Exprs.mkAndFlattened(ctx, constraints);
+      }
+      finishContainer(rebuilt, seqRef, eq, activeContainer, pastLimit, preserveLength, origSeq);
       return rebuilt;
     }
 

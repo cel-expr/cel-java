@@ -155,6 +155,7 @@ public final class CelVerifierZ3ImplTest {
           .addVar("bool_list_2", ListType.create(SimpleType.BOOL))
           .addVar("double_list", ListType.create(SimpleType.DOUBLE))
           .addVar("string_int_map", MapType.create(SimpleType.STRING, SimpleType.INT))
+          .addVar("string_int_map_2", MapType.create(SimpleType.STRING, SimpleType.INT))
           .addVar("string_string_map", MapType.create(SimpleType.STRING, SimpleType.STRING))
           .addVar("bytes_val", SimpleType.BYTES)
           .addVar(
@@ -3370,6 +3371,17 @@ public final class CelVerifierZ3ImplTest {
             + " && TestAllTypes{map_string_int64_wrapper: {'a': 1, 'b': 2, 'c': 3, 'd': 4, 'e': 5,"
             + " 'f': null}}.map_string_int64_wrapper == {'a': 1, 'b': 2, 'c': 3, 'd': 4, 'e': 5}"),
     JSON_STRUCT_NESTED_LIST("google.protobuf.Struct{fields: {'a': [1.0]}} == {'a': [1.0]}"),
+    JSON_CONVERTED_VALUE_CONSTRAINTS(
+        "(TestAllTypes{single_value: b'a'}.single_value == 1 ? true : true)"
+            + " && type(TestAllTypes{single_any: dyn(google.protobuf.Empty{})}.single_any) != type"
+            + " && type(TestAllTypes{single_any: dyn(google.protobuf.Empty{})}.single_any) !="
+            + " optional_type"),
+    DYN_MAP_EQUALITY_CANONICALIZES_ABSENT_KEYS(
+        "cel.bind(m, dyn({'a': 'x'}), dyn_var == {'a': 'x'}"
+            + " ? (dyn_var == dyn_var2) == (m == dyn_var2) : true)"),
+    DYN_MAP_LIST_EQUALITY_CANONICALIZES_ABSENT_KEYS(
+        "cel.bind(l, dyn([{'a': 'x'}]), dyn_var == [{'a': 'x'}]"
+            + " ? (dyn_var == dyn_var2) == (l == dyn_var2) : true)"),
     LOGICAL_OR_CONSTANTS("true || false"),
     TYPE_NOT_STRING("dyn('int') != int && type(x) != dyn('int')"),
     TYPE_OF_TYPE(
@@ -3931,6 +3943,9 @@ public final class CelVerifierZ3ImplTest {
     LITERAL_LIST_INDEX("[1, 2][0] == 1"),
     NESTED_LIST_VARIABLES_EQUALITY(
         "nested_list == [[1]] && nested_list_2 == [[1]] ? nested_list == nested_list_2 : true"),
+    EXACT_MAP_VARIABLES_EQUALITY(
+        "string_int_map == {'a': 1} && string_int_map_2 == {'a': 1}"
+            + " ? string_int_map == string_int_map_2 : true"),
     DYNAMIC_NUMERIC_EQUALITY_CROSS_TYPE_INT_DOUBLE(
         "type(dyn_var) == int && type(dyn_var2) == double && dyn_var == 1 && dyn_var2 == 1.0 ?"
             + " dyn_var == dyn_var2 : true"),
@@ -6410,6 +6425,53 @@ public final class CelVerifierZ3ImplTest {
     CelVerificationResult result = UNCHECKED_VERIFIER.isAlwaysTrue(ast);
 
     assertThat(result.status()).isEqualTo(VerificationStatus.VERIFIED);
+  }
+
+  @Test
+  public void verifyEquivalence_mapKeyOrder_returnsViolated() throws Exception {
+    CelAbstractSyntaxTree astA =
+        CEL.compile("string_int_map == {'a': 1, 'b': 2} ? string_int_map.map(k, k) : []").getAst();
+    CelAbstractSyntaxTree astB =
+        CEL.compile("string_int_map == {'a': 1, 'b': 2} ? ['a', 'b'] : []").getAst();
+
+    CelVerificationResult result = UNCHECKED_VERIFIER.verifyEquivalence(astA, astB);
+
+    assertExact(result, VerificationStatus.VIOLATED);
+  }
+
+  @Test
+  public void isAlwaysTrue_uninterpretedCallDoesNotPinMapKeyOrder_returnsViolated()
+      throws Exception {
+    CelCompiler celCompiler =
+        CEL.toCompilerBuilder()
+            .addFunctionDeclarations(
+                CelFunctionDecl.newFunctionDeclaration(
+                    "f",
+                    CelOverloadDecl.newGlobalOverload("f_int", SimpleType.INT, SimpleType.INT)))
+            .build();
+    CelAbstractSyntaxTree ast =
+        celCompiler
+            .compile(
+                "(f(1) > 0 || true) && string_int_map == {'a': 1, 'b': 2}"
+                    + " ? string_int_map.map(k, k)[0].startsWith('a') : true")
+            .getAst();
+
+    CelVerificationResult result = UNCHECKED_VERIFIER.isAlwaysTrue(ast);
+
+    assertExact(result, VerificationStatus.VIOLATED);
+  }
+
+  @Test
+  public void isAlwaysTrue_unrelatedEqualityDoesNotPinMapKeyOrder_returnsViolated()
+      throws Exception {
+    CelAbstractSyntaxTree ast =
+        CEL.compile(
+                "string_int_map == {'a': 1, 'b': 2} ? string_int_map.map(k, k)[0] == 'a' : true")
+            .getAst();
+
+    CelVerificationResult result = UNCHECKED_VERIFIER.isAlwaysTrue(ast);
+
+    assertExact(result, VerificationStatus.VIOLATED);
   }
 
   // Each pair of calls looks alike but may have different implementations, so equating them would

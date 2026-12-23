@@ -78,10 +78,7 @@ final class CelZ3Equality {
             approximateEqualityWhere(
                 context.recordApproximation(
                     "comparisons of lists, maps, messages or optionals read out of lists and maps",
-                    bothContainers(
-                        z3Arg0,
-                        z3Arg1,
-                        ctx.mkAnd(typeSystem.isMessage(z3Arg0), typeSystem.isMessage(z3Arg1)))),
+                    bothContainersOrMessages(z3Arg0, z3Arg1)),
                 z3Arg0,
                 z3Arg1,
                 /* exact= */ ctx.mkEq(z3Arg0, z3Arg1),
@@ -91,7 +88,7 @@ final class CelZ3Equality {
         // their terms'.
         structuralEq = typeSystem.getStructuralEquality(z3Arg0, z3Arg1);
         if (isExact(context.guaranteedType(arg0, ast), context.guaranteedType(arg1, ast))) {
-          typeSystem.requireCanonicalMapValues();
+          typeSystem.requireCanonicalMapValues(ctx.mkTrue());
         } else {
           Optional<ValueModel> model =
               containers.stream().filter(m -> m.hasKind(type0) || m.hasKind(type1)).findFirst();
@@ -103,7 +100,10 @@ final class CelZ3Equality {
                         model.get().equal(arg0, arg1, ast, taints, this),
                         structuralEq);
           } else {
-            typeSystem.requireCanonicalMapValues();
+            typeSystem.requireCanonicalMapValues(
+                typeSystem.hasUninterpretedCall()
+                    ? ctx.mkTrue()
+                    : bothContainersOrMessages(z3Arg0, z3Arg1));
             if (!CelZ3OperatorTranslator.isStaticallyKnown(type0)
                 && !CelZ3OperatorTranslator.isStaticallyKnown(type1)) {
               // Performance only: a side with a known type isn't a list, map or optional here.
@@ -195,6 +195,11 @@ final class CelZ3Equality {
 
   private BoolExpr both(ValueModel model, Expr<?> z3Expr0, Expr<?> z3Expr1) {
     return ctx.mkAnd(model.is(z3Expr0), model.is(z3Expr1));
+  }
+
+  private BoolExpr bothContainersOrMessages(Expr<?> z3Expr0, Expr<?> z3Expr1) {
+    return bothContainers(
+        z3Expr0, z3Expr1, ctx.mkAnd(typeSystem.isMessage(z3Expr0), typeSystem.isMessage(z3Expr1)));
   }
 
   // A flat disjunction, so that no recorded approximation is a subterm of another.
