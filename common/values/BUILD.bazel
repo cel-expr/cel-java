@@ -147,7 +147,7 @@ java_library(
 
 cel_android_library(
     name = "optimized_selectable_android",
-    visibility = ["//:internal"],
+    visibility = ["//visibility:private"],
     exports = ["//common/src/main/java/dev/cel/common/values:optimized_selectable_android"],
 )
 
