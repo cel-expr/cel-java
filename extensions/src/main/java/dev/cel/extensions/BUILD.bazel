@@ -681,7 +681,11 @@ cel_android_library(
 
 java_library(
     name = "native",
-    srcs = ["CelNativeTypesExtensions.java"],
+    srcs = [
+        "CelIgnore.java",
+        "CelName.java",
+        "CelNativeTypesExtensions.java",
+    ],
     tags = [
     ],
     deps = [
