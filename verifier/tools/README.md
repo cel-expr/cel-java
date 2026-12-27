@@ -9,7 +9,9 @@ and policy invariants without writing Java code.
 ### Standalone Executable (Prebuilt JAR)
 
 You can download the standalone executable fat-JAR (`dev.cel:verifier-cli`)
-directly from Maven Central and invoke it with `java -jar`:
+directly from Maven Central and invoke it with `java -jar`. Releases after
+`0.16.0` bundle Z3 for Linux x86_64/arm64 (glibc 2.38+ and `GLIBCXX_3.4.32`),
+macOS x86_64/arm64, and Windows x86_64:
 
 <!-- disableFinding(LINE_OVER_80) -->
 ```bash

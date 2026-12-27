@@ -225,11 +225,15 @@ final class SelectTranslator {
       fieldAccess = ctx.mkITE(isOptionalOperand, ctx.mkITE(hasValue, chained, empty), fieldAccess);
     }
 
-    context.addConstraint(
-        CelZ3Exprs.mkOrFlattened(
-            ctx,
-            operandTv.mayHaveUnverifiedEntry(),
-            typeConstraintGenerator.createTypeConstraint(fieldAccess, exprId, ast)));
+    // Struct literals validate entries, but JSON maps longer than the unroll limit lose key types.
+    if (operandExpr.getKind() != ExprKind.Kind.STRUCT
+        || extractAstTypeOrDefault(ast, exprId) instanceof MapType) {
+      context.addConstraint(
+          CelZ3Exprs.mkOrFlattened(
+              ctx,
+              operandTv.mayHaveUnverifiedEntry(),
+              typeConstraintGenerator.createTypeConstraint(fieldAccess, exprId, ast)));
+    }
 
     TranslatedValue result =
         TranslatedValue.propagateStrict(
