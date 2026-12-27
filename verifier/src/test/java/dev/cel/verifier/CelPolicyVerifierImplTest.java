@@ -685,11 +685,10 @@ public final class CelPolicyVerifierImplTest {
     assertThat(results.get("universal_no_unapproved_privileged_prod").status())
         .isEqualTo(VerificationStatus.VIOLATED);
     assertThat(results.get("universal_no_unapproved_privileged_prod").message())
-        .isEqualTo(
-            "Invariant 'universal_no_unapproved_privileged_prod' violation detected."
+        .matches(
+            "Invariant 'universal_no_unapproved_privileged_prod' violation detected\\."
                 + " Counterexample input:\n"
-                + "  is_admin = true\n"
-                + "  is_owner = false\n"
+                + "  is_admin = (true\n  is_owner = (true|false)|false\n  is_owner = true)\n"
                 + "  is_privileged = true\n"
                 + "  is_prod = true\n"
                 + "  has_approval = false");

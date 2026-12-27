@@ -455,9 +455,7 @@ final class CelVerifierZ3Impl implements CelVerifier {
     }
   }
 
-  // Throws on a timeout. Rebuilds a fresh pushed solver instead of calling pop() or
-  // check(assumptions) (which trigger a Z3 4.14.1 theory_datatype::relevant_eh crash) while
-  // keeping push() so Z3 uses its incremental SMT core.
+  // Throws on a timeout.
   private CheckResult checkSat(
       Context ctx,
       ImmutableSet<BoolExpr> baseConstraints,
@@ -520,8 +518,10 @@ final class CelVerifierZ3Impl implements CelVerifier {
     Params params = ctx.mkParams();
     params.add("timeout", (int) timeout.toMillis());
     solver.setParameters(params);
-    solver.add(baseConstraints.toArray(new BoolExpr[0]));
+    // Push before adding assertions so Z3 uses its incremental SMT core without internalizing
+    // assertions outside the timeout.
     solver.push();
+    solver.add(baseConstraints.toArray(new BoolExpr[0]));
     solver.add(learnedDefinitions.toArray(new BoolExpr[0]));
     solver.add(assertions);
     solver.add(preferences.toArray(new BoolExpr[0]));

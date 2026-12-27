@@ -8,6 +8,11 @@ Powered by the [Z3 SMT solver](https://github.com/Z3Prover/z3), the verifier
 translates CEL Abstract Syntax Trees (ASTs) into mathematical formulas to prove
 equivalence, satisfiability, and validity without executing the expressions.
 
+Releases of `dev.cel:verifier` after `0.16.0` use `tools.aqua:z3-turnkey`
+5.3.3+, which provides Z3 native libraries for Linux x86_64/arm64 (glibc 2.38+
+and `GLIBCXX_3.4.32`, e.g., Ubuntu 24.04+), macOS x86_64/arm64, and Windows
+x86_64.
+
 ---
 
 ## Overview

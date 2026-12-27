@@ -525,6 +525,7 @@ final class CelAstToZ3Translator {
                   uninterpretedFunctionSymbol(exprId, ast), argSorts, typeSystem.celValueSort());
 
           Expr<?>[] exprArgs = args.stream().map(TranslatedValue::z3Expr).toArray(Expr[]::new);
+          typeSystem.markUninterpretedCall();
           Expr<?> callRes = ctx.mkApp(funcDecl, exprArgs);
           context.addConstraint(ctx.mkNot(typeSystem.isUnknown(callRes)));
 
