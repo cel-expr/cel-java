@@ -62,6 +62,7 @@ import dev.cel.extensions.CelListsRuntimeLibrary;
 import dev.cel.extensions.CelMathRuntimeLibrary;
 import dev.cel.extensions.CelOptionalLibrary;
 import dev.cel.extensions.CelOptionalRuntimeLibrary;
+import dev.cel.extensions.CelRegexRuntimeLibrary;
 import dev.cel.extensions.CelSetsRuntimeLibrary;
 import dev.cel.extensions.CelStringRuntimeLibrary;
 import dev.cel.optimizer.CelOptimizerFactory;
@@ -106,6 +107,7 @@ public final class ConformanceTest extends Statement {
           CelExtensions.lists(),
           CelExtensions.math(),
           CelExtensions.protos(),
+          CelExtensions.regex(),
           CelExtensions.sets(OPTIONS),
           CelExtensions.strings(),
           CelOptionalLibrary.INSTANCE,
@@ -117,6 +119,7 @@ public final class ConformanceTest extends Statement {
           CelExtensions.encoders(OPTIONS),
           CelExtensions.lists(),
           CelExtensions.math(),
+          CelExtensions.regex(),
           CelExtensions.sets(OPTIONS),
           CelExtensions.strings(),
           CelOptionalLibrary.INSTANCE);
@@ -128,6 +131,7 @@ public final class ConformanceTest extends Statement {
           CelListsRuntimeLibrary.lists(),
           CelMathRuntimeLibrary.math(),
           CelOptionalRuntimeLibrary.optional(),
+          CelRegexRuntimeLibrary.regex(),
           CelSetsRuntimeLibrary.sets(),
           CelStringRuntimeLibrary.strings());
 

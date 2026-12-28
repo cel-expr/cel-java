@@ -118,6 +118,19 @@ public final class CelRegexExtensionsTest extends CelExtensionTestBase {
           + " 'dog-cat dog-cat dog-cat dog-cat'}")
   @TestParameters("{t: 'a.b.c', re: '\\\\.', rep: '-', i: 1, res: 'a-b.c'}")
   @TestParameters("{t: 'a.b.c', re: '\\\\.', rep: '-', i: -1, res: 'a-b-c'}")
+  @TestParameters("{t: 'abc', re: 'x*', rep: 'Z', i: 2, res: 'ZaZbc'}")
+  @TestParameters("{t: 'abc', re: 'x*', rep: 'Z', i: 9223372036854775807, res: 'ZaZbZcZ'}")
+  @TestParameters("{t: 'abc', re: 'x*', rep: 'Z', i: -9223372036854775808, res: 'ZaZbZcZ'}")
+  @TestParameters("{t: '', re: 'x*', rep: 'Z', i: 9223372036854775807, res: 'Z'}")
+  @TestParameters("{t: 'abc', re: 'a*', rep: 'Z', i: 10, res: 'ZbZcZ'}")
+  @TestParameters("{t: 'abc', re: 'b*', rep: 'Z', i: 10, res: 'ZaZcZ'}")
+  @TestParameters("{t: 'abc', re: 'c?$', rep: 'Z', i: 10, res: 'abZ'}")
+  @TestParameters("{t: 'aa', re: '^a', rep: 'X', i: 10, res: 'Xa'}")
+  @TestParameters("{t: 'abc', re: '$', rep: '_end', i: 2, res: 'abc_end'}")
+  @TestParameters("{t: 'a-b', re: '\\\\b', rep: '|', i: 2, res: '|a|-b'}")
+  @TestParameters("{t: 'hello', re: '\\\\b\\\\w', rep: 'X', i: 10, res: 'Xello'}")
+  @TestParameters("{t: 'a😀b', re: 'x*', rep: 'Z', i: 9223372036854775807, res: 'ZaZ😀ZbZ'}")
+  @TestParameters("{t: 'héllo', re: 'x*', rep: '-', i: 3, res: '-h-é-llo'}")
   public void replaceCount_success(String t, String re, String rep, long i, String res)
       throws Exception {
     String expr = String.format("regex.replace('%s', '%s', '%s', %d)", t, re, rep, i);
@@ -211,6 +224,7 @@ public final class CelRegexExtensionsTest extends CelExtensionTestBase {
   @Test
   @TestParameters("{target: 'phone: 415-5551212', regex: 'phone: ((\\\\d{3})-)?'}")
   @TestParameters("{target: 'testuser@testdomain', regex: '(.*)@([^.]*)'}")
+  @TestParameters("{target: 'xyz', regex: '(a)(b)'}")
   public void extract_multipleCaptureGroups_throwsException(String target, String regex)
       throws Exception {
     String expr = String.format("regex.extract('%s', '%s')", target, regex);
@@ -230,13 +244,16 @@ public final class CelRegexExtensionsTest extends CelExtensionTestBase {
     NO_CAPTURE_GROUP(
         "regex.extractAll('id:123, id:456', 'id:\\\\d+')", ImmutableList.of("id:123", "id:456")),
     CAPTURE_GROUP(
-        "regex.extractAll('key=\"\", key=\"val\"', 'key=\"([^\"]*)\"')",
-        ImmutableList.of("", "val")),
+        "regex.extractAll('key=\"\", key=\"val\"', 'key=\"([^\"]*)\"')", ImmutableList.of("val")),
     SINGLE_NAMED_GROUP(
         "regex.extractAll('testuser@testdomain', '(?P<username>.*)@')",
         ImmutableList.of("testuser")),
     SINGLE_NAMED_MULTIPLE_MATCH_GROUP(
-        "regex.extractAll('banananana', '(ana)')", ImmutableList.of("ana", "ana"));
+        "regex.extractAll('banananana', '(ana)')", ImmutableList.of("ana", "ana")),
+    START_ANCHOR("regex.extractAll('aa', '^a')", ImmutableList.of("a")),
+    WORD_BOUNDARY_ANCHOR("regex.extractAll('hello', '\\\\b\\\\w')", ImmutableList.of("h")),
+    UTF8_ZERO_LENGTH_CAPTURE("regex.extractAll('a😀b', '(b*)')", ImmutableList.of("b")),
+    END_ANCHOR_ZERO_LENGTH_CAPTURE("regex.extractAll('abc', '($)')", ImmutableList.of());
     private final String expr;
     private final ImmutableList<String> expectedResult;
 

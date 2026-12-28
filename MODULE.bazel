@@ -47,7 +47,7 @@ git_override(
 # TODO: Remove git_override once cel-conformance is published on BCR.
 git_override(
     module_name = "cel-conformance",
-    commit = "8d64ec2a2938204e388fc02e8e5102dc8ca16e83",
+    commit = "52622f3ad3929e7266320f2cf6f88ba87f8d8582",
     remote = "https://github.com/cel-expr/cel-conformance",
 )
 
