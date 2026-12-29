@@ -225,11 +225,15 @@ final class SelectTranslator {
       fieldAccess = ctx.mkITE(isOptionalOperand, ctx.mkITE(hasValue, chained, empty), fieldAccess);
     }
 
-    context.addConstraint(
-        CelZ3Exprs.mkOrFlattened(
-            ctx,
-            operandTv.mayHaveUnverifiedEntry(),
-            typeConstraintGenerator.createTypeConstraint(fieldAccess, exprId, ast)));
+    // NOMUTANTS -- Struct literals validate entries; keep MapType for Z3 4.14.1 indexed maps.
+    if (operandExpr.getKind() != ExprKind.Kind.STRUCT
+        || extractAstTypeOrDefault(ast, exprId) instanceof MapType) {
+      context.addConstraint(
+          CelZ3Exprs.mkOrFlattened(
+              ctx,
+              operandTv.mayHaveUnverifiedEntry(),
+              typeConstraintGenerator.createTypeConstraint(fieldAccess, exprId, ast)));
+    }
 
     TranslatedValue result =
         TranslatedValue.propagateStrict(
